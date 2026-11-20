@@ -526,7 +526,12 @@ export class LivesService {
         if (typeof d.playbackUrl === 'string') await this.prisma.live.update({ where: { id: live.id }, data: { playbackUrl: d.playbackUrl } });
         break;
       case 'stream.ended':
-        await this.closeLive(live.id, typeof d.reason === 'string' ? d.reason : 'Transmisión terminada', d as any);
+        if (live.status === LiveStatus.ENDED) {
+          await this.applyStats(live.id, d, true);
+        } else if (live.status === LiveStatus.LIVE) {
+          const closed = await this.closeLive(live.id, typeof d.reason === 'string' ? d.reason : 'Transmisión terminada', d);
+          if (!closed) await this.applyStats(live.id, d, true);
+        }
         break;
       case 'live.stats':
         if (live.status === LiveStatus.LIVE) await this.applyStats(live.id, d);
