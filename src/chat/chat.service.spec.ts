@@ -1,0 +1,500 @@
+import { Test, TestingModule } from '@nestjs/testing';
+import { ChatService } from './chat.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+
+describe('ChatService', () => {
+  let service: ChatService;
+  let prisma: any;
+
+  beforeEach(async () => {
+    const prismaMock: any = {
+      chatSession: {
+        upsert: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(),
+        findMany: jest.fn(),
+        findUnique: jest.fn(),
+        updateMany: jest.fn(),
+        groupBy: jest.fn(),
+      },
+      buyerProfile: { findUnique: jest.fn() },
+      product: { findUnique: jest.fn() },
+      message: { create: jest.fn(), findMany: jest.fn() },
+      user: { update: jest.fn() },
+      // Sin tienda/encargado por defecto: el usuario no es staff
+      sellerProfile: { findUnique: jest.fn().mockResolvedValue(null) },
+      storeStaff: { findUnique: jest.fn().mockResolvedValue(null) },
+      staffResponseStat: { upsert: jest.fn() },
+      buyerAddress: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
+    // saveMessage corre sus mutaciones dentro de $transaction; el mock
+    // simplemente ejecuta el callback pasándole el mismo objeto mockeado,
+    // así los asserts sobre prisma.user.update / message.create / etc.
+    // siguen funcionando igual que si no hubiera transacción de por medio.
+    prismaMock.$transaction = jest.fn((callback: any) => callback(prismaMock));
+    prismaMock.$queryRaw = jest.fn().mockResolvedValue([]);
+    prismaMock.$executeRaw = jest.fn().mockResolvedValue(1);
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        ChatService,
+        { provide: PrismaService, useValue: prismaMock },
+      ],
+    }).compile();
+
+    service = module.get<ChatService>(ChatService);
+    prisma = module.get<PrismaService>(PrismaService);
+  });
+
+  describe('isMessageFlagged', () => {
+    it('detecta palabras prohibidas escritas normalmente', () => {
+      expect(service.isMessageFlagged('eres un estupido')).toBe(true);
+    });
+
+    it('detecta palabras prohibidas con acentos distintos o separadas por espacios (evasión)', () => {
+      expect(service.isMessageFlagged('e s t u p i d o')).toBe(true);
+    });
+
+    it('detecta enlaces http/www', () => {
+      expect(service.isMessageFlagged('mira esto http://ejemplo.com/producto')).toBe(true);
+    });
+
+    it('detecta wa.me escrito con separadores para evadir el regex', () => {
+      expect(service.isMessageFlagged('escríbeme al w a . m e slash 123')).toBe(true);
+    });
+
+    it('detecta 8 o más dígitos escritos como palabras', () => {
+      expect(service.isMessageFlagged('mi celular es siete uno dos tres cuatro cinco seis siete')).toBe(true);
+    });
+
+    it('detecta 8 o más dígitos aunque estén separados por puntos/guiones', () => {
+      expect(service.isMessageFlagged('7-1-2-3-4-5-6-7')).toBe(true);
+    });
+
+    it('no marca un mensaje normal', () => {
+      expect(service.isMessageFlagged('Hola, el producto todavía está disponible?')).toBe(false);
+    });
+  });
+
+  describe('getOrCreateSession', () => {
+    it('usa upsert (atómico) en vez de findUnique + create', async () => {
+      prisma.chatSession.upsert.mockResolvedValue({ id: 'session1' });
+
+      const result = await service.getOrCreateSession('buyer1', 'seller1', 'prod1');
+
+      expect(prisma.chatSession.upsert).toHaveBeenCalledWith({
+        where: { buyerId_sellerId_productId: { buyerId: 'buyer1', sellerId: 'seller1', productId: 'prod1' } },
+        update: {},
+        create: { buyerId: 'buyer1', sellerId: 'seller1', productId: 'prod1' },
+      });
+      expect(result).toEqual({ id: 'session1' });
+    });
+  });
+
+  describe('createSessionForBuyer', () => {
+    it('rechaza si el usuario no tiene perfil de comprador', async () => {
+      prisma.buyerProfile.findUnique.mockResolvedValue(null);
+
+      await expect(service.createSessionForBuyer('user1', 'prod1')).rejects.toThrow(BadRequestException);
+    });
+
+    it('rechaza si el comprador intenta chatear con su propio producto', async () => {
+      prisma.buyerProfile.findUnique.mockResolvedValue({ id: 'buyer1', userId: 'user1' });
+      prisma.product.findUnique.mockResolvedValue({
+        id: 'prod1', sellerId: 'seller1', seller: { userId: 'user1' },
+      });
+
+      await expect(service.createSessionForBuyer('user1', 'prod1')).rejects.toThrow(BadRequestException);
+    });
+
+    it('rechaza si el vendedor del producto fue dado de baja (soft delete)', async () => {
+      prisma.buyerProfile.findUnique.mockResolvedValue({ id: 'buyer1', userId: 'user1' });
+      prisma.product.findUnique.mockResolvedValue({
+        id: 'prod1', sellerId: 'seller1', seller: { userId: 'otherUser', deletedAt: new Date() },
+      });
+
+      await expect(service.createSessionForBuyer('user1', 'prod1')).rejects.toThrow(BadRequestException);
+      expect(prisma.chatSession.create).not.toHaveBeenCalled();
+    });
+
+    it('crea la sesión para un comprador legítimo', async () => {
+      prisma.buyerProfile.findUnique.mockResolvedValue({ id: 'buyer1', userId: 'user1' });
+      prisma.product.findUnique.mockResolvedValue({
+        id: 'prod1', sellerId: 'seller1', seller: { userId: 'otherUser' },
+      });
+      prisma.chatSession.findUnique.mockResolvedValue(null);
+      prisma.chatSession.create.mockResolvedValue({ id: 'session1' });
+
+      const result = await service.createSessionForBuyer('user1', 'prod1');
+
+      expect(prisma.chatSession.create).toHaveBeenCalled();
+      expect(result).toEqual({ id: 'session1', isNew: true, autoReply: null });
+    });
+
+    it('si la sesión ya existe la devuelve sin crear otra ni repetir la respuesta automática', async () => {
+      prisma.buyerProfile.findUnique.mockResolvedValue({ id: 'buyer1', userId: 'user1' });
+      prisma.product.findUnique.mockResolvedValue({
+        id: 'prod1', sellerId: 'seller1', seller: { userId: 'otherUser', autoReplyEnabled: true },
+      });
+      prisma.chatSession.findUnique.mockResolvedValue({ id: 'session1' });
+
+      const result = await service.createSessionForBuyer('user1', 'prod1');
+
+      expect(prisma.chatSession.create).not.toHaveBeenCalled();
+      expect(prisma.message.create).not.toHaveBeenCalled();
+      expect(result).toEqual({ id: 'session1', isNew: false, autoReply: null });
+    });
+
+    it('sesión nueva con autoReplyEnabled: crea un mensaje AUTO_REPLY con precio, stock y medidas', async () => {
+      prisma.buyerProfile.findUnique.mockResolvedValue({ id: 'buyer1', userId: 'user1' });
+      prisma.product.findUnique
+        .mockResolvedValueOnce({ id: 'prod1', sellerId: 'seller1', seller: { userId: 'otherUser', autoReplyEnabled: true } })
+        .mockResolvedValueOnce({
+          id: 'prod1', title: 'Polera básica', price: 150, stockAvailable: 8,
+          measurements: { unit: 'cm', sizes: { M: { largo: 70, ancho_pecho: 51 } } },
+          seller: { storeName: 'Moda X', department: 'LA_PAZ', city: 'La Paz', autoReplyTemplate: null },
+          offers: [{ discountType: 'PERCENTAGE', discountValue: 20 }],
+        });
+      prisma.chatSession.findUnique.mockResolvedValue(null);
+      prisma.chatSession.create.mockResolvedValue({ id: 'session1', sellerId: 'seller1' });
+      prisma.message.create.mockImplementation(({ data }: any) => Promise.resolve({ id: 'm1', ...data }));
+
+      const result: any = await service.createSessionForBuyer('user1', 'prod1');
+
+      const data = prisma.message.create.mock.calls[0][0].data;
+      expect(data.kind).toBe('AUTO_REPLY');
+      expect(data.senderId).toBeNull();
+      expect(data.content).toContain('Polera básica');
+      expect(data.content).toContain('Bs 120.00 (antes Bs 150.00)');
+      expect(data.content).toContain('M: largo 70, ancho pecho 51');
+      expect(result.isNew).toBe(true);
+      expect(result.autoReply.id).toBe('m1');
+    });
+  });
+
+  describe('linkOrderToSession', () => {
+    it('setea el orderId si la sesión todavía no tiene uno', async () => {
+      prisma.chatSession.upsert.mockResolvedValue({ id: 'session1', orderId: null });
+      prisma.chatSession.update.mockResolvedValue({ id: 'session1', orderId: 'order1' });
+
+      const result = await service.linkOrderToSession('buyer1', 'seller1', 'prod1', 'order1');
+
+      expect(prisma.chatSession.update).toHaveBeenCalledWith({
+        where: { id: 'session1' },
+        data: { orderId: 'order1' },
+      });
+      expect(result.orderId).toBe('order1');
+    });
+
+    it('no sobreescribe el orderId si la sesión ya estaba vinculada a otra orden', async () => {
+      prisma.chatSession.upsert.mockResolvedValue({ id: 'session1', orderId: 'order-anterior' });
+
+      const result = await service.linkOrderToSession('buyer1', 'seller1', 'prod1', 'order-nuevo');
+
+      expect(prisma.chatSession.update).not.toHaveBeenCalled();
+      expect(result.orderId).toBe('order-anterior');
+    });
+  });
+
+  describe('getSessionForUser', () => {
+    it('lanza NotFoundException si la sesión no existe', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue(null);
+
+      await expect(service.getSessionForUser('session1', 'user1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('lanza BadRequestException si el usuario no es comprador ni vendedor de la sesión', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue({
+        id: 'session1', buyer: { userId: 'buyer-user' }, seller: { userId: 'seller-user' },
+      });
+
+      await expect(service.getSessionForUser('session1', 'intruso')).rejects.toThrow(BadRequestException);
+    });
+
+    it('permite acceso al comprador y al vendedor de la sesión', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue({
+        id: 'session1', buyer: { userId: 'buyer-user' }, seller: { userId: 'seller-user' },
+      });
+
+      await expect(service.getSessionForUser('session1', 'buyer-user')).resolves.toBeDefined();
+      await expect(service.getSessionForUser('session1', 'seller-user')).resolves.toBeDefined();
+    });
+  });
+
+  describe('saveMessage', () => {
+    const session = {
+      id: 'session1',
+      messageCount: 0,
+      stage: 'CONSULTA_NUEVA',
+      buyer: { userId: 'buyer-user' },
+      seller: { userId: 'seller-user' },
+    };
+
+    it('rechaza si el remitente no pertenece a la sesión', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue(session);
+
+      await expect(service.saveMessage('session1', 'intruso', 'hola')).rejects.toThrow(BadRequestException);
+    });
+
+    it('rechaza un mensaje vacío tras sanitizar', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue(session);
+
+      await expect(service.saveMessage('session1', 'buyer-user', '   ')).rejects.toThrow(BadRequestException);
+    });
+
+    it('guarda el mensaje y calcula el destinatario correcto (comprador -> vendedor)', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue(session);
+      prisma.message.create.mockResolvedValue({ id: 'msg1', content: 'hola', flaggedByFilter: false });
+      prisma.chatSession.update.mockResolvedValue({});
+
+      const result = await service.saveMessage('session1', 'buyer-user', 'hola, sigue disponible?');
+
+      expect(result.recipientUserId).toBe('seller-user');
+      expect(result.senderWasBanned).toBe(false);
+      expect(prisma.message.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ flaggedByFilter: false }),
+      }));
+    });
+
+    it('censura el contenido y suma un strike si el mensaje está marcado', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue(session);
+      prisma.user.update.mockResolvedValue({ strikes: 1, status: 'ACTIVE' });
+      prisma.message.create.mockResolvedValue({ id: 'msg1', flaggedByFilter: true });
+      prisma.chatSession.update.mockResolvedValue({});
+
+      const result = await service.saveMessage('session1', 'buyer-user', 'llamame al wa.me/59171234567');
+
+      expect(prisma.message.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ flaggedByFilter: true }),
+      }));
+      expect(result.senderWasBanned).toBe(false);
+    });
+
+    it('banea al usuario cuando llega al tercer strike y lo informa en la respuesta', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue(session);
+      prisma.user.update.mockResolvedValueOnce({ strikes: 3, status: 'ACTIVE' }).mockResolvedValueOnce({ status: 'BANNED' });
+      prisma.message.create.mockResolvedValue({ id: 'msg1', flaggedByFilter: true });
+      prisma.chatSession.update.mockResolvedValue({});
+
+      const result = await service.saveMessage('session1', 'buyer-user', 'mierda, escríbeme al wa.me/123');
+
+      expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: 'buyer-user' }, data: { status: 'BANNED' } });
+      expect(result.senderWasBanned).toBe(true);
+    });
+  });
+
+  describe('getMessages', () => {
+    it('limita el "take" a un máximo de 100 y devuelve en orden cronológico ascendente', async () => {
+      prisma.message.findMany.mockResolvedValue([{ id: 'm2' }, { id: 'm1' }]);
+
+      const result = await service.getMessages('session1', 500);
+
+      expect(prisma.message.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 100 }));
+      expect(result).toEqual([{ id: 'm1' }, { id: 'm2' }]);
+    });
+  });
+  describe('encargados de tienda (STORE_MANAGER) y métricas de respuesta', () => {
+    const baseSession = {
+      id: 'session1',
+      sellerId: 'seller1',
+      messageCount: 2,
+      stage: 'CONSULTA_NUEVA',
+      assignedStaffId: null,
+      firstUnansweredAt: null as Date | null,
+      buyer: { userId: 'buyer-user' },
+      seller: { userId: 'seller-user' },
+    };
+
+    beforeEach(() => {
+      prisma.message.create.mockImplementation(({ data }: any) => Promise.resolve({ id: 'm1', ...data }));
+      prisma.chatSession.update.mockResolvedValue({});
+    });
+
+    it('un encargado activo de la tienda puede ver la sesión; uno de otra tienda o inactivo no', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue(baseSession);
+
+      prisma.storeStaff.findUnique.mockResolvedValueOnce({ userId: 'staff1', sellerId: 'seller1', isActive: true });
+      await expect(service.getSessionForUser('session1', 'staff1')).resolves.toBeDefined();
+
+      prisma.storeStaff.findUnique.mockResolvedValueOnce({ userId: 'staff2', sellerId: 'otra-tienda', isActive: true });
+      await expect(service.getSessionForUser('session1', 'staff2')).rejects.toThrow(BadRequestException);
+
+      prisma.storeStaff.findUnique.mockResolvedValueOnce({ userId: 'staff3', sellerId: 'seller1', isActive: false });
+      await expect(service.getSessionForUser('session1', 'staff3')).rejects.toThrow(BadRequestException);
+    });
+
+    it('el mensaje del comprador abre la cola sin responder (firstUnansweredAt) y no suma métricas', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue(baseSession);
+
+      await service.saveMessage('session1', 'buyer-user', 'hola, ¿tienen talla M?');
+
+      const update = prisma.chatSession.update.mock.calls[0][0].data;
+      expect(update.firstUnansweredAt).toBeInstanceOf(Date);
+      expect(update.lastBuyerMessageAt).toBeInstanceOf(Date);
+      expect(prisma.message.create.mock.calls[0][0].data.kind).toBe('BUYER');
+      expect(prisma.staffResponseStat.upsert).not.toHaveBeenCalled();
+    });
+
+    it('la respuesta del encargado registra tiempo de respuesta, lo asigna a la conversación y suma la métrica horaria', async () => {
+      const firstUnansweredAt = new Date(Date.now() - 90_000); // hace 90 s
+      prisma.chatSession.findUnique.mockResolvedValue({ ...baseSession, firstUnansweredAt });
+      prisma.storeStaff.findUnique.mockResolvedValue({ userId: 'staff1', sellerId: 'seller1', isActive: true });
+
+      const result = await service.saveMessage('session1', 'staff1', 'Sí, tenemos talla M');
+
+      const msg = prisma.message.create.mock.calls[0][0].data;
+      expect(msg.kind).toBe('STAFF');
+      expect(msg.responseTimeSec).toBeGreaterThanOrEqual(89);
+      expect(msg.responseTimeSec).toBeLessThanOrEqual(92);
+
+      const update = prisma.chatSession.update.mock.calls[0][0].data;
+      expect(update.firstUnansweredAt).toBeNull();
+      expect(update.assignedStaffId).toBe('staff1');
+
+      const upsert = prisma.staffResponseStat.upsert.mock.calls[0][0];
+      expect(upsert.where.staffUserId_hourBucket.staffUserId).toBe('staff1');
+      expect(upsert.where.staffUserId_hourBucket.hourBucket.getUTCMinutes()).toBe(0);
+      expect(upsert.create).toEqual(expect.objectContaining({ sellerId: 'seller1', replies: 1, answeredChats: 1 }));
+      expect(upsert.update).toEqual(expect.objectContaining({ replies: { increment: 1 }, answeredChats: { increment: 1 } }));
+      expect(result.recipientUserId).toBe('buyer-user');
+    });
+
+    it('un segundo mensaje seguido del encargado cuenta como mensaje pero no como conversación atendida', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue({ ...baseSession, assignedStaffId: 'staff1', firstUnansweredAt: null });
+      prisma.storeStaff.findUnique.mockResolvedValue({ userId: 'staff1', sellerId: 'seller1', isActive: true });
+
+      await service.saveMessage('session1', 'staff1', 'Te envío las medidas');
+
+      expect(prisma.message.create.mock.calls[0][0].data.responseTimeSec).toBeNull();
+      const upsert = prisma.staffResponseStat.upsert.mock.calls[0][0];
+      expect(upsert.create.answeredChats).toBe(0);
+      expect(upsert.update).toEqual({ replies: { increment: 1 } });
+      // ya estaba asignada: no se reasigna
+      expect(prisma.chatSession.update.mock.calls[0][0].data.assignedStaffId).toBeUndefined();
+    });
+
+    it('el encargado ve todas las conversaciones de su tienda con role=seller', async () => {
+      prisma.storeStaff.findUnique.mockResolvedValue({ userId: 'staff1', sellerId: 'seller1', isActive: true, seller: {} });
+      prisma.chatSession.findMany.mockResolvedValue([]);
+
+      await service.getUserSessions('staff1', { role: 'seller' });
+
+      expect(prisma.chatSession.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { sellerId: 'seller1' } }));
+    });
+  });
+
+  describe('getUserSessions (filtros por etapa y rol)', () => {
+    beforeEach(() => prisma.chatSession.findMany.mockResolvedValue([]));
+
+    it('sin filtros trae sesiones como comprador o vendedor', async () => {
+      await service.getUserSessions('user1');
+      expect(prisma.chatSession.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { OR: [{ buyer: { userId: 'user1' } }, { seller: { userId: 'user1' } }] },
+      }));
+    });
+
+    it('filtra por rol vendedor y etapa', async () => {
+      await service.getUserSessions('user1', { role: 'seller', stage: 'POR_CONCRETAR' as any });
+      expect(prisma.chatSession.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { seller: { userId: 'user1' }, stage: 'POR_CONCRETAR' },
+      }));
+    });
+
+    it('filtra por rol comprador', async () => {
+      await service.getUserSessions('user1', { role: 'buyer' });
+      expect(prisma.chatSession.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { buyer: { userId: 'user1' } },
+      }));
+    });
+  });
+
+  describe('getUserSessionCounts', () => {
+    it('devuelve las 4 etapas, con 0 en las que no tienen sesiones', async () => {
+      prisma.chatSession.groupBy.mockResolvedValue([
+        { stage: 'CONSULTA_NUEVA', _count: { _all: 3 } },
+        { stage: 'VENTA_CONCLUIDA', _count: { _all: 2 } },
+      ]);
+
+      const result = await service.getUserSessionCounts('user1', 'seller');
+
+      expect(prisma.chatSession.groupBy).toHaveBeenCalledWith({
+        by: ['stage'],
+        where: { seller: { userId: 'user1' } },
+        _count: { _all: true },
+      });
+      expect(result).toEqual({
+        CONSULTA_NUEVA: 3,
+        POR_CONCRETAR: 0,
+        VENTA_CONCLUIDA: 2,
+        CERRADO_DISPUTA: 0,
+      });
+    });
+  });
+
+  describe('markSaleConcluded', () => {
+    it('pasa a VENTA_CONCLUIDA solo desde CONSULTA_NUEVA o POR_CONCRETAR, buscando por el trío', async () => {
+      prisma.chatSession.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.markSaleConcluded('buyer1', 'seller1', 'prod1');
+
+      expect(prisma.chatSession.updateMany).toHaveBeenCalledWith({
+        where: {
+          buyerId: 'buyer1',
+          sellerId: 'seller1',
+          productId: 'prod1',
+          stage: { in: ['CONSULTA_NUEVA', 'POR_CONCRETAR'] },
+        },
+        data: { stage: 'VENTA_CONCLUIDA' },
+      });
+    });
+  });
+
+  describe('bandeja: último mensaje, no leídos y marcar como leído', () => {
+    const session = (id: string, buyerUserId: string, last: any = null) => ({
+      id,
+      buyer: { userId: buyerUserId, user: { email: 'daniela.rojas@gmail.com', displayName: null, profilePictureUrl: null } },
+      seller: { id: 'seller1', storeName: 'Tienda', logoUrl: null },
+      product: { id: 'p1', title: 'Polera', imageUrls: [] },
+      assignedStaff: null,
+      messages: last ? [last] : [],
+    });
+
+    it('trae lastMessage, unreadCount por lado, myRole y el nombre visible del comprador (sin correo)', async () => {
+      prisma.sellerProfile.findUnique.mockResolvedValue({ id: 'seller1', deletedAt: null });
+      prisma.chatSession.findMany.mockResolvedValue([
+        session('c1', 'otroComprador', { content: 'Hola', kind: 'BUYER', createdAt: new Date(), senderId: 'otroComprador' }),
+        session('c2', 'user1'),
+      ]);
+      prisma.$queryRaw
+        .mockResolvedValueOnce([{ id: 'c2', count: 1n }]) // como comprador
+        .mockResolvedValueOnce([{ id: 'c1', count: 3n }]); // como tienda
+
+      const res: any = await service.getUserSessions('user1');
+
+      expect(res[0]).toEqual(expect.objectContaining({ id: 'c1', unreadCount: 3, myRole: 'seller', lastMessage: expect.objectContaining({ content: 'Hola' }) }));
+      expect(res[0].buyer).toEqual({ user: { displayName: 'Daniela Rojas', profilePictureUrl: null } });
+      expect(res[1]).toEqual(expect.objectContaining({ id: 'c2', unreadCount: 1, myRole: 'buyer', lastMessage: null }));
+      expect(res[0].messages).toBeUndefined();
+    });
+
+    it('resumen de no leídos para el badge', async () => {
+      prisma.chatSession.findMany.mockResolvedValue([{ id: 'c1', buyer: { userId: 'user1' } }, { id: 'c2', buyer: { userId: 'user1' } }]);
+      prisma.$queryRaw.mockResolvedValueOnce([{ id: 'c1', count: 2 }, { id: 'c2', count: 0 }]);
+      await expect(service.getUnreadSummary('user1')).resolves.toEqual({ conversations: 1, messages: 2 });
+    });
+
+    it('marcar como leído actualiza solo la marca del lado del usuario (sin tocar updatedAt)', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue({ id: 'c1', sellerId: 'seller1', buyer: { userId: 'buyer1' }, seller: { userId: 'owner1' } });
+      const res = await service.markAsRead('c1', 'owner1');
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.chatSession.update).not.toHaveBeenCalled();
+      expect(res).toEqual(expect.objectContaining({ chatSessionId: 'c1', unreadCount: 0 }));
+    });
+
+    it('un tercero no puede marcarla', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue({ id: 'c1', sellerId: 'seller1', buyer: { userId: 'buyer1' }, seller: { userId: 'owner1' } });
+      await expect(service.markAsRead('c1', 'intruso')).rejects.toThrow(BadRequestException);
+    });
+  });
+});

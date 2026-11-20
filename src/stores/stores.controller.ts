@@ -1,0 +1,172 @@
+import { Controller, Get, Post, Patch, Delete, Body, Param, UseGuards, UseInterceptors, Query } from '@nestjs/common';
+import { CacheInterceptor, CacheTTL } from '@nestjs/cache-manager';
+import { StoresService } from './stores.service';
+import { UpdateBankDetailsDto } from './dto/update-bank-details.dto';
+import { TopRatedStoresDto } from './dto/top-rated-stores.dto';
+import { UpdateStoreProfileDto } from './dto/update-store-profile.dto';
+import { CatalogQueryDto } from './dto/catalog-query.dto';
+import { EarningsQueryDto } from './dto/earnings-query.dto';
+import { EarningsService, MSG_EARNINGS_OWNER_ONLY } from './earnings.service';
+import { MSG_EARNINGS_REPORT_BENEFIT } from '../plans/plan-benefits.util';
+import { ApiTags, ApiOkResponse, ApiCreatedResponse } from '@nestjs/swagger';
+import {
+  ApiEndpoint,
+  TopRatedStoreDto,
+  BankDetailsUpdatedDto,
+  BankDetailsMaskedDto,
+  StoreProfileDto,
+  PublicStoreDto,
+  PublicSubscriptionPlanDto,
+  StoreCatalogResponseDto,
+  EarningsResponseDto,
+} from '../swagger';
+import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../common/guards/roles.guard';
+import { Roles } from '../common/decorators/roles.decorator';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { Public } from '../common/decorators/public.decorator';
+import { Role } from '@prisma/client';
+
+@ApiTags('Stores')
+@Controller('stores')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(Role.SELLER)
+export class StoresController {
+  constructor(
+    private readonly storesService: StoresService,
+    private readonly earningsService: EarningsService,
+  ) {}
+
+  @Get('me/earnings')
+  @ApiEndpoint({
+    summary: 'Ingresos y ganancia real de mi tienda (solo el dueño)',
+    description:
+      'Resumen de la sección de ingresos: ventas brutas, comisión, ingreso neto, inversión (valor de compra de lo vendido) y ' +
+      '**ganancia real = neto − inversión**, con margen. Cuenta las órdenes pagadas (HELD_IN_ESCROW, PROCESSING_PAYOUT, ' +
+      'RELEASED_TO_SELLER, DISPUTED) por fecha de pago; las reembolsadas no cuentan. El delivery no es ingreso de la tienda.\n\n' +
+      'La inversión se copia del `costPrice` del producto al momento de la venta (cambiarlo después no altera ventas pasadas). ' +
+      'Las ventas de productos sin costo cargado no entran en `profit`: se informan en `ordersWithoutCost` / `netWithoutCost`.\n\n' +
+      '`byStatus` separa lo liberado, lo retenido en escrow y lo que está en disputa; `series` agrupa por día o mes (hora de Bolivia) ' +
+      'y `topProducts` son los 10 productos con más ganancia. Por defecto: últimos 30 días.\n\n' +
+      '**Beneficio de suscripción:** solo para planes con `hasEarningsReport` (ver `benefits` en GET /plans). Sin el beneficio responde 403.',
+    auth: ['SELLER'],
+    validation: true,
+    errors: { 400: ['Rango de fechas inválido', 'El rango máximo es de 366 días'], 403: [MSG_EARNINGS_OWNER_ONLY, MSG_EARNINGS_REPORT_BENEFIT] },
+  })
+  @ApiOkResponse({ type: EarningsResponseDto })
+  getEarnings(@CurrentUser() user: any, @Query() query: EarningsQueryDto) {
+    return this.earningsService.getEarnings(user.userId, query);
+  }
+
+  @Get('top-rated')
+  @Public()
+  @UseInterceptors(CacheInterceptor)
+  @CacheTTL(300000) // 5 min
+  @ApiEndpoint({
+    summary: 'Ranking de tiendas mejor calificadas (por ciudad o nacional)',
+    description:
+      'Solo tiendas con KYC APPROVED y al menos 3 reseñas visibles. Orden: averageRating desc, luego totalReviews desc. ' +
+      '`city` es opcional: sin ella es el ranking nacional (o del `department`). La ciudad se compara exacta, sin distinguir mayúsculas, ' +
+      'con la ciudad que cada tienda configura en `PATCH /stores/profile`. Cacheado 5 min.',
+    validation: true,
+  })
+  @ApiOkResponse({ type: [TopRatedStoreDto] })
+  getTopRatedStores(@Query() query: TopRatedStoresDto) {
+    return this.storesService.getTopRatedStores(query);
+  }
+
+  @Patch('bank-details')
+  @ApiEndpoint({
+    summary: 'Configurar / actualizar mi cuenta bancaria',
+    description: 'Los 3 datos sensibles se guardan cifrados. Es requisito para publicar productos y para recibir los payouts.',
+    auth: ['SELLER'],
+    validation: true,
+    errors: { 404: 'Perfil de vendedor no encontrado' },
+  })
+  @ApiOkResponse({ type: BankDetailsUpdatedDto })
+  updateBankDetails(
+    @CurrentUser() user: any,
+    @Body() dto: UpdateBankDetailsDto,
+  ) {
+    return this.storesService.updateBankDetails(user.userId, dto);
+  }
+
+  @Get('bank-details')
+  @ApiEndpoint({
+    summary: 'Ver mi cuenta bancaria (enmascarada)',
+    description: 'Devuelve los últimos 4 dígitos con prefijo `****`. Campos en null si nunca se configuró.',
+    auth: ['SELLER'],
+    errors: { 404: 'Perfil de vendedor no encontrado' },
+  })
+  @ApiOkResponse({ type: BankDetailsMaskedDto })
+  getBankDetails(@CurrentUser() user: any) {
+    return this.storesService.getBankDetails(user.userId);
+  }
+
+  @Get('subscription/plans')
+  @Public()
+  @UseInterceptors(CacheInterceptor)
+  @CacheTTL(300000) // 5 min
+  @ApiEndpoint({
+    summary: 'Planes de suscripción disponibles (alias de GET /plans)',
+    description: 'Cada plan con sus `options` activas (NONE / MONTHLY / ANNUAL: precio y comisión). Para suscribirse: `POST /stores/me/subscription`. Cacheado 5 min.',
+  })
+  @ApiOkResponse({ type: [PublicSubscriptionPlanDto] })
+  getSubscriptionPlans() {
+    return this.storesService.getSubscriptionPlans();
+  }
+
+  @Patch('profile')
+  @ApiEndpoint({
+    summary: 'Editar el perfil público de mi tienda',
+    description:
+      'Nombre, logo, banner, descripción («Sobre la tienda»), categoría/subcategoría, departamento y ciudad, ubicación de recojo (zona + pin) ' +
+      '(`pickup*`, obligatoria para vender) y respuesta automática del chat. Todos opcionales; mandar solo lo que cambia. ' +
+      'Devuelve el perfil propio completo, incluidos recojo y respuesta automática (también en `GET /users/me` → `sellerProfile`). ' +
+      'Las imágenes se suben antes con `POST /storage/upload` (context=profiles); las anteriores se borran del storage. ' +
+      'La ciudad es la que usa el ranking `GET /stores/top-rated`.',
+    auth: ['SELLER'],
+    validation: true,
+    errors: {
+      400: ['No enviaste ningún cambio', 'La subcategoría no pertenece a la categoría de la tienda'],
+      404: ['Perfil de vendedor no encontrado', 'Categoría no encontrada', 'Subcategoría no encontrada'],
+      409: 'Ya existe una tienda con ese nombre',
+    },
+  })
+  @ApiOkResponse({ type: StoreProfileDto })
+  updateStoreProfile(@CurrentUser() user: any, @Body() dto: UpdateStoreProfileDto) {
+    return this.storesService.updateStoreProfile(user.userId, dto);
+  }
+
+  @Get(':sellerId/catalog')
+  @Public()
+  @ApiEndpoint({
+    summary: 'Catálogo de una tienda por fecha de publicación',
+    description:
+      'Productos ACTIVE de la tienda, más recientes primero (`publishedAt` desc). Cada producto trae su `publishedAt` para mostrar la fecha. ' +
+      'Con `groupBy=day` devuelve `groups: [{ date: "2026-09-28", products: [...] }]` (hora de Bolivia). Scroll infinito con `nextCursor`.',
+    validation: true,
+    errors: { 400: 'Cursor inválido', 404: 'Tienda no encontrada' },
+  })
+  @ApiOkResponse({ type: StoreCatalogResponseDto })
+  getCatalog(@Param('sellerId') sellerId: string, @Query() query: CatalogQueryDto) {
+    return this.storesService.getCatalog(sellerId, query);
+  }
+
+  // Debe ir al final: ':sellerId' capturaría 'staff', 'profile', etc.
+  @Get(':sellerId')
+  @Public()
+  @UseInterceptors(CacheInterceptor)
+  @CacheTTL(60000) // 1 min (se invalida al editar el perfil)
+  @ApiEndpoint({
+    summary: 'Perfil público de una tienda',
+    description:
+      '`sellerId` = SellerProfile.id (p. ej. `product.sellerId`). Incluye rating promedio, total de reseñas y productos activos. ' +
+      'Los productos se listan con `GET /products?sellerId=` y las reseñas con `GET /reviews/seller/:sellerId`.',
+    errors: { 404: 'Tienda no encontrada' },
+  })
+  @ApiOkResponse({ type: PublicStoreDto })
+  getPublicStore(@Param('sellerId') sellerId: string) {
+    return this.storesService.getPublicStore(sellerId);
+  }
+}

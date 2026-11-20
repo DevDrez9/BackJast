@@ -1,0 +1,165 @@
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { ChatService } from './chat.service';
+import { ChatGateway } from './chat.gateway';
+import { ApiTags, ApiOkResponse, ApiCreatedResponse, ApiQuery } from '@nestjs/swagger';
+import {
+  ApiEndpoint,
+  ChatSessionEntity,
+  ChatSessionListItemDto,
+  ChatSessionCountsDto,
+  MessageEntity,
+  ChatUnreadSummaryDto,
+  ChatReadResponseDto,
+} from '../swagger';
+import { SendMessageBodyDto } from './dto/send-message.dto';
+import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { CreateChatSessionDto } from './dto/create-chat-session.dto';
+import { ChatSessionCountsQueryDto, ListChatSessionsQueryDto } from './dto/list-chat-sessions.dto';
+import { ListMessagesQueryDto } from './dto/list-messages.dto';
+
+@ApiTags('Chat')
+@Controller('chat')
+@UseGuards(JwtAuthGuard)
+export class ChatController {
+  constructor(
+    private readonly chatService: ChatService,
+    private readonly chatGateway: ChatGateway,
+  ) {}
+
+  @Post('sessions')
+  @ApiEndpoint({
+    summary: 'Abrir (o recuperar) un chat: comprador por producto, o tienda por orden',
+    description:
+      '**Comprador** `{ productId }`: idempotente, hay una sola sesión por (comprador, vendedor, producto); si ya existe la devuelve (`isNew=false`). ' +
+      'Si es nueva y la tienda tiene la respuesta automática activa, `autoReply` trae el mensaje automático con precio, stock, ' +
+      'tallas/medidas y costo de envío estimado. La tienda recibe el evento WS `newChatSession`.\n\n' +
+      '**Tienda** `{ orderId }` (dueño o encargado de la tienda de esa orden, orden ya pagada): abre o recupera la misma sesión con el comprador ' +
+      'de la orden (sin respuesta automática) y la vincula a la orden. Si es nueva, el comprador recibe el evento WS `newChatSession`. ' +
+      'El filtro de contenido y los strikes se aplican igual.\n\n' +
+      'Después, unirse por Socket.IO con `joinChat { chatSessionId: id }`.',
+    auth: true,
+    validation: true,
+    errors: {
+      400: [
+        'Solo un comprador puede iniciar una consulta de chat',
+        'El vendedor ya no está disponible',
+        'No puedes iniciar un chat contigo mismo sobre tu propio producto',
+        'La orden todavía no fue pagada',
+        'El comprador ya no está disponible',
+        'Envía productId (comprador) u orderId (tienda)',
+      ],
+      403: 'Solo la tienda de la orden (dueño o encargado) puede iniciar este chat',
+      404: ['Producto no encontrado', 'Orden no encontrada'],
+    },
+  })
+  @ApiCreatedResponse({ type: ChatSessionEntity })
+  async createSession(@CurrentUser() user: any, @Body() dto: CreateChatSessionDto) {
+    if (dto.orderId && !dto.productId) {
+      return this.chatService.createSessionForStoreOrder(user.userId, dto.orderId);
+    }
+    const session = await this.chatService.createSessionForBuyer(user.userId, dto.productId!);
+    if (session.isNew) this.chatGateway.emitNewSession(session.sellerId, session);
+    return session;
+  }
+
+  @Get('sessions')
+  @ApiEndpoint({
+    summary: 'Listar mis conversaciones',
+    description:
+      'Ordenadas por actividad (updatedAt desc). Filtros opcionales: `role=buyer|seller` y `stage`. Los encargados de tienda ' +
+      '(STORE_MANAGER) ven todas las conversaciones de su tienda con `role=seller`; `assignedStaff` indica quién la atiende. ' +
+      'Pestañas del vendedor: CONSULTA_NUEVA = "Nuevo chat", POR_CONCRETAR = "En negociación" (automático al 5º mensaje), ' +
+      'VENTA_CONCLUIDA = "Venta concretada" (automático al pagarse una orden). No hay evento WS de cambio de etapa: refrescar la lista.\n\n' +
+      'Cada conversación trae `lastMessage` (o null), `unreadCount` (mensajes del otro lado posteriores a mi última lectura), `myRole` ' +
+      'y el nombre visible del comprador (`buyer.user.displayName`). Marcar como leída con `POST /chat/sessions/:id/read`.',
+    auth: true,
+    validation: true,
+  })
+  @ApiOkResponse({ type: [ChatSessionListItemDto] })
+  getMySessions(@CurrentUser() user: any, @Query() query: ListChatSessionsQueryDto) {
+    return this.chatService.getUserSessions(user.userId, query);
+  }
+
+  @Get('sessions/counts')
+  @ApiEndpoint({
+    summary: 'Contadores de conversaciones por etapa (badges de pestañas)',
+    description: 'Siempre devuelve las 4 etapas (0 si no hay).',
+    auth: true,
+    validation: true,
+  })
+  @ApiOkResponse({ type: ChatSessionCountsDto })
+  getMySessionCounts(@CurrentUser() user: any, @Query() query: ChatSessionCountsQueryDto) {
+    return this.chatService.getUserSessionCounts(user.userId, query.role);
+  }
+
+  @Get('unread-count')
+  @ApiEndpoint({
+    summary: 'Total de mensajes no leídos (badge)',
+    description: 'Suma de `unreadCount` de mis conversaciones. Con `role` se limita a comprador o tienda.',
+    auth: true,
+    validation: true,
+  })
+  @ApiOkResponse({ type: ChatUnreadSummaryDto })
+  getUnread(@CurrentUser() user: any, @Query() query: ChatSessionCountsQueryDto) {
+    return this.chatService.getUnreadSummary(user.userId, query.role);
+  }
+
+  @Post('sessions/:sessionId/read')
+  @HttpCode(HttpStatus.OK)
+  @ApiEndpoint({
+    summary: 'Marcar una conversación como leída',
+    description:
+      'Pone en 0 los no leídos de mi lado. La tienda comparte la marca de lectura entre el dueño y sus encargados. ' +
+      'No cambia el orden de la bandeja. Enviar un mensaje también marca la conversación como leída.',
+    auth: true,
+    errors: { 400: 'No tienes acceso a esta sesión', 404: 'Sesión no encontrada' },
+  })
+  @ApiOkResponse({ type: ChatReadResponseDto })
+  markRead(@Param('sessionId') sessionId: string, @CurrentUser() user: any) {
+    return this.chatService.markAsRead(sessionId, user.userId);
+  }
+
+  @Post('sessions/:sessionId/messages')
+  @Throttle({ default: { limit: 20, ttl: 10000 } })
+  @ApiEndpoint({
+    summary: 'Enviar un mensaje por REST (respaldo del socket)',
+    description:
+      'Mismo efecto que el evento Socket.IO `sendMessage`: filtro de contenido (strikes y baneo a los 3), métricas de respuesta, ' +
+      'evento `newMessage` a la sala de la sesión (y `storeMessage` / `inboxMessage` a la bandeja del destinatario) y notificación si no está conectado. ' +
+      'Usarlo solo cuando el socket está caído.',
+    auth: true,
+    validation: true,
+    throttle: '20 solicitudes / 10 s',
+    errors: {
+      400: ['No tienes acceso a esta sesión', 'El mensaje no puede estar vacío'],
+      404: 'Sesión de chat no encontrada',
+    },
+  })
+  @ApiCreatedResponse({ type: MessageEntity })
+  async sendMessage(@Param('sessionId') sessionId: string, @CurrentUser() user: any, @Body() dto: SendMessageBodyDto) {
+    const { message } = await this.chatGateway.deliverMessage(user.userId, sessionId, dto.content);
+    return message;
+  }
+
+  @Get('sessions/:sessionId/messages')
+  @ApiEndpoint({
+    summary: 'Historial de mensajes de una conversación',
+    description:
+      'Devuelve hasta `limit` mensajes en orden cronológico ascendente (el último es el más reciente). Para cargar más antiguos, ' +
+      'mandar `before` = createdAt del mensaje más viejo que ya tenés.',
+    auth: true,
+    validation: true,
+    errors: { 400: 'No tienes acceso a esta sesión', 404: 'Sesión no encontrada' },
+  })
+  @ApiOkResponse({ type: [MessageEntity] })
+  getSessionMessages(
+    @Param('sessionId') sessionId: string,
+    @CurrentUser() user: any,
+    @Query() query: ListMessagesQueryDto,
+  ) {
+    const before = query.before ? new Date(query.before) : undefined;
+    return this.chatService.getSessionMessages(sessionId, user.userId, query.limit, before);
+  }
+}

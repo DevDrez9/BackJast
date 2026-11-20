@@ -1,0 +1,130 @@
+/**
+ * Enlaces públicos para compartir productos y tiendas (/p/:id, /t/:sellerId)
+ * y archivos de verificación de App Links (Android) / Universal Links (iOS).
+ *
+ * Variables de entorno:
+ * - PUBLIC_WEB_URL: dominio público donde el back sirve estas rutas (p. ej. https://jota.bo).
+ *   Sin él, los enlaces se desactivan (`enabled: false`) para que el front no muestre "Compartir".
+ * - ANDROID_APP_PACKAGE y ANDROID_SHA256_CERT_FINGERPRINTS (separados por coma) → assetlinks.json
+ * - IOS_APP_IDS (TEAMID.bundle.id, separados por coma) → apple-app-site-association
+ * - ANDROID_STORE_URL / IOS_STORE_URL: botones "Descargar la app" de la página pública.
+ */
+export interface ShareConfig {
+  enabled: boolean;
+  baseUrl: string | null;
+  productUrlTemplate: string | null;
+  storeUrlTemplate: string | null;
+  androidPackage: string | null;
+  androidStoreUrl: string | null;
+  iosAppIds: string[];
+  iosStoreUrl: string | null;
+}
+
+const list = (v: string | undefined) =>
+  (v ?? '')
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+export function shareConfig(env: NodeJS.ProcessEnv = process.env): ShareConfig {
+  const base = (env.PUBLIC_WEB_URL ?? '').trim().replace(/\/+$/, '');
+  const enabled = /^https?:\/\//.test(base);
+  return {
+    enabled,
+    baseUrl: enabled ? base : null,
+    productUrlTemplate: enabled ? `${base}/p/{productId}` : null,
+    storeUrlTemplate: enabled ? `${base}/t/{sellerId}` : null,
+    androidPackage: env.ANDROID_APP_PACKAGE?.trim() || null,
+    androidStoreUrl: env.ANDROID_STORE_URL?.trim() || null,
+    iosAppIds: list(env.IOS_APP_IDS),
+    iosStoreUrl: env.IOS_STORE_URL?.trim() || null,
+  };
+}
+
+/** /.well-known/assetlinks.json (Android App Links). [] si falta el paquete o la huella. */
+export function assetLinks(env: NodeJS.ProcessEnv = process.env) {
+  const pkg = env.ANDROID_APP_PACKAGE?.trim();
+  const prints = list(env.ANDROID_SHA256_CERT_FINGERPRINTS).map((p) => p.toUpperCase());
+  if (!pkg || !prints.length) return [];
+  return [
+    {
+      relation: ['delegate_permission/common.handle_all_urls'],
+      target: { namespace: 'android_app', package_name: pkg, sha256_cert_fingerprints: prints },
+    },
+  ];
+}
+
+/** /.well-known/apple-app-site-association (Universal Links) para /p/* y /t/*. */
+export function appleAppSiteAssociation(env: NodeJS.ProcessEnv = process.env) {
+  const ids = list(env.IOS_APP_IDS);
+  return {
+    applinks: {
+      apps: [],
+      details: ids.map((appID) => ({ appID, appIDs: [appID], paths: ['/p/*', '/t/*'], components: [{ '/': '/p/*' }, { '/': '/t/*' }] })),
+    },
+  };
+}
+
+export function escapeHtml(s: string | null | undefined): string {
+  return (s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+}
+
+export interface SharePageInput {
+  title: string;
+  description: string;
+  imageUrl: string | null;
+  canonicalUrl: string | null;
+  heading: string;
+  subheading: string | null;
+  config: ShareConfig;
+}
+
+/** Página mínima: metadatos Open Graph (vista previa en WhatsApp/Facebook) + botones de la app. Sin JS. */
+export function renderSharePage(p: SharePageInput): string {
+  const t = escapeHtml(p.title);
+  const d = escapeHtml(p.description.slice(0, 200));
+  const img = p.imageUrl && /^https?:\/\//.test(p.imageUrl) ? escapeHtml(p.imageUrl) : null;
+  const url = p.canonicalUrl ? escapeHtml(p.canonicalUrl) : null;
+  const buttons = [
+    p.config.androidStoreUrl ? `<a class="btn" href="${escapeHtml(p.config.androidStoreUrl)}">Descargar para Android</a>` : '',
+    p.config.iosStoreUrl ? `<a class="btn alt" href="${escapeHtml(p.config.iosStoreUrl)}">Descargar para iPhone</a>` : '',
+  ].join('');
+  return `<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${t} · Jast</title>
+<meta name="description" content="${d}">
+<meta property="og:site_name" content="Jast">
+<meta property="og:type" content="website">
+<meta property="og:title" content="${t}">
+<meta property="og:description" content="${d}">
+${img ? `<meta property="og:image" content="${img}">` : ''}
+${url ? `<meta property="og:url" content="${url}"><link rel="canonical" href="${url}">` : ''}
+<meta name="twitter:card" content="${img ? 'summary_large_image' : 'summary'}">
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #f6f6f4; color: #1b1b1b; }
+  main { max-width: 480px; margin: 0 auto; padding: 24px 16px 40px; }
+  img { width: 100%; border-radius: 12px; aspect-ratio: 1 / 1; object-fit: cover; background: #e9e9e6; }
+  h1 { font-size: 22px; margin: 16px 0 4px; }
+  p { margin: 4px 0 0; color: #555; }
+  .btns { display: grid; gap: 10px; margin-top: 24px; }
+  .btn { display: block; text-align: center; padding: 14px; border-radius: 10px; background: #1b1b1b; color: #fff; text-decoration: none; font-weight: 600; }
+  .btn.alt { background: #fff; color: #1b1b1b; border: 1px solid #ccc; }
+  .note { font-size: 13px; color: #777; margin-top: 18px; }
+  @media (prefers-color-scheme: dark) { body { background: #121212; color: #eee; } p, .note { color: #aaa; } .btn { background: #eee; color: #121212; } .btn.alt { background: #121212; color: #eee; border-color: #444; } }
+</style>
+</head>
+<body>
+<main>
+${img ? `<img src="${img}" alt="">` : ''}
+<h1>${escapeHtml(p.heading)}</h1>
+${p.subheading ? `<p>${escapeHtml(p.subheading)}</p>` : ''}
+<div class="btns">${buttons}</div>
+<p class="note">Si tienes la app Jast instalada, este enlace se abre directamente en la app.</p>
+</main>
+</body>
+</html>`;
+}

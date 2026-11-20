@@ -1,0 +1,1971 @@
+// ==========================================
+// CONFIGURACIÓN BASE
+// ==========================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==========================================
+// 1. ENUMS GLOBALES
+// ==========================================
+
+enum Role {
+  ADMIN
+  SUPPORT
+  SELLER
+  BUYER
+  DELIVERY // repartidor de la plataforma
+  STORE_MANAGER // encargado de tienda (atiende el chat)
+  WAREHOUSE_OPERATOR // personal del depósito (recepciona y despacha paquetes)
+}
+
+enum AccountStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  SUSPENDED
+  BANNED
+}
+
+enum BolivianDepartment {
+  LA_PAZ
+  COCHABAMBA
+  SANTA_CRUZ
+  ORURO
+  POTOSI
+  TARIJA
+  CHUQUISACA
+  BENI
+  PANDO
+}
+
+// ==========================================
+// 2. USUARIOS Y ROLES BASE
+// ==========================================
+
+model User {
+  id                String        @id @default(uuid())
+  email             String        @unique
+  passwordHash      String
+  phone             String        @unique
+  // Nombre visible (chat, reseñas, órdenes, repartidores, encargados). Si el
+  // usuario no lo indica se deriva del correo (ver users/display-name.util.ts).
+  displayName       String?
+  // Usamos roles array o lo deducimos. Por ahora mantenemos array de roles para soportar múltiples perfiles
+  roles             Role[]
+  status            AccountStatus @default(ACTIVE)
+  profilePictureUrl String?
+  strikes           Int           @default(0)
+
+  // 2FA
+  twoFactorSecret    String?
+  isTwoFactorEnabled Boolean @default(false)
+
+  // Account Lockout
+  failedLoginAttempts Int       @default(0)
+  lockedUntil         DateTime?
+
+  // Revocación de sesiones: los JWT emitidos antes de este instante dejan de
+  // valer (cambio de correo/celular, restablecer contraseña). null = sin revocar.
+  tokensValidAfter DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime? // Soft Delete
+
+  sellerProfile   SellerProfile?
+  buyerProfile    BuyerProfile?
+  deliveryProfile DeliveryProfile?
+  staffMembership StoreStaff?
+  staffStats      StaffResponseStat[]
+  assignedChats   ChatSession[]       @relation("ChatAssignedStaff")
+  messages        Message[]
+  notifications   Notification[]
+  createdTickets  SupportTicket[]     @relation("TicketCreator")
+  assignedTickets SupportTicket[]     @relation("TicketAgent")
+  favorites       Favorite[]
+  devices         UserDevice[]
+  readyOrders     OrderTicket[]       @relation("OrderReadyBy")
+
+  identityVerifications IdentityVerification[]
+  riderApplication      RiderApplication?
+  warehouseStaff        WarehouseStaff?
+  contactChanges        ContactChangeRequest[]
+  passwordResetCodes    PasswordResetCode[]
+
+  // Lives (19-11)
+  coinWallet       CoinWallet?
+  coinTransactions CoinTransaction[]
+  liveGiftsSent    LiveGift[]
+}
+
+enum ContactChannel {
+  EMAIL
+  SMS
+}
+
+// Cambio de correo o celular con la sesión iniciada: se confirma con un código
+// de 6 dígitos (10 min, 5 intentos). Solo se guarda el hash del código.
+model ContactChangeRequest {
+  id          String         @id @default(uuid())
+  userId      String
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  newEmail    String?
+  newPhone    String?
+  channel     ContactChannel
+  codeHash    String
+  attempts    Int            @default(0)
+  expiresAt   DateTime
+  confirmedAt DateTime?
+  cancelledAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+// Código de 6 dígitos para restablecer la contraseña desde el celular (alternativa
+// al enlace del correo). 15 min, 5 intentos, un solo uso. Solo se guarda el hash.
+model PasswordResetCode {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash  String
+  attempts  Int       @default(0)
+  expiresAt DateTime
+  usedAt    DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+// Producto guardado como favorito (se sincroniza entre dispositivos).
+model Favorite {
+  id        String  @id @default(uuid())
+  userId    String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, productId])
+  @@index([userId, createdAt])
+}
+
+enum DevicePlatform {
+  ANDROID
+  IOS
+  WEB
+}
+
+// Token de notificaciones push (FCM) de un dispositivo del usuario.
+model UserDevice {
+  id         String         @id @default(uuid())
+  userId     String
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token      String         @unique
+  platform   DevicePlatform
+  lastSeenAt DateTime       @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+}
+
+// ==========================================
+// 3. PERFILES ESPECÍFICOS
+// ==========================================
+
+enum KycStatus {
+  UNVERIFIED
+  PENDING
+  APPROVED
+  REJECTED
+  MANUAL_REVIEW
+}
+
+model SellerProfile {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id])
+
+  // Identidad Comercial (Tienda)
+  storeName          String       @unique
+  logoUrl            String?
+  bannerUrl          String?
+  // "Sobre la tienda" (perfil público)
+  description        String?
+  storeCategoryId    String?
+  storeCategory      Category?    @relation("StoreToCategory", fields: [storeCategoryId], references: [id])
+  storeSubcategoryId String?
+  storeSubcategory   Subcategory? @relation("StoreToSubcategory", fields: [storeSubcategoryId], references: [id])
+
+  // Ubicación Base
+  department BolivianDepartment?
+  city       String?
+
+  // KYC OCR
+  kycStatus   KycStatus @default(UNVERIFIED)
+  kycCiNumber String?   @unique
+  kycPhotoUrl String?
+  kycOcrFails Int       @default(0)
+
+  // Datos Bancarios
+  bankName      String?
+  bankAccount   String?
+  bankCode      String?
+  accountNumber String?
+
+  // Ubicación de recojo (obligatoria para vender): zona del admin + pin en el
+  // mapa + referencia corta. Ya no se guarda una dirección escrita.
+  pickupZoneId    String?
+  pickupZone      DeliveryZone? @relation("StorePickupZone", fields: [pickupZoneId], references: [id])
+  pickupReference String?
+  pickupLat       Decimal? @db.Decimal(9, 6)
+  pickupLng       Decimal? @db.Decimal(9, 6)
+  pickupPhone     String?
+  pickupHours     String?
+
+  // Beneficio "1 destacado cada N ventas": ventas contadas desde el último premio
+  rewardSalesProgress Int @default(0)
+
+  // Respuesta automática al iniciar una conversación
+  autoReplyEnabled  Boolean @default(true)
+  autoReplyTemplate String?
+
+  // Vistas acumuladas (Fase 5)
+  viewCount Int @default(0)
+
+  // Plan vigente (columna histórica "subscriptionId"). Lo mantiene
+  // SubscriptionsService: al activar una suscripción pasa al plan pagado y al
+  // vencer pasa al plan de respaldo (fallbackPlan) o al plan por defecto.
+  planId        String               @map("subscriptionId")
+  plan          SubscriptionPlan     @relation(fields: [planId], references: [id])
+  subscriptions SellerSubscription[]
+
+  // Relaciones
+  products           Product[]
+  receivedReviews    Review[]
+  chatSessions       ChatSession[]
+  paymentLogs        PaymentLog[]
+  offers             Offer[]
+  staff              StoreStaff[]
+  staffStats         StaffResponseStat[]
+  featuredPlacements FeaturedPlacement[]
+  paymentIntents     PaymentIntent[]
+  pickupStops        RunStop[]
+  featuredCredits    FeaturedCredit[]
+  lives              Live[]
+  liveGiftsReceived  LiveGift[]
+  giftPayouts        LiveGiftPayout[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+}
+
+enum BuyerTier {
+  FRECUENTE
+  ACTIVO
+  DESTACADO
+  PREMIUM
+}
+
+model BuyerProfile {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id])
+
+  tierLevel          BuyerTier @default(FRECUENTE)
+  monthlySpentAmount Decimal   @default(0.0) @db.Decimal(10, 2)
+
+  // Preferencias de Búsqueda
+  preferredDepartment BolivianDepartment?
+  preferredCity       String?
+
+  orders         OrderTicket[]
+  givenReviews   Review[]
+  chatSessions   ChatSession[]
+  cart           Cart?
+  addresses      BuyerAddress[]
+  shipments      Shipment[]
+  paymentIntents PaymentIntent[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+}
+
+model Cart {
+  id      String       @id @default(uuid())
+  buyerId String       @unique
+  buyer   BuyerProfile @relation(fields: [buyerId], references: [id])
+  items   CartItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model CartItem {
+  id        String  @id @default(uuid())
+  cartId    String
+  cart      Cart    @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product @relation(fields: [productId], references: [id])
+  quantity  Int     @default(1)
+  // Talla elegida (clave de product.measurements.sizes). null = producto sin tallas.
+  // Un mismo producto puede estar varias veces en el carrito con tallas distintas.
+  size      String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([cartId, productId])
+}
+
+model BuyerAddress {
+  id         String             @id @default(uuid())
+  buyerId    String
+  buyer      BuyerProfile       @relation(fields: [buyerId], references: [id])
+  label      String? // "Casa", "Oficina"
+  // Ubicación de entrega: zona del admin + pin + referencia (sin dirección escrita).
+  // department/city se copian de la zona.
+  department BolivianDepartment
+  city       String
+  zoneId     String?
+  zone       DeliveryZone?      @relation(fields: [zoneId], references: [id])
+  reference  String?
+  lat        Decimal?           @db.Decimal(9, 6)
+  lng        Decimal?           @db.Decimal(9, 6)
+  phone      String
+  // Horario en que el comprador puede recibir ("HH:mm", hora de Bolivia). null = cualquier hora del reparto
+  receptionFrom String?
+  receptionTo   String?
+  isDefault  Boolean            @default(false)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([buyerId])
+}
+
+// Repartidor de la plataforma. Se le paga fuera de la app.
+model DeliveryProfile {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id])
+
+  isVerified   Boolean             @default(false)
+  isActive     Boolean             @default(true)
+  department   BolivianDepartment? // ciudad base: define qué pool ve
+  city         String?
+  vehicleType  String?
+  licensePlate String?
+  documentsUrl String?
+  // PRIORITY: toma envíos prioritarios del pool (un paquete, directo tienda → comprador).
+  // STANDARD: hace las rutas de recojo y de entrega que genera el back desde el depósito.
+  riderType    RiderType @default(STANDARD)
+  // Personal de la empresa o asociado (solo el admin crea repartidores)
+  employmentType RiderEmployment @default(STAFF)
+
+  pickupShipments  Shipment[]      @relation("ShipmentPickupDelivery")
+  dropoffShipments Shipment[]      @relation("ShipmentDropoffDelivery")
+  runs             DeliveryRun[]
+  trackPoints      RiderTrackPoint[]
+  shifts           DeliveryShiftRider[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+}
+
+// Encargado de tienda (rol STORE_MANAGER). Máximo 4 activos por tienda.
+model StoreStaff {
+  id               String        @id @default(uuid())
+  sellerId         String
+  seller           SellerProfile @relation(fields: [sellerId], references: [id])
+  userId           String        @unique
+  user             User          @relation(fields: [userId], references: [id])
+  isActive         Boolean       @default(true)
+  canPrepareOrders Boolean       @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([sellerId, isActive])
+}
+
+// ==========================================
+// 4. CATÁLOGO, SUCURSALES Y SUSCRIPCIONES
+// ==========================================
+
+enum BillingPeriod {
+  NONE // sin suscripción: solo comisión
+  MONTHLY
+  ANNUAL
+}
+
+enum SellerSubscriptionStatus {
+  PENDING_PAYMENT // QR generado, falta pagar (no cambia la comisión todavía)
+  ACTIVE
+  GRACE // venció sin pago: mantiene la comisión del plan hasta graceEndsAt
+  EXPIRED // terminó: la tienda pasó al plan de respaldo
+  CANCELLED // reemplazada por otra suscripción o cancelada antes de pagar
+}
+
+// Plan que define el admin. El precio y la comisión viven en sus opciones
+// (PlanOption), así un mismo plan puede ofrecer pago mensual con una comisión
+// y anual con otra más baja, o ser "solo comisión" (opción NONE).
+model SubscriptionPlan {
+  id                  String  @id @default(uuid())
+  // Código estable (p. ej. PARTICULAR, PRO). Lo usa el front y el seed.
+  code                String  @unique
+  name                String
+  description         String?
+  isActive            Boolean @default(true)
+  // Visible para que el vendedor lo elija (un plan privado solo lo asigna el admin)
+  isPublic            Boolean @default(true)
+  // Plan de toda tienda sin suscripción vigente (debe tener una opción NONE)
+  isDefault           Boolean @default(false)
+  // null = sin límite
+  salesLimitPerPeriod Int?
+  activeProductsLimit Int?
+  // ---- Beneficios del plan
+  // Reporte de ganancias (GET /stores/me/earnings)
+  hasEarningsReport   Boolean @default(false)
+  // Lives sin verificación de identidad (PRÓXIMAMENTE: solo se muestra como beneficio)
+  hasLivesWithoutVerification Boolean @default(false)
+  // 1 producto destacado gratis cada N ventas concretadas (null = sin el beneficio)
+  featuredEverySales  Int?
+  // Días de destacado de cada premio
+  featuredRewardDays  Int     @default(7)
+  // false = una tienda en este plan (sin suscripción vigente) NO vende: sus
+  // productos no se pueden comprar (plan «Sin suscripción» del lanzamiento, 19-11)
+  canSell             Boolean @default(true)
+  // Plan al que pasa la tienda cuando su suscripción vence (null = plan por defecto)
+  fallbackPlanId      String?
+  fallbackPlan        SubscriptionPlan?  @relation("PlanFallback", fields: [fallbackPlanId], references: [id])
+  fallbackFor         SubscriptionPlan[] @relation("PlanFallback")
+  sortOrder           Int     @default(0)
+
+  options       PlanOption[]
+  sellers       SellerProfile[]
+  subscriptions SellerSubscription[]
+  paymentLogs   PaymentLog[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+}
+
+// Forma de pago de un plan. Editar precio/comisión crea una opción nueva
+// (la anterior queda inactiva): las suscripciones activas conservan su snapshot.
+model PlanOption {
+  id                   String        @id @default(uuid())
+  planId               String
+  plan                 SubscriptionPlan @relation(fields: [planId], references: [id])
+  billingPeriod        BillingPeriod
+  price                Decimal       @default(0) @db.Decimal(10, 2) // 0 en NONE
+  commissionPercentage Decimal       @db.Decimal(5, 2) // 0 = solo suscripción
+  isActive             Boolean       @default(true)
+
+  subscriptions          SellerSubscription[] @relation("SubscriptionOption")
+  scheduledSubscriptions SellerSubscription[] @relation("SubscriptionScheduledOption")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([planId, isActive])
+}
+
+// Suscripción de una tienda a una opción de plan (con snapshot de precio y comisión).
+model SellerSubscription {
+  id                 String                   @id @default(uuid())
+  sellerId           String
+  seller             SellerProfile            @relation(fields: [sellerId], references: [id])
+  planId             String
+  plan               SubscriptionPlan         @relation(fields: [planId], references: [id])
+  planOptionId       String
+  planOption         PlanOption               @relation("SubscriptionOption", fields: [planOptionId], references: [id])
+  status             SellerSubscriptionStatus @default(PENDING_PAYMENT)
+  billingPeriod      BillingPeriod
+  priceSnapshot      Decimal                  @db.Decimal(10, 2)
+  commissionSnapshot Decimal                  @db.Decimal(5, 2)
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  graceEndsAt        DateTime?
+  autoRenew          Boolean                  @default(true)
+  cancelAtPeriodEnd  Boolean                  @default(false)
+  // Cambio a un plan menor: se aplica al terminar el período
+  scheduledPlanOptionId String?
+  scheduledPlanOption   PlanOption?           @relation("SubscriptionScheduledOption", fields: [scheduledPlanOptionId], references: [id])
+  // Admin que la asignó a mano (acuerdos especiales), null si la pagó la tienda
+  assignedById       String?
+  note               String?
+  // Avisos de renovación ya enviados (7 días / 1 día antes)
+  renewalNotice7dAt  DateTime?
+  renewalNotice1dAt  DateTime?
+  cancelledAt        DateTime?
+
+  paymentIntents PaymentIntent[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([sellerId, status])
+  @@index([status, currentPeriodEnd])
+  @@index([status, graceEndsAt])
+}
+
+model Category {
+  id                   String          @id @default(uuid())
+  name                 String          @unique
+  imageUrl             String?
+  // Si es true (p. ej. "Ropa"), los productos de tiendas de esta categoría
+  // deben traer `measurements` con las medidas de cada talla.
+  requiresMeasurements Boolean         @default(false)
+  subcategories        Subcategory[]
+  stores               SellerProfile[] @relation("StoreToCategory")
+  lives                Live[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+}
+
+model Subcategory {
+  id                String          @id @default(uuid())
+  name              String
+  imageUrl          String?
+  // Medidas obligatorias de esta prenda (ej. ["largo","ancho_pecho","hombros","largo_manga"])
+  measurementFields String[]        @default([])
+  categoryId        String
+  category          Category        @relation(fields: [categoryId], references: [id])
+  products          Product[]
+  stores            SellerProfile[] @relation("StoreToSubcategory")
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@unique([categoryId, name])
+}
+
+enum ProductStatus {
+  ACTIVE
+  PAUSED
+  BANNED
+}
+
+model ProductVariant {
+  id        String  @id @default(uuid())
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  sku   String? @unique
+  color String?
+  size  String?
+
+  stockAvailable Int
+  stockReserved  Int      @default(0)
+  price          Decimal? @db.Decimal(10, 2) // Opcional si la variante tiene precio distinto
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Product {
+  id             String   @id @default(uuid())
+  title          String
+  description    String
+  price          Decimal  @db.Decimal(10, 2)
+  // Valor de compra / capital por unidad. PRIVADO: solo lo ve el dueño de la
+  // tienda (omit global en PrismaService; nunca va a Meilisearch). null = sin cargar.
+  costPrice      Decimal? @db.Decimal(10, 2)
+  stockAvailable Int
+  stockReserved  Int      @default(0)
+  imageUrls      String[] @default([])
+
+  // Medidas de ropa por talla (ver MeasurementsValidator):
+  // { "unit": "cm", "sizes": { "M": { "largo": 70, ... } }, "notes": "..." }
+  measurements Json?
+
+  // Fecha de publicación (primera vez que quedó ACTIVE). Orden del catálogo.
+  publishedAt DateTime?
+
+  // Vistas acumuladas (Fase 5)
+  viewCount Int @default(0)
+
+  // Variantes opcionales
+  variants ProductVariant[]
+
+  // Ubicación del Producto
+  department BolivianDepartment
+  city       String
+
+  status ProductStatus @default(ACTIVE)
+
+  sellerId String
+  seller   SellerProfile @relation(fields: [sellerId], references: [id])
+
+  subcategoryId String
+  subcategory   Subcategory @relation(fields: [subcategoryId], references: [id])
+
+  orders             OrderTicket[]
+  chatSessions       ChatSession[]
+  cartItems          CartItem[]
+  offers             Offer[]
+  featuredPlacements FeaturedPlacement[]
+  favorites          Favorite[]
+  liveProducts       LiveProduct[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([department, city])
+  @@index([status])
+  @@index([sellerId, status, publishedAt(sort: Desc)])
+}
+
+// ==========================================
+// 5. TRANSACCIONES Y ESCROW (RETENCIÓN)
+// ==========================================
+
+enum DeliveryStatus {
+  AWAITING_STORE // pagada, la tienda debe prepararla
+  READY_FOR_PICKUP // la tienda la dejó lista
+  ASSIGNED // un repartidor tomó el envío
+  PICKED_UP // recogida en la tienda
+  AT_WAREHOUSE // estándar: recibido y consolidado en el depósito
+  WITH_CARRIER // solo interciudad: entregada al transporte
+  AT_DEST_CITY // solo interciudad: llegó, espera repartidor de destino
+  IN_TRANSIT // rumbo al comprador
+  DELIVERED
+  FAILED_DELIVERY
+  RETURNED_TO_STORE
+}
+
+enum DeliveryType {
+  STANDARD // delivery normal
+  PRIORITY // delivery prioritario: tarifa propia, solo envíos locales, sale primero en el pool
+}
+
+enum PaymentStatus {
+  AWAITING_QR
+  HELD_IN_ESCROW
+  PROCESSING_PAYOUT
+  RELEASED_TO_SELLER
+  REFUNDED
+  DISPUTED
+}
+
+enum PaymentPurpose {
+  CHECKOUT
+  FEATURED
+  SUBSCRIPTION
+  COINS // recarga de monedas para regalos en lives (19-11)
+}
+
+enum IntentStatus {
+  AWAITING_PAYMENT
+  PAID
+  EXPIRED // el QR venció sin pago confirmado (un pago tardío puede recuperar el checkout)
+  CANCELLED // el comprador/admin lo canceló antes de pagar (un pago tardío se devuelve)
+  PARTIALLY_REFUNDED
+  REFUNDED
+}
+
+// Un QR por checkout (productos + envíos) o por compra de destacado.
+// Su id es el transactionId que se envía a la pasarela.
+model PaymentIntent {
+  id             String         @id @default(uuid())
+  purpose        PaymentPurpose
+  buyerId        String?
+  buyer          BuyerProfile?  @relation(fields: [buyerId], references: [id])
+  sellerId       String?
+  seller         SellerProfile? @relation(fields: [sellerId], references: [id])
+  itemsAmount    Decimal        @db.Decimal(10, 2)
+  deliveryAmount Decimal        @default(0) @db.Decimal(10, 2)
+  // Tarifa de servicio de la plataforma (1 Bs por producto distinto). No se
+  // devuelve en disputas; solo en un pago que nunca se convirtió en compra.
+  serviceFeeAmount Decimal      @default(0) @db.Decimal(10, 2)
+  totalAmount    Decimal        @db.Decimal(10, 2)
+  refundedAmount Decimal        @default(0) @db.Decimal(10, 2)
+  status         IntentStatus   @default(AWAITING_PAYMENT)
+  qrCodeUrl      String
+  qrExpiresAt    DateTime
+  providerRef    String?
+  paidAt         DateTime?
+
+  orders            OrderTicket[]
+  shipments         Shipment[]
+  featuredPlacement FeaturedPlacement?
+  paymentLogs       PaymentLog[]
+  // Solo SUBSCRIPTION: suscripción que se activa o renueva con este pago
+  subscriptionId    String?
+  subscription      SellerSubscription? @relation(fields: [subscriptionId], references: [id])
+  // Recarga de monedas (purpose COINS)
+  coinPackageId     String?
+  coinPackage       CoinPackage? @relation(fields: [coinPackageId], references: [id])
+  coinUserId        String?
+  coins             Int?
+  coinTransaction   CoinTransaction?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, qrExpiresAt])
+}
+
+// Una ruta de entrega: las órdenes de un checkout que salen de la misma ciudad.
+model Shipment {
+  id              String         @id @default(uuid())
+  paymentIntentId String
+  paymentIntent   PaymentIntent  @relation(fields: [paymentIntentId], references: [id])
+  buyerId         String
+  buyer           BuyerProfile   @relation(fields: [buyerId], references: [id])
+  status          DeliveryStatus @default(AWAITING_STORE)
+  isIntercity     Boolean        @default(false)
+  // Tipo de delivery elegido en el checkout. PRIORITY solo en envíos locales.
+  deliveryType    DeliveryType   @default(STANDARD)
+
+  originDepartment BolivianDepartment
+  originCity       String
+  destDepartment   BolivianDepartment
+  destCity         String
+  // Zona de reparto (zones.ts: "LA_PAZ:la paz el alto"). Define el pool de repartidores.
+  originZone       String
+  destZone         String
+  // Estándar: depósito de la zona de origen (recibe los recojos) y de destino
+  // (interciudad). El prioritario no pasa por depósito (ambos null).
+  originWarehouseId String?
+  originWarehouse   Warehouse? @relation("ShipmentOriginWarehouse", fields: [originWarehouseId], references: [id])
+  destWarehouseId   String?
+  destWarehouse     Warehouse? @relation("ShipmentDestWarehouse", fields: [destWarehouseId], references: [id])
+  // Día estimado de salida del depósito (corte de rutas 15:00)
+  estimatedDispatchDate DateTime? @db.Date
+
+  // Entrega: zona del admin (color en la etiqueta) + pin + referencia (sin dirección escrita)
+  dropoffZoneId    String?
+  dropoffZone      DeliveryZone? @relation(fields: [dropoffZoneId], references: [id])
+  dropoffReference String?
+  dropoffLat       Decimal? @db.Decimal(9, 6)
+  dropoffLng       Decimal? @db.Decimal(9, 6)
+  dropoffPhone     String
+  // Horario de recepción del comprador ("HH:mm") copiado al hacer el checkout
+  receptionFrom    String?
+  receptionTo      String?
+
+  pickupDeliveryId  String?
+  pickupDelivery    DeliveryProfile? @relation("ShipmentPickupDelivery", fields: [pickupDeliveryId], references: [id])
+  dropoffDeliveryId String?
+  dropoffDelivery   DeliveryProfile? @relation("ShipmentDropoffDelivery", fields: [dropoffDeliveryId], references: [id])
+
+  // Interciudad: transporte entre ciudades
+  carrierName         String?
+  carrierTrackingCode String?
+  carrierReceiptUrl   String?
+  // Envío a una ciudad sin delivery (19-11): el comprador lo recoge en la
+  // oficina de la transportadora (sin depósito ni repartidor en destino)
+  carrierPickup       Boolean @default(false)
+  carrierOffice       String?
+
+  deliveryFee   Decimal @db.Decimal(10, 2) // costo de delivery cobrado (tarifa normal o prioritaria según deliveryType)
+  intercityFee  Decimal @default(0) @db.Decimal(10, 2) // envío + delivery extra
+  estimatedDays Int     @default(0)
+
+  deliveryCodeEnc  String? // PIN de 6 dígitos cifrado (AES, utils/encryption). Se genera al pagar; solo lo ve el comprador.
+  codeAttempts     Int     @default(0)
+
+  assignedAt    DateTime?
+  pickedUpAt    DateTime?
+  dispatchedAt  DateTime?
+  arrivedAt     DateTime?
+  deliveredAt   DateTime?
+  failedReason  String?
+  proofPhotoUrl String?
+  // Se devolvió al comprador el costo de envío (disputa resuelta con refundDeliveryFee)
+  deliveryFeeRefunded Boolean @default(false)
+
+  orders        OrderTicket[]
+  paymentLogs   PaymentLog[]
+  runStops      RunStop[]
+  custodyEvents CustodyEvent[]
+  handoffTokens HandoffToken[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, originZone])
+  @@index([status, originWarehouseId])
+  @@index([status, destWarehouseId])
+  @@index([status, originZone, deliveryType])
+  @@index([status, destZone])
+  @@index([dropoffZoneId, status])
+  @@index([pickupDeliveryId, status])
+  @@index([dropoffDeliveryId, status])
+}
+
+// Costo fijo de delivery definido por el admin. department/city null = tarifa general.
+model DeliveryRate {
+  id          String              @id @default(uuid())
+  department  BolivianDepartment?
+  city        String?
+  fee         Decimal             @db.Decimal(10, 2)
+  // Tarifa del delivery prioritario (independiente de fee). null = sin prioritario en esta tarifa.
+  priorityFee Decimal?            @db.Decimal(10, 2)
+  isActive    Boolean             @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([department, city])
+}
+
+// Recargo por ruta entre departamentos (envío + delivery extra en destino).
+model IntercityRate {
+  id               String             @id @default(uuid())
+  originDepartment BolivianDepartment
+  destDepartment   BolivianDepartment
+  shippingFee      Decimal            @db.Decimal(10, 2)
+  extraDeliveryFee Decimal            @db.Decimal(10, 2)
+  estimatedDays    Int                @default(2)
+  isActive         Boolean            @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([originDepartment, destDepartment])
+}
+
+model OrderTicket {
+  id          String  @id @default(uuid())
+  totalAmount Decimal @db.Decimal(10, 2) // solo productos (el envío vive en Shipment)
+  quantity    Int     @default(1)
+  // Talla elegida (clave de product.measurements.sizes). null = producto sin tallas.
+  size        String?
+  // % de comisión del plan de la tienda al momento de la compra (lo usa el payout)
+  commissionPercentage Decimal? @db.Decimal(5, 2)
+  // Valor de compra (capital) copiado del producto al hacer el checkout. PRIVADO
+  // (omit global). null = el producto no tenía costo cargado.
+  unitCost             Decimal? @db.Decimal(10, 2)
+  costAmount           Decimal? @db.Decimal(10, 2) // unitCost × quantity
+  // Tarifa de servicio: 1 Bs en la primera orden de cada producto del checkout
+  // (3 unidades del mismo producto = 1 Bs; dos tallas del mismo producto = 1 Bs).
+  serviceFeeAmount     Decimal  @default(0) @db.Decimal(10, 2)
+
+  // Custodia (estándar): depósito donde está el paquete y su ubicación
+  warehouseId            String?
+  warehouse              Warehouse? @relation(fields: [warehouseId], references: [id])
+  shelfCode              String?
+  receivedAtWarehouseAt  DateTime?
+  // Parada de recojo de la ruta que lo levanta en la tienda
+  pickupStopId           String?
+  pickupStop             RunStop?   @relation("OrderPickupStop", fields: [pickupStopId], references: [id])
+  // Versión de la etiqueta QR (al reimprimir se invalida la anterior)
+  labelVersion           Int        @default(1)
+  // Venta ya contada para el beneficio "destacado cada N ventas" (idempotencia)
+  rewardCountedAt        DateTime?
+
+  deliveryStatus       DeliveryStatus @default(AWAITING_STORE)
+  paymentStatus        PaymentStatus  @default(AWAITING_QR)
+  confirmationDeadline DateTime?
+
+  // Pago a la tienda (payout). La clave enviada a la pasarela es
+  // payout-<id> (intento 1) o payout-<id>-r<n>: un intento nuevo solo se abre
+  // cuando la pasarela RECHAZÓ el anterior (nunca hubo dinero movido).
+  payoutAttempt       Int       @default(1)
+  // Falla del último intento: la orden vuelve a HELD_IN_ESCROW y el cron NO la
+  // reintenta sola. NO_BANK_ACCOUNT / REJECTED se reintentan al cargar la cuenta
+  // bancaria; GATEWAY_ERROR solo con el reintento del admin (misma clave).
+  payoutFailedAt      DateTime?
+  payoutFailureCode   String? // NO_BANK_ACCOUNT | REJECTED | GATEWAY_ERROR
+  payoutFailureReason String?
+  readyAt              DateTime?
+  // User.id de quien marcó la orden lista (dueño o encargado)
+  readyById            String?
+  readyBy              User?          @relation("OrderReadyBy", fields: [readyById], references: [id])
+  pickedUpAt           DateTime?
+
+  paymentIntentId String
+  paymentIntent   PaymentIntent @relation(fields: [paymentIntentId], references: [id])
+  shipmentId      String
+  shipment        Shipment      @relation(fields: [shipmentId], references: [id])
+
+  // Relaciones Base
+  buyerId   String
+  buyer     BuyerProfile @relation(fields: [buyerId], references: [id])
+  productId String
+  product   Product      @relation(fields: [productId], references: [id])
+  // Oferta aplicada al precio (para devolver el cupo si el QR vence)
+  offerId   String?
+  offer     Offer?       @relation(fields: [offerId], references: [id])
+  // Compra hecha dentro de un live (precio del live y estadísticas)
+  liveId    String?
+  live      Live?        @relation(fields: [liveId], references: [id])
+
+  chatSession   ChatSession?
+  review        Review?
+  paymentLogs   PaymentLog[]
+  custodyEvents CustodyEvent[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([buyerId, productId])
+  @@index([paymentStatus, confirmationDeadline])
+  @@index([paymentIntentId])
+  @@index([shipmentId])
+  @@index([warehouseId, deliveryStatus])
+  @@index([pickupStopId])
+  @@index([liveId])
+}
+
+// ==========================================
+// 6. CHAT, REVIEWS Y SOPORTE
+// ==========================================
+
+enum ChatStage {
+  CONSULTA_NUEVA
+  POR_CONCRETAR
+  VENTA_CONCLUIDA
+  CERRADO_DISPUTA
+}
+
+model ChatSession {
+  id           String    @id @default(uuid())
+  stage        ChatStage @default(CONSULTA_NUEVA)
+  messageCount Int       @default(0)
+
+  // Encargado que tomó la conversación (primer encargado que respondió)
+  assignedStaffId    String?
+  assignedStaff      User?     @relation("ChatAssignedStaff", fields: [assignedStaffId], references: [id])
+  // Primer mensaje del comprador aún sin responder (para medir tiempo de respuesta)
+  firstUnansweredAt  DateTime?
+  lastBuyerMessageAt DateTime?
+  // Última lectura de cada lado (para no leídos). La tienda (dueño + encargados) comparte una.
+  buyerLastReadAt    DateTime?
+  storeLastReadAt    DateTime?
+
+  buyerId   String
+  buyer     BuyerProfile  @relation(fields: [buyerId], references: [id])
+  sellerId  String
+  seller    SellerProfile @relation(fields: [sellerId], references: [id])
+  productId String
+  product   Product       @relation(fields: [productId], references: [id])
+
+  orderId String?      @unique
+  order   OrderTicket? @relation(fields: [orderId], references: [id])
+
+  messages Message[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([buyerId, sellerId, productId])
+}
+
+enum MessageKind {
+  BUYER
+  SELLER
+  STAFF
+  AUTO_REPLY
+  SYSTEM
+}
+
+model Message {
+  id              String      @id @default(uuid())
+  content         String
+  kind            MessageKind @default(BUYER)
+  flaggedByFilter Boolean     @default(false)
+  // Solo mensajes STAFF/SELLER que respondieron una cola del comprador
+  responseTimeSec Int?
+  createdAt       DateTime    @default(now())
+
+  chatSessionId String
+  chatSession   ChatSession @relation(fields: [chatSessionId], references: [id])
+  // null en mensajes AUTO_REPLY / SYSTEM
+  senderId      String?
+  sender        User?       @relation(fields: [senderId], references: [id])
+
+  @@index([chatSessionId, createdAt])
+  @@index([senderId, createdAt])
+}
+
+// Rollup por hora de la actividad de cada encargado (o dueño) en el chat.
+model StaffResponseStat {
+  id               String        @id @default(uuid())
+  staffUserId      String
+  staffUser        User          @relation(fields: [staffUserId], references: [id])
+  sellerId         String
+  seller           SellerProfile @relation(fields: [sellerId], references: [id])
+  hourBucket       DateTime // inicio de la hora (UTC)
+  replies          Int           @default(0) // mensajes enviados
+  answeredChats    Int           @default(0) // colas del comprador atendidas
+  totalResponseSec Int           @default(0) // suma para el promedio
+
+  @@unique([staffUserId, hourBucket])
+  @@index([sellerId, hourBucket])
+}
+
+model Review {
+  id      String  @id @default(uuid())
+  rating  Int     @db.SmallInt
+  comment String?
+
+  // Respuesta pública del vendedor a la reseña (opcional, una sola vez —
+  // ver ReviewsService.replyToReview).
+  sellerReply     String?
+  sellerRepliedAt DateTime?
+
+  // Nota sobre `orderId @unique`: NO se puede aflojar a un índice único
+  // parcial (`WHERE deletedAt IS NULL`, para permitir una reseña nueva tras
+  // ocultar la anterior) sin cambiar antes la relación Order<->Review de
+  // 1:1 a 1:N, porque Prisma exige que el campo FK del lado propietario de
+  // una relación 1:1 (acá `Review.orderId`, ya que `OrderTicket.review` es
+  // `Review?` singular) sea `@unique` o `@id`. Aflojar esta restricción es
+  // un cambio de modelo de datos (¿puede una orden tener más de una reseña
+  // a lo largo del tiempo?), no un ajuste de índice — se dejó fuera de esta
+  // migración a propósito, ver auditoría del Módulo 6.
+  orderId  String        @unique
+  order    OrderTicket   @relation(fields: [orderId], references: [id])
+  buyerId  String
+  buyer    BuyerProfile  @relation(fields: [buyerId], references: [id])
+  sellerId String
+  seller   SellerProfile @relation(fields: [sellerId], references: [id])
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+}
+
+enum SupportEntityType {
+  ORDER
+  PAYMENT // el comprador reporta haber pagado un QR vencido (relatedEntityId = PaymentIntent.id)
+  REVIEW
+  KYC_APPEAL
+  USER
+  PRODUCT
+  GENERAL // consulta sin pedido ni reseña (cuenta, cobros, repartidor, otro). relatedEntityId = id del usuario que lo creó
+}
+
+// Tema de un ticket GENERAL
+enum SupportTopic {
+  ACCOUNT
+  PAYOUT
+  RIDER
+  OTHER
+}
+
+enum SupportTicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+model SupportTicket {
+  id              String              @id @default(uuid())
+  creatorId       String
+  creator         User                @relation("TicketCreator", fields: [creatorId], references: [id])
+  supportAgentId  String?
+  supportAgent    User?               @relation("TicketAgent", fields: [supportAgentId], references: [id])
+  entityType      SupportEntityType
+  relatedEntityId String
+  topic           SupportTopic? // solo GENERAL
+  reason          String
+  status          SupportTicketStatus @default(OPEN)
+  imageUrls       String[]            @default([])
+
+  // Resolución (la llena el admin al resolver)
+  resolutionAction String?
+  resolutionNote   String?
+  refundedAmount   Decimal? @db.Decimal(10, 2)
+  resolvedAt       DateTime?
+
+  // Solo tickets PAYMENT (pago reportado de un QR vencido)
+  reference  String?
+  receiptUrl String?
+  note       String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+}
+
+model PaymentLog {
+  id                 String            @id @default(uuid())
+  orderId            String?
+  order              OrderTicket?      @relation(fields: [orderId], references: [id])
+  paymentIntentId    String?
+  paymentIntent      PaymentIntent?    @relation(fields: [paymentIntentId], references: [id])
+  shipmentId         String?
+  shipment           Shipment?         @relation(fields: [shipmentId], references: [id])
+  sellerId           String?
+  seller             SellerProfile?    @relation(fields: [sellerId], references: [id])
+  subscriptionPlanId String?
+  subscriptionPlan   SubscriptionPlan? @relation(fields: [subscriptionPlanId], references: [id])
+  eventType          String // 'PAYMENT_RECEIVED', 'PAYOUT_INITIATED', 'PAYOUT_COMPLETED', 'PAYOUT_FAILED'
+  amount             Decimal
+  providerRef        String?
+  idempotencyKey     String?           @unique
+  rawPayload         Json?
+  createdAt          DateTime          @default(now())
+}
+
+// ==========================================
+// 7. AUDITORÍA Y LOGS
+// ==========================================
+
+model AuditLog {
+  id        String  @id @default(uuid())
+  entity    String // Ej: 'OrderTicket', 'User'
+  entityId  String
+  action    String // 'CREATE', 'UPDATE', 'DELETE', 'SOFT_DELETE'
+  changedBy String? // ID del User
+  oldData   Json?
+  newData   Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model Notification {
+  id      String  @id @default(uuid())
+  userId  String
+  user    User    @relation(fields: [userId], references: [id])
+  title   String
+  message String
+  isRead  Boolean @default(false)
+  type    String  @default("SYSTEM") // ORDER, PAYMENT, SYSTEM, CHAT
+  link    String? // Ej. '/orders/123'
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, isRead])
+}
+
+// ==========================================
+// 8. OFERTAS Y PROMOCIONES
+// ==========================================
+
+enum OfferDiscountType {
+  PERCENTAGE
+  FIXED_AMOUNT
+}
+
+enum OfferStatus {
+  ACTIVE
+  EXPIRED
+  SOLD_OUT
+  CANCELLED
+}
+
+model Offer {
+  id        String        @id @default(uuid())
+  productId String
+  product   Product       @relation(fields: [productId], references: [id])
+  sellerId  String
+  seller    SellerProfile @relation(fields: [sellerId], references: [id])
+
+  discountType  OfferDiscountType
+  discountValue Decimal           @db.Decimal(10, 2)
+
+  startsAt   DateTime  @default(now())
+  endsAt     DateTime?
+  salesLimit Int?
+  unitsSold  Int       @default(0)
+
+  status OfferStatus @default(ACTIVE)
+
+  orders OrderTicket[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([productId, status])
+  @@index([sellerId])
+  @@index([status, endsAt])
+}
+
+// ==========================================
+// 9. VISTAS Y DESTACADOS
+// ==========================================
+
+enum ViewTarget {
+  PRODUCT
+  STORE
+}
+
+// Vistas por día (las vuelca el job de analytics desde Redis).
+model ViewDaily {
+  id         String     @id @default(uuid())
+  targetType ViewTarget
+  targetId   String
+  day        DateTime   @db.Date
+  views      Int        @default(0)
+
+  @@unique([targetType, targetId, day])
+  @@index([targetType, day])
+}
+
+enum FeaturedTarget {
+  PRODUCT
+  STORE
+}
+
+enum PlacementStatus {
+  AWAITING_PAYMENT
+  SCHEDULED
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+// Tarifa diaria de destacado que fija el admin. department null = todo el país.
+model FeaturedRate {
+  id          String              @id @default(uuid())
+  target      FeaturedTarget
+  department  BolivianDepartment?
+  pricePerDay Decimal             @db.Decimal(10, 2)
+  maxSlots    Int? // cupos simultáneos; null = sin límite
+  minDays     Int                 @default(1)
+  maxDays     Int                 @default(30)
+  isActive    Boolean             @default(true)
+
+  placements FeaturedPlacement[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([target, department])
+}
+
+model FeaturedPlacement {
+  id               String          @id @default(uuid())
+  sellerId         String
+  seller           SellerProfile   @relation(fields: [sellerId], references: [id])
+  target           FeaturedTarget
+  productId        String?
+  product          Product?        @relation(fields: [productId], references: [id])
+  rateId           String
+  rate             FeaturedRate    @relation(fields: [rateId], references: [id])
+  // null en los destacados de premio (beneficio del plan, sin pago)
+  paymentIntentId  String?         @unique
+  paymentIntent    PaymentIntent?  @relation(fields: [paymentIntentId], references: [id])
+  creditId         String?         @unique
+  credit           FeaturedCredit? @relation(fields: [creditId], references: [id])
+  pricePerDay      Decimal         @db.Decimal(10, 2) // copia de la tarifa al comprar (0 en premios)
+  days             Int
+  amount           Decimal         @db.Decimal(10, 2)
+  startsAt         DateTime
+  endsAt           DateTime
+  status           PlacementStatus @default(AWAITING_PAYMENT)
+  expiryNotifiedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, target, startsAt, endsAt])
+  @@index([sellerId])
+}
+
+enum FeaturedCreditStatus {
+  AVAILABLE
+  USED
+  REVOKED
+}
+
+// Premio del beneficio "1 producto destacado cada N ventas": la tienda lo canjea
+// por N días de destacado de un producto (sin pagar).
+model FeaturedCredit {
+  id          String               @id @default(uuid())
+  sellerId    String
+  seller      SellerProfile        @relation(fields: [sellerId], references: [id])
+  days        Int
+  status      FeaturedCreditStatus @default(AVAILABLE)
+  // Plan con el que se ganó y ventas que lo generaron
+  planId      String?
+  salesTarget Int
+  reason      String               @default("SALES_REWARD")
+  usedAt      DateTime?
+  placement   FeaturedPlacement?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([sellerId, status])
+}
+
+// ==========================================
+// 10. DEPÓSITO, RUTAS, CUSTODIA Y RASTREO
+// ==========================================
+
+// Zona de reparto que escribe el admin (barrio/sector de una ciudad) con su
+// color. El comprador y la tienda eligen su zona; el color va en la etiqueta QR
+// del paquete y el ruteo agrupa las paradas por zona.
+model DeliveryZone {
+  id         String             @id @default(uuid())
+  department BolivianDepartment
+  city       String // ciudad canónica (zones.ts)
+  // Área de reparto (zoneKey de zones.ts, p. ej. "LA_PAZ:la paz el alto"): define el depósito
+  area       String
+  name       String
+  // Código corto que se imprime en la etiqueta (p. ej. SOP)
+  code       String
+  // Color "#RRGGBB" de la etiqueta y del mapa
+  color      String
+  sortOrder  Int                @default(0)
+  isActive   Boolean            @default(true)
+  // Centro y radio aproximado para centrar el mapa (los carga el admin; si no, se usa el promedio de los pines)
+  centerLat  Decimal?           @db.Decimal(9, 6)
+  centerLng  Decimal?           @db.Decimal(9, 6)
+  radiusM    Int?
+
+  addresses BuyerAddress[]
+  stores    SellerProfile[]    @relation("StorePickupZone")
+  shipments Shipment[]
+  runs      DeliveryRun[]
+  stops     RunStop[]
+  shifts    DeliveryShift[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([area, code])
+  @@unique([area, name])
+  @@index([area, isActive])
+  @@index([department, city])
+}
+
+enum RiderEmployment {
+  STAFF // personal de la empresa
+  ASSOCIATE // asociado (externo)
+}
+
+enum ShiftType {
+  PICKUP // recojo en tiendas → depósito (estándar)
+  DELIVERY // depósito → compradores (estándar)
+  PRIORITY // motos de delivery prioritario en espera
+}
+
+// Turno del horario semanal de una ciudad (y opcionalmente una zona). El admin
+// lo arma y le asigna repartidores; el back genera las rutas al empezar el
+// turno y se las asigna a ellos (PICKUP / DELIVERY), o despacha cada envío
+// prioritario a la moto libre más cercana en turno (PRIORITY). El repartidor no
+// elige qué toma.
+model DeliveryShift {
+  id         String             @id @default(uuid())
+  type       ShiftType
+  name       String?
+  department BolivianDepartment
+  city       String // ciudad canónica (zones.ts)
+  // Área de reparto (zoneKey): define el depósito y el pool
+  area       String
+  // Zona del admin. null = todas las zonas de la ciudad
+  zoneId     String?
+  zone       DeliveryZone?      @relation(fields: [zoneId], references: [id])
+  // 1 = lunes … 7 = domingo
+  weekdays   Int[]
+  // Hora de Bolivia "HH:mm"
+  startTime  String
+  endTime    String
+  isActive   Boolean            @default(true)
+  // Último día (Bolivia) en que se generaron las rutas de este turno
+  lastGeneratedOn DateTime?     @db.Date
+  // Recojo «todo el día» (19-11): vuelve a armar rutas cada N minutos mientras
+  // dura el turno con los pedidos que quedaron listos (null = una vez por día)
+  repeatEveryMinutes Int?
+  lastGeneratedAt    DateTime?
+
+  riders DeliveryShiftRider[]
+  runs   DeliveryRun[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([type, area, isActive])
+}
+
+model DeliveryShiftRider {
+  id                String          @id @default(uuid())
+  shiftId           String
+  shift             DeliveryShift   @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+  deliveryProfileId String
+  deliveryProfile   DeliveryProfile @relation(fields: [deliveryProfileId], references: [id])
+  createdAt         DateTime        @default(now())
+
+  @@unique([shiftId, deliveryProfileId])
+  @@index([deliveryProfileId])
+}
+
+enum RiderType {
+  PRIORITY // un paquete por vez, directo tienda → comprador
+  STANDARD // rutas de recojo / entrega desde el depósito
+}
+
+// Lugar físico donde se recepcionan los pedidos estándar y desde donde se despachan.
+model Warehouse {
+  id         String             @id @default(uuid())
+  code       String             @unique // corto, va en el código de estante (p. ej. LPZ)
+  name       String
+  department BolivianDepartment
+  city       String
+  // Zona de reparto (zones.ts): define qué envíos recibe
+  zone       String
+  address    String
+  lat        Decimal            @db.Decimal(9, 6)
+  lng        Decimal            @db.Decimal(9, 6)
+  phone      String?
+  isActive   Boolean            @default(true)
+
+  // Recojo en la MAÑANA: rutas de recojo entre routeWindowStart y routeCutoff
+  // (hora de Bolivia, "HH:mm"). Reparto en la TARDE: rutas de entrega entre
+  // deliveryWindowStart y deliveryWindowEnd. Días hábiles: 1=lunes … 7=domingo.
+  routeWindowStart  String    @default("08:00")
+  routeCutoff       String    @default("13:00")
+  deliveryWindowStart String  @default("14:00")
+  deliveryWindowEnd   String  @default("19:00")
+  workDays          Int[]     @default([1, 2, 3, 4, 5, 6])
+  maxStopsPerRun    Int       @default(10)
+  maxPackagesPerRun Int       @default(30)
+  // Último día en que corrió la generación automática del corte de recojo / del inicio del reparto
+  lastAutoRoutedOn  DateTime? @db.Date
+  lastAutoDeliveryRoutedOn DateTime? @db.Date
+
+  staff           WarehouseStaff[]
+  runs            DeliveryRun[]
+  originShipments Shipment[]       @relation("ShipmentOriginWarehouse")
+  destShipments   Shipment[]       @relation("ShipmentDestWarehouse")
+  orders          OrderTicket[]
+  custodyEvents   CustodyEvent[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([zone, isActive])
+}
+
+// Operador de un depósito (rol WAREHOUSE_OPERATOR).
+model WarehouseStaff {
+  id          String    @id @default(uuid())
+  warehouseId String
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id])
+  userId      String    @unique
+  user        User      @relation(fields: [userId], references: [id])
+  isActive    Boolean   @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([warehouseId, isActive])
+}
+
+enum RunType {
+  PICKUP // depósito → tiendas → depósito (estándar)
+  DELIVERY // depósito → compradores (estándar)
+  PRIORITY // tienda → comprador (un envío prioritario)
+}
+
+enum RunStatus {
+  PLANNED // generada, sin repartidor
+  ASSIGNED // un repartidor la aceptó
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum StopType {
+  STORE_PICKUP
+  WAREHOUSE
+  BUYER_DROPOFF
+}
+
+enum StopStatus {
+  PENDING
+  ARRIVED
+  DONE
+  FAILED
+  SKIPPED
+}
+
+// Ruta que sigue un repartidor (la genera el back).
+model DeliveryRun {
+  id               String           @id @default(uuid())
+  type             RunType
+  status           RunStatus        @default(PLANNED)
+  warehouseId      String?
+  warehouse        Warehouse?       @relation(fields: [warehouseId], references: [id])
+  riderId          String?
+  rider            DeliveryProfile? @relation(fields: [riderId], references: [id])
+  // Zona de la ruta (el ruteo agrupa por zona). null = varias zonas o sin zona
+  zoneId           String?
+  zone             DeliveryZone?    @relation(fields: [zoneId], references: [id])
+  // Turno que generó la ruta (null = generada a mano o prioritaria sin turno)
+  shiftId          String?
+  shift            DeliveryShift?   @relation(fields: [shiftId], references: [id])
+  // Día de servicio (hora de Bolivia)
+  serviceDate      DateTime         @db.Date
+  // MAPBOX | LOCAL
+  provider         String
+  optimizationRef  String?
+  // GeoJSON LineString del recorrido completo
+  geometry         Json?
+  distanceM        Int?
+  // Tiempo de manejo (s). El recorrido completo (con paradas y esperas) va de plannedStartAt a estimatedEndAt
+  durationS        Int?
+  // Salida planificada (recojo: al generar; entrega: inicio del reparto de la tarde) y fin estimado
+  plannedStartAt   DateTime?
+  estimatedEndAt   DateTime?
+  createdById      String?
+  assignedAt       DateTime?
+  startedAt        DateTime?
+  completedAt      DateTime?
+  cancelledAt      DateTime?
+
+  stops       RunStop[]
+  trackPoints RiderTrackPoint[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([warehouseId, status, serviceDate])
+  @@index([riderId, status])
+  @@index([type, status])
+  @@index([shiftId])
+  // Mapa del admin: rutas abiertas, las más nuevas primero
+  @@index([status, createdAt])
+}
+
+model RunStop {
+  id            String        @id @default(uuid())
+  runId         String
+  run           DeliveryRun   @relation(fields: [runId], references: [id], onDelete: Cascade)
+  sequence      Int
+  type          StopType
+  status        StopStatus    @default(PENDING)
+  // STORE_PICKUP: tienda; BUYER_DROPOFF: envío; WAREHOUSE: depósito
+  sellerId      String?
+  seller        SellerProfile? @relation(fields: [sellerId], references: [id])
+  shipmentId    String?
+  shipment      Shipment?     @relation(fields: [shipmentId], references: [id])
+  warehouseId   String?
+  lat           Decimal       @db.Decimal(9, 6)
+  lng           Decimal       @db.Decimal(9, 6)
+  // Zona de la parada (tienda o comprador); sin dirección escrita
+  zoneId        String?
+  zone          DeliveryZone? @relation(fields: [zoneId], references: [id])
+  // ETA planificado y tramo desde la parada anterior
+  etaAt         DateTime?
+  legDurationS  Int?
+  legDistanceM  Int?
+  arrivedAt     DateTime?
+  completedAt   DateTime?
+  failReason    String?
+  // Avisos de llegada ya enviados (se marcan de forma atómica)
+  nearNotifiedAt    DateTime?
+  arrivedNotifiedAt DateTime?
+
+  orders OrderTicket[] @relation("OrderPickupStop")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([runId, sequence])
+  @@index([shipmentId])
+  @@index([sellerId, status])
+}
+
+enum CustodyEventType {
+  STORE_PICKUP
+  WAREHOUSE_RECEIVED
+  LOADED_FOR_DELIVERY
+  DISPATCHED_TO_CARRIER
+  DEST_WAREHOUSE_RECEIVED
+  DELIVERED
+  DELIVERY_FAILED
+  RETURNED_TO_WAREHOUSE
+}
+
+enum HandoffMethod {
+  QR
+  PIN
+  MANUAL
+}
+
+// Cada traspaso de un paquete (quién, dónde, cómo).
+model CustodyEvent {
+  id          String           @id @default(uuid())
+  type        CustodyEventType
+  shipmentId  String
+  shipment    Shipment         @relation(fields: [shipmentId], references: [id])
+  orderId     String?
+  order       OrderTicket?     @relation(fields: [orderId], references: [id])
+  actorUserId String?
+  warehouseId String?
+  warehouse   Warehouse?       @relation(fields: [warehouseId], references: [id])
+  runId       String?
+  method      HandoffMethod
+  lat         Decimal?         @db.Decimal(9, 6)
+  lng         Decimal?         @db.Decimal(9, 6)
+  note        String?
+
+  createdAt DateTime @default(now())
+
+  @@index([shipmentId, createdAt])
+  @@index([orderId])
+}
+
+// QR dinámico de un solo uso (entrega al comprador). Se guarda el hash del jti.
+model HandoffToken {
+  id          String    @id @default(uuid())
+  jtiHash     String    @unique
+  type        String // DELIVERY
+  shipmentId  String
+  shipment    Shipment  @relation(fields: [shipmentId], references: [id])
+  expiresAt   DateTime
+  usedAt      DateTime?
+  usedById    String?
+  createdById String?
+
+  createdAt DateTime @default(now())
+
+  @@index([shipmentId, createdAt])
+}
+
+// Posición del repartidor (muestreo cada ~30 s / 50 m, respaldo para disputas).
+model RiderTrackPoint {
+  id         String          @id @default(uuid())
+  riderId    String
+  rider      DeliveryProfile @relation(fields: [riderId], references: [id])
+  runId      String?
+  run        DeliveryRun?    @relation(fields: [runId], references: [id], onDelete: SetNull)
+  lat        Decimal         @db.Decimal(9, 6)
+  lng        Decimal         @db.Decimal(9, 6)
+  accuracy   Float?
+  speed      Float?
+  heading    Float?
+  recordedAt DateTime
+
+  createdAt DateTime @default(now())
+
+  @@index([riderId, recordedAt])
+  @@index([runId, recordedAt])
+}
+
+// ==========================================
+// 11. VERIFICACIÓN DE IDENTIDAD Y REPARTIDORES
+// ==========================================
+
+enum IdentityPurpose {
+  SELLER
+  RIDER
+}
+
+enum IdentityStatus {
+  PENDING // creada, faltan imágenes
+  PROCESSING // en verificación (OCR / proveedor)
+  MANUAL_REVIEW // la decide un admin
+  APPROVED
+  REJECTED
+}
+
+// Verificación de rostro + carnet (CI). Las imágenes viven en el contexto
+// privado `identity` del storage y se borran después de la decisión.
+model IdentityVerification {
+  id               String          @id @default(uuid())
+  userId           String
+  user             User            @relation(fields: [userId], references: [id])
+  purpose          IdentityPurpose
+  // MANUAL (revisión del admin) o el proveedor configurado
+  provider         String
+  providerRef      String?
+  status           IdentityStatus  @default(PENDING)
+  // CI declarado (cifrado) y su HMAC para detectar cuentas duplicadas
+  ciNumberEnc      String?
+  ciHash           String?
+  ciFrontUrl       String?
+  ciBackUrl        String?
+  selfieUrl        String?
+  // Gesto/código que el usuario debe mostrar en la selfie (prueba de vida manual)
+  livenessChallenge String?
+  ocrData          Json?
+  ocrMatched       Boolean?
+  faceMatchScore   Float?
+  livenessScore    Float?
+  attempts         Int             @default(0)
+  rejectionReason  String?
+  reviewedById     String?
+  reviewedAt       DateTime?
+  consentAt        DateTime
+  consentVersion   String
+  mediaPurgedAt    DateTime?
+  // Vendedor aprobado antes de este módulo: no se le vuelve a pedir nada
+  isLegacy         Boolean         @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, purpose])
+  @@index([status, createdAt])
+  @@index([ciHash])
+}
+
+enum RiderApplicationStatus {
+  DRAFT
+  SUBMITTED
+  NEEDS_CHANGES
+  APPROVED
+  REJECTED
+}
+
+// Registro de repartidor: misma documentación que el vendedor (CI + selfie)
+// más los datos del vehículo. Al aprobarse se crea el DeliveryProfile.
+model RiderApplication {
+  id                     String                 @id @default(uuid())
+  userId                 String                 @unique
+  user                   User                   @relation(fields: [userId], references: [id])
+  status                 RiderApplicationStatus @default(DRAFT)
+  riderType              RiderType              @default(STANDARD)
+  department             BolivianDepartment
+  city                   String
+  vehicleType            String
+  licensePlate           String?
+  emergencyContactName   String?
+  emergencyContactPhone  String?
+  identityVerificationId String?
+  rejectionReason        String?
+  reviewedById           String?
+  reviewedAt             DateTime?
+  submittedAt            DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, submittedAt])
+}
+
+// ==========================================
+// LIVES (19-11-2026)
+// ==========================================
+// El video, el chat del live, los likes y los espectadores en tiempo real
+// viven en el MICROSERVICIO de lives. Este back es la fuente de verdad de todo
+// lo que es dinero o stock: lives (metadatos), catálogo del live, monedas,
+// regalos, pagos a tiendas y compras. Ver docs/lives-microservicio.md.
+
+enum LiveStatus {
+  SCHEDULED // programado (todavía no empezó)
+  LIVE      // transmitiendo
+  ENDED
+  CANCELLED
+}
+
+enum CoinTxType {
+  PURCHASE   // recarga con QR
+  GIFT_SENT  // regalo enviado en un live
+  REFUND     // devolución (regalo rechazado, recarga devuelta)
+  ADJUSTMENT // ajuste manual del admin
+}
+
+enum GiftPayoutStatus {
+  PENDING
+  PROCESSING
+  PAID
+  FAILED
+}
+
+model Live {
+  id          String     @id @default(uuid())
+  sellerId    String
+  seller      SellerProfile @relation(fields: [sellerId], references: [id])
+  title       String
+  description String?
+  coverUrl    String?
+  categoryId  String?
+  category    Category?  @relation(fields: [categoryId], references: [id])
+  // Palabras para las recomendaciones (además de los títulos del catálogo)
+  tags        String[]   @default([])
+  status      LiveStatus @default(SCHEDULED)
+  scheduledAt DateTime?
+  startedAt   DateTime?
+  endedAt     DateTime?
+  endedReason String?
+  // Sala en el microservicio de lives
+  roomId      String?    @unique
+  playbackUrl String?
+  replayUrl   String?
+  // Estadísticas que manda el microservicio (eventos live.stats / live.ended)
+  viewerCount   Int @default(0)
+  peakViewers   Int @default(0)
+  totalViewers  Int @default(0)
+  likesCount    Int @default(0)
+  commentsCount Int @default(0)
+  giftsCoins    Int @default(0)
+
+  products LiveProduct[]
+  gifts    LiveGift[]
+  orders   OrderTicket[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, startedAt])
+  @@index([sellerId, status])
+  @@index([status, scheduledAt])
+}
+
+// Catálogo del live: productos de la tienda que se venden en el live. El stock
+// es el del producto (un solo stock): la compra en el live lo descuenta igual
+// que el checkout normal.
+model LiveProduct {
+  id        String   @id @default(uuid())
+  liveId    String
+  live      Live     @relation(fields: [liveId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id])
+  // Precio especial solo durante el live (null = precio normal)
+  livePrice Decimal? @db.Decimal(10, 2)
+  sortOrder Int      @default(0)
+  // Producto que se está mostrando ahora (fijado en pantalla)
+  pinnedAt  DateTime?
+  isActive  Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([liveId, productId])
+  @@index([productId])
+}
+
+// Regalos que define el admin: precio en monedas, imagen y % de la plataforma
+model GiftType {
+  id                 String  @id @default(uuid())
+  name               String
+  imageUrl           String
+  animationUrl       String?
+  coins              Int
+  platformPercentage Decimal @db.Decimal(5, 2)
+  isActive           Boolean @default(true)
+  sortOrder          Int     @default(0)
+
+  gifts LiveGift[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+}
+
+// Paquetes de monedas que vende la plataforma (recarga con QR)
+model CoinPackage {
+  id         String  @id @default(uuid())
+  name       String
+  coins      Int
+  bonusCoins Int     @default(0)
+  price      Decimal @db.Decimal(10, 2)
+  isActive   Boolean @default(true)
+  sortOrder  Int     @default(0)
+
+  paymentIntents PaymentIntent[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+}
+
+model CoinWallet {
+  userId  String @id
+  user    User   @relation(fields: [userId], references: [id])
+  balance Int    @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Libro de movimientos de monedas (nunca se edita: el saldo se recalcula con él)
+model CoinTransaction {
+  id              String         @id @default(uuid())
+  userId          String
+  user            User           @relation(fields: [userId], references: [id])
+  type            CoinTxType
+  coins           Int            // + entra, - sale
+  balanceAfter    Int
+  paymentIntentId String?        @unique
+  paymentIntent   PaymentIntent? @relation(fields: [paymentIntentId], references: [id])
+  liveGiftId      String?        @unique
+  liveGift        LiveGift?      @relation(fields: [liveGiftId], references: [id])
+  note            String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model LiveGift {
+  id                 String   @id @default(uuid())
+  liveId             String
+  live               Live     @relation(fields: [liveId], references: [id])
+  giftTypeId         String
+  giftType           GiftType @relation(fields: [giftTypeId], references: [id])
+  senderUserId       String
+  sender             User     @relation(fields: [senderUserId], references: [id])
+  sellerId           String
+  seller             SellerProfile @relation(fields: [sellerId], references: [id])
+  quantity           Int      @default(1)
+  coinsTotal         Int
+  // Valor de una moneda en Bs al enviar el regalo
+  coinValue          Decimal  @db.Decimal(10, 4)
+  amount             Decimal  @db.Decimal(10, 2)
+  platformPercentage Decimal  @db.Decimal(5, 2)
+  platformAmount     Decimal  @db.Decimal(10, 2)
+  sellerAmount       Decimal  @db.Decimal(10, 2)
+  // Idempotencia: el mismo toque no descuenta dos veces
+  clientRequestId    String   @unique
+  payoutId           String?
+  payout             LiveGiftPayout? @relation(fields: [payoutId], references: [id])
+  coinTransaction    CoinTransaction?
+
+  createdAt DateTime @default(now())
+
+  @@index([liveId, createdAt])
+  @@index([sellerId, payoutId])
+}
+
+// Pago a la tienda de lo que ganó en regalos (semanal, por la misma pasarela de payouts)
+model LiveGiftPayout {
+  id            String           @id @default(uuid())
+  sellerId      String
+  seller        SellerProfile    @relation(fields: [sellerId], references: [id])
+  amount        Decimal          @db.Decimal(10, 2)
+  status        GiftPayoutStatus @default(PENDING)
+  attempt       Int              @default(1)
+  failureReason String?
+  paidAt        DateTime?
+  gifts         LiveGift[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status])
+  @@index([sellerId, status])
+}
+
+// Ajustes que cambia el admin sin desplegar (p. ej. lives.coinValueBs)
+model AppSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}

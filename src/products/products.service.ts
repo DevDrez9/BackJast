@@ -1,0 +1,639 @@
+import { assertSellerArea } from '../delivery/coverage.util';
+import { PUBLIC_CATEGORY_SELECT, PUBLIC_SUBCATEGORY_SELECT } from '../categories/category-select';
+import { Injectable, NotFoundException, BadRequestException, Logger, Inject, Optional } from '@nestjs/common';
+import { NotificationsService } from '../notifications/notifications.service';
+import { resolveSellerTerms } from '../plans/commission.util';
+import { availabilityOf, salesBlockedSellers } from '../plans/sales-limit.util';
+import { PrismaService } from '../prisma/prisma.service';
+import { StorageService } from '../storage/storage.service';
+import type { Cache } from 'cache-manager';
+import { CreateProductDto } from './dto/create-product.dto';
+import { SearchProductDto } from './dto/search-product.dto';
+import { Prisma, ProductStatus } from '@prisma/client';
+import { measurementsRequired, validateMeasurements } from './validators/measurements.validator';
+import { MeiliSearchService } from '../search/meili-search.service';
+import { meiliQuote } from '../search/search-document';
+import {
+  activeOfferWhere,
+  loadSellerRatings,
+  productCardSelect,
+  stripInternalProductFields,
+  toProductCards,
+} from './product-card';
+import { productSizes } from './sizes.util';
+import { marginPercent, netOf, profitOf } from '../common/utils/earnings.util';
+
+/** El dueño pide el valor de compra (oculto por defecto con el omit global de PrismaService). */
+const WITH_COST = { costPrice: false } as const;
+
+/**
+ * Valor de compra y ganancia por unidad para el DUEÑO de la tienda:
+ * - `unitNet`: lo que recibe por unidad al precio de lista, tras la comisión del plan.
+ * - `unitProfit`: unitNet − costPrice (null sin costo cargado).
+ * - `marginPercent`: unitProfit / price × 100.
+ * Las ventas reales (con ofertas y la comisión congelada) están en
+ * GET /orders/my-sales y GET /stores/me/earnings.
+ */
+export function withCostInfo<T extends { price: Prisma.Decimal | number | string; costPrice?: Prisma.Decimal | number | string | null }>(
+  product: T,
+  commissionPercentage: Prisma.Decimal | number | string | null | undefined,
+) {
+  const costPrice = product.costPrice == null ? null : new Prisma.Decimal(product.costPrice);
+  const unitNet = netOf(product.price, commissionPercentage);
+  const unitProfit = profitOf(unitNet, costPrice);
+  return {
+    ...product,
+    costPrice,
+    commissionPercentage: commissionPercentage == null ? null : new Prisma.Decimal(commissionPercentage),
+    unitNet,
+    unitProfit,
+    marginPercent: marginPercent(unitProfit, product.price),
+  };
+}
+
+/**
+ * Palabras de búsqueda para Postgres: minúsculas, sin signos, máx. 6, y con un
+ * singular simple ("faldas" → "falda", "celulares" → "celular") para que el
+ * plural encuentre el título en singular. Cada palabra debe aparecer (AND) en
+ * el título, la descripción, la subcategoría, la categoría o la tienda.
+ */
+export function searchTerms(q: string): string[] {
+  const words = q
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.replace(/[^\p{L}\p{N}-]/gu, ''))
+    .filter((w) => w.length >= 2)
+    .slice(0, 6)
+    .map((w) => (w.length > 5 && w.endsWith('es') ? w.slice(0, -2) : w.length > 4 && w.endsWith('s') ? w.slice(0, -1) : w));
+  const unique = [...new Set(words)];
+  return unique.length ? unique : [q.trim()];
+}
+
+export function textSearchWhere(q: string): Prisma.ProductWhereInput[] {
+  return searchTerms(q).map((t) => {
+    const c = { contains: t, mode: 'insensitive' as const };
+    return {
+      OR: [
+        { title: c },
+        { description: c },
+        { subcategory: { name: c } },
+        { subcategory: { category: { name: c } } },
+        { seller: { storeName: c } },
+      ],
+    };
+  });
+}
+
+/** Cursor de una búsqueda resuelta por Meili: "m:<offset>". El resto de cursores son ids de producto. */
+const MEILI_CURSOR = /^m:(\d+)$/;
+
+@Injectable()
+export class ProductsService {
+  private readonly logger = new Logger(ProductsService.name);
+
+  constructor(
+    private prisma: PrismaService,
+    private storageService: StorageService,
+    @Inject('CACHE_MANAGER') private cacheManager: Cache,
+    @Optional() private notifications?: NotificationsService,
+    // Índice de búsqueda (MeiliSearch). Sin él, la búsqueda por texto usa Postgres.
+    @Optional() private searchIndex?: MeiliSearchService,
+  ) {}
+
+  async createProduct(userId: string, dto: CreateProductDto) {
+    // 1. Obtener el perfil de vendedor y su plan
+    const seller = await this.prisma.sellerProfile.findUnique({
+      where: { userId },
+      include: { plan: true, storeCategory: true }
+    });
+    if (!seller) throw new NotFoundException('Perfil de vendedor no encontrado');
+
+    if (seller.kycStatus !== 'APPROVED') {
+      throw new BadRequestException('Debes tener el KYC aprobado antes de publicar productos.');
+    }
+    if (!seller.accountNumber) {
+      throw new BadRequestException('Debes configurar una cuenta bancaria antes de publicar productos.');
+    }
+    // 19-11: solo se vende desde las ciudades con delivery (La Paz, Cochabamba, Santa Cruz)
+    await assertSellerArea(this.prisma, dto.department, dto.city);
+
+    // Especificaciones de talla: obligatorias para prendas (subcategoría con
+    // medidas), categorías que las exigen y tiendas de ropa
+    const subcategory = await this.prisma.subcategory.findUnique({ where: { id: dto.subcategoryId }, include: { category: true } });
+    if (!subcategory || subcategory.deletedAt) throw new NotFoundException('Subcategoría no encontrada o inválida');
+    const measurements = validateMeasurements(dto.measurements, {
+      required: measurementsRequired({
+        subcategoryFields: subcategory.measurementFields,
+        productCategoryRequires: subcategory.category?.requiresMeasurements,
+        storeCategoryRequires: seller.storeCategory?.requiresMeasurements,
+      }),
+      fields: subcategory.measurementFields,
+    });
+
+    // 2. Transacción para asegurar el límite de productos de forma atómica
+    let product;
+    try {
+      product = await this.prisma.$transaction(async (prisma) => {
+        if (seller.plan.activeProductsLimit !== null) {
+          const activeProductsCount = await prisma.product.count({
+            where: { sellerId: seller.id, status: 'ACTIVE' }
+          });
+          
+          if (activeProductsCount >= seller.plan.activeProductsLimit) {
+            throw new BadRequestException('Has alcanzado el límite de productos activos de tu plan actual');
+          }
+        }
+        
+        return prisma.product.create({
+          data: {
+            ...dto,
+            measurements: (measurements as Prisma.InputJsonObject | null) ?? Prisma.DbNull,
+            sellerId: seller.id,
+            publishedAt: new Date(), // se crea ACTIVE: queda publicado ahora
+          },
+          include: { subcategory: true },
+          omit: WITH_COST,
+        });
+      }, {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable
+      });
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error;
+      if (error.code === 'P2003') {
+        throw new NotFoundException('Subcategoría no encontrada o inválida');
+      }
+      throw error;
+    }
+
+    this.syncToMeiliSearch(product);
+    return withCostInfo(product, (await resolveSellerTerms(this.prisma, seller.id)).commissionPercentage);
+  }
+
+  /**
+   * Catálogo público. Por defecto devuelve TARJETAS (ver product-card.ts);
+   * `view=full` mantiene temporalmente el formato anterior (producto completo).
+   *
+   * Texto (`q`): primero MeiliSearch (relevancia). Si Meili no está
+   * habilitado, falla o no encuentra nada, se busca en Postgres palabra por
+   * palabra — así un índice vacío o desincronizado nunca deja la búsqueda en 0
+   * (fallo B1). Si Postgres sí encuentra, se avisa al índice para que se revise.
+   */
+  async searchProducts(query: SearchProductDto) {
+    const page = query.page || 1;
+    const limit = query.limit || 20;
+    const view = query.view ?? 'card';
+    const q = query.q?.trim() || undefined;
+    const meiliCursor = query.cursor ? MEILI_CURSOR.exec(query.cursor) : null;
+    const cursorOffset = meiliCursor ? Number(meiliCursor[1]) : null;
+    const idCursor = query.cursor && !meiliCursor ? query.cursor : undefined;
+
+    const where: Prisma.ProductWhereInput = { status: 'ACTIVE', deletedAt: null };
+    if (query.department) where.department = query.department;
+    if (query.city) where.city = { contains: query.city, mode: 'insensitive' };
+    if (query.subcategoryId) {
+      where.subcategoryId = query.subcategoryId;
+    } else if (query.categoryId) {
+      // Categoría padre: productos de todas sus subcategorías
+      where.subcategory = { categoryId: query.categoryId };
+    }
+    if (query.sellerId) where.sellerId = query.sellerId;
+    // N2 del 19-11: las tiendas que llegaron al límite de ventas de su plan no
+    // salen en el catálogo ni en la búsqueda (igual que en destacados). En la
+    // página de la tienda (?sellerId) siguen, con `purchasable: false`.
+    const blockedIds = query.sellerId ? [] : [...(await salesBlockedSellers(this.prisma)).keys()];
+    if (blockedIds.length) where.sellerId = { notIn: blockedIds };
+
+    // 1) MeiliSearch (el filtro por tienda y el cursor por id van siempre por Postgres)
+    let meiliMissed = false;
+    // N7 del 19-11: cualquier fallo del camino de MeiliSearch (también al armar las
+    // tarjetas) cae a Postgres en vez de responder 500.
+    try {
+      if (q && this.searchIndex?.enabled && !query.sellerId && !idCursor) {
+        const offset = cursorOffset ?? (page - 1) * limit;
+        const hits = await this.searchIndex.search(q, {
+          limit,
+          offset,
+          sort: query.sort,
+          filter: [
+            query.department ? `department = ${meiliQuote(query.department)}` : '',
+            query.city ? `city = ${meiliQuote(query.city)}` : '',
+            query.subcategoryId
+              ? `subcategoryId = ${meiliQuote(query.subcategoryId)}`
+              : query.categoryId
+                ? `categoryId = ${meiliQuote(query.categoryId)}`
+                : '',
+            blockedIds.length ? `sellerId NOT IN [${blockedIds.map(meiliQuote).join(', ')}]` : '',
+          ].filter(Boolean),
+        });
+        if (hits && hits.ids.length > 0) {
+          const rows = await this.prisma.product.findMany({
+            where: { ...where, id: { in: hits.ids } },
+            ...this.listArgs(view),
+          } as any);
+          const byId = new Map((rows as any[]).map((r) => [r.id, r]));
+          const ordered = hits.ids.map((id) => byId.get(id)).filter(Boolean);
+          return {
+            data: await this.toListItems(ordered, view),
+            total: hits.total,
+            page,
+            limit,
+            nextCursor: offset + limit < hits.total ? `m:${offset + limit}` : null,
+            searchEngine: 'meilisearch' as const,
+          };
+        }
+        meiliMissed = hits !== null; // respondió, pero sin resultados
+      }
+    } catch (err) {
+      this.logger.warn(`Búsqueda «${q}» por MeiliSearch falló, se usa Postgres: ${(err as Error)?.message ?? err}`);
+      meiliMissed = false;
+    }
+
+    // 2) Postgres
+    if (q) where.AND = textSearchWhere(q);
+    const prismaArgs: any = {
+      where,
+      ...this.listArgs(view),
+      // Prisma exige un array para ordenar por más de un campo. El id
+      // desempata para que la paginación por cursor sea estable.
+      orderBy:
+        query.sort === 'popular'
+          ? [{ viewCount: 'desc' }, { id: 'desc' }]
+          : [{ publishedAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
+      take: limit,
+    };
+    if (idCursor) {
+      prismaArgs.cursor = { id: idCursor };
+      prismaArgs.skip = 1; // Saltamos el propio cursor
+    } else if (cursorOffset !== null) {
+      prismaArgs.skip = cursorOffset; // venía scrolleando resultados de Meili
+    } else if (query.page) {
+      prismaArgs.skip = (query.page - 1) * limit;
+    }
+
+    const [total, rows] = await this.prisma.$transaction([
+      this.prisma.product.count({ where }),
+      this.prisma.product.findMany(prismaArgs),
+    ]);
+
+    if (meiliMissed && rows.length > 0) {
+      this.logger.warn(`Meili no encontró "${q}" pero Postgres sí (${total}): se revisa el índice`);
+      this.searchIndex?.reportMiss();
+    }
+
+    const list = rows as any[];
+    return {
+      data: await this.toListItems(list, view),
+      total,
+      page,
+      limit,
+      nextCursor: list.length === limit ? list[list.length - 1].id : null,
+      searchEngine: 'postgres' as const,
+    };
+  }
+
+  /** select/include del listado según la vista. */
+  private listArgs(view: 'card' | 'full') {
+    if (view === 'card') return { select: productCardSelect() };
+    return {
+      include: {
+        seller: { select: { id: true, storeName: true, logoUrl: true, city: true, kycStatus: true } },
+        subcategory: { include: { category: true } },
+        offers: { where: activeOfferWhere(), take: 1 },
+      },
+    };
+  }
+
+  private async toListItems(rows: any[], view: 'card' | 'full') {
+    if (view === 'card') return toProductCards(this.prisma, rows);
+    const [ratings, blocked] = await Promise.all([loadSellerRatings(this.prisma, rows.map((r) => r.sellerId)), salesBlockedSellers(this.prisma)]);
+    return rows.map((r) => {
+      const { kycStatus, ...seller } = r.seller ?? {};
+      return {
+        ...stripInternalProductFields(r),
+        ...availabilityOf(r, blocked),
+        seller: { ...seller, ...(ratings.get(r.sellerId) ?? { averageRating: 0, totalReviews: 0 }), isVerified: kycStatus === 'APPROVED' },
+      };
+    });
+  }
+
+  async getProductById(id: string) {
+    const product = await this.prisma.product.findUnique({
+      where: { id },
+      include: {
+        seller: {
+          select: { id: true, storeName: true, logoUrl: true, department: true, city: true, kycStatus: true },
+        },
+        subcategory: {
+          select: { ...PUBLIC_SUBCATEGORY_SELECT, category: { select: PUBLIC_CATEGORY_SELECT } },
+        },
+        offers: {
+          where: activeOfferWhere(),
+          take: 1,
+        },
+      },
+    });
+
+    if (!product || product.status !== 'ACTIVE' || product.deletedAt !== null) {
+      throw new NotFoundException('Producto no encontrado o no disponible');
+    }
+
+    const [ratings, blocked] = await Promise.all([loadSellerRatings(this.prisma, [product.sellerId]), salesBlockedSellers(this.prisma)]);
+    const rating = ratings.get(product.sellerId);
+    const { kycStatus, ...seller } = product.seller;
+    // stockReserved es interno (unidades apartadas por QR sin pagar)
+    const { stockReserved: _reserved, ...publicProduct } = stripInternalProductFields(product);
+    return {
+      ...publicProduct,
+      // false si no hay stock o la tienda llegó al límite de ventas de su plan: no mostrar «Comprar ahora»
+      ...availabilityOf(product, blocked),
+      // Tallas que se pueden elegir (claves de measurements.sizes)
+      sizes: productSizes(product),
+      seller: {
+        ...seller,
+        averageRating: rating?.averageRating ?? 0,
+        totalReviews: rating?.totalReviews ?? 0,
+        isVerified: kycStatus === 'APPROVED',
+      },
+    };
+  }
+
+  async updateProduct(userId: string, productId: string, dto: any) {
+    const { seller, product } = await this.findOwnProduct(userId, productId);
+
+    // Revalidar medidas si cambian ellas o la subcategoría (cambian las medidas
+    // exigidas). Además, un producto que las exige y no las tiene no se puede
+    // editar sin agregarlas (las especificaciones de talla son obligatorias).
+    const data: any = { ...dto };
+    const subcategory = await this.prisma.subcategory.findUnique({ where: { id: dto.subcategoryId ?? product.subcategoryId }, include: { category: true } });
+    if (!subcategory || subcategory.deletedAt) throw new NotFoundException('Subcategoría no encontrada o inválida');
+    const storeCategory = seller.storeCategoryId ? await this.prisma.category.findUnique({ where: { id: seller.storeCategoryId } }) : null;
+    const required = measurementsRequired({
+      subcategoryFields: subcategory.measurementFields,
+      productCategoryRequires: subcategory.category?.requiresMeasurements,
+      storeCategoryRequires: storeCategory?.requiresMeasurements,
+    });
+    if (dto.measurements !== undefined || dto.subcategoryId || (required && product.measurements == null)) {
+      const variants = await this.prisma.productVariant.findMany({ where: { productId }, select: { size: true } });
+      const measurements = validateMeasurements(
+        dto.measurements !== undefined ? dto.measurements : product.measurements,
+        {
+          required,
+          fields: subcategory.measurementFields,
+          sizes: variants.map((v) => v.size).filter((s): s is string => !!s),
+        },
+      );
+      data.measurements = measurements ?? Prisma.DbNull;
+    }
+
+    let updated;
+    try {
+      updated = await this.prisma.product.update({
+        where: { id: productId },
+        data,
+        include: { subcategory: true },
+        omit: WITH_COST,
+      });
+    } catch (error) {
+      if (error.code === 'P2003') {
+        throw new NotFoundException('Subcategoría no encontrada o inválida');
+      }
+      throw error;
+    }
+
+    this.syncToMeiliSearch(updated);
+    await this.cacheManager.del(`/products/${productId}`);
+    return withCostInfo(updated, (await resolveSellerTerms(this.prisma, seller.id)).commissionPercentage);
+  }
+
+  /** Producto propio no eliminado (o 404). */
+  private async findOwnProduct(userId: string, productId: string) {
+    const seller = await this.prisma.sellerProfile.findUnique({ where: { userId }, include: { plan: true } });
+    if (!seller) throw new BadRequestException('Perfil de vendedor no encontrado');
+
+    const product = await this.prisma.product.findUnique({ where: { id: productId } });
+    if (!product || product.sellerId !== seller.id || product.deletedAt) {
+      throw new NotFoundException('Producto no encontrado o no te pertenece');
+    }
+    return { seller, product };
+  }
+
+  /** Productos del vendedor autenticado en cualquier estado (excepto eliminados). */
+  async getMyProducts(userId: string, query: { status?: ProductStatus; page?: number; limit?: number }) {
+    const seller = await this.prisma.sellerProfile.findUnique({ where: { userId }, include: { plan: true } });
+    if (!seller) throw new BadRequestException('Perfil de vendedor no encontrado');
+
+    const page = query.page || 1;
+    const limit = query.limit || 20;
+    const where: Prisma.ProductWhereInput = {
+      sellerId: seller.id,
+      deletedAt: null,
+      ...(query.status ? { status: query.status } : {}),
+    };
+    const [total, data] = await this.prisma.$transaction([
+      this.prisma.product.count({ where }),
+      this.prisma.product.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          subcategory: { include: { category: true } },
+          offers: { where: { status: 'ACTIVE' }, take: 1 },
+        },
+        omit: WITH_COST,
+      }),
+    ]);
+    const commission = (await resolveSellerTerms(this.prisma, seller.id)).commissionPercentage;
+    return { data: data.map((p) => withCostInfo(p, commission)), total, page, limit };
+  }
+
+  /**
+   * Pausar o reactivar un producto propio. Reactivar exige las mismas
+   * condiciones que publicar (KYC aprobado, cuenta bancaria, cupo del plan).
+   * Un producto BANNED por la plataforma no lo puede reactivar el vendedor.
+   */
+  async updateProductStatus(userId: string, productId: string, status: 'ACTIVE' | 'PAUSED') {
+    const { seller, product } = await this.findOwnProduct(userId, productId);
+    if (product.status === 'BANNED') {
+      throw new BadRequestException('Este producto fue bloqueado por la plataforma y no se puede reactivar');
+    }
+    if (product.status === status) {
+      return this.prisma.product.findUnique({ where: { id: productId }, include: { subcategory: true } });
+    }
+
+    let updated;
+    if (status === 'ACTIVE') {
+      if (seller.kycStatus !== 'APPROVED') {
+        throw new BadRequestException('Debes tener el KYC aprobado antes de publicar productos.');
+      }
+      if (!seller.accountNumber) {
+        throw new BadRequestException('Debes configurar una cuenta bancaria antes de publicar productos.');
+      }
+      updated = await this.prisma.$transaction(async (tx) => {
+        if (seller.plan.activeProductsLimit !== null) {
+          const active = await tx.product.count({ where: { sellerId: seller.id, status: 'ACTIVE', deletedAt: null } });
+          if (active >= seller.plan.activeProductsLimit) {
+            throw new BadRequestException('Has alcanzado el límite de productos activos de tu plan actual');
+          }
+        }
+        return tx.product.update({
+          where: { id: productId },
+          // publishedAt se fija solo la primera vez: pausar y reactivar no lo cambia
+          data: { status: 'ACTIVE', ...(product.publishedAt ? {} : { publishedAt: new Date() }) },
+          include: { subcategory: true },
+        });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      this.syncToMeiliSearch(updated);
+    } else {
+      updated = await this.prisma.product.update({ where: { id: productId }, data: { status: 'PAUSED' }, include: { subcategory: true } });
+      this.removeFromMeiliSearch(productId);
+    }
+
+    await this.cacheManager.del(`/products/${productId}`);
+    return updated;
+  }
+
+  /**
+   * Moderación (admin): bajar (BANNED) o restituir (ACTIVE) una publicación.
+   * - BANNED: sale del catálogo, del buscador, del carrito y de la home; el
+   *   vendedor no lo puede reactivar. Las órdenes ya pagadas siguen su curso.
+   * - ACTIVE: solo desde BANNED. Si la tienda hoy no cumple las condiciones
+   *   para publicar (KYC, cuenta bancaria, cupo del plan) queda PAUSED y la
+   *   tienda lo reactiva cuando pueda (no se salta las reglas del plan).
+   * Se notifica a la tienda con el motivo; la auditoría HTTP guarda el cambio.
+   */
+  async adminSetStatus(productId: string, status: 'BANNED' | 'ACTIVE', reason: string) {
+    const product = await this.prisma.product.findUnique({
+      where: { id: productId },
+      include: { seller: { include: { plan: true } } },
+    });
+    if (!product || product.deletedAt) throw new NotFoundException('Producto no encontrado');
+    const cleanReason = reason.replace(/<[^>]*>/g, '').trim().slice(0, 500);
+
+    let updated;
+    let restoredAs: 'ACTIVE' | 'PAUSED' | null = null;
+    if (status === 'BANNED') {
+      if (product.status === 'BANNED') throw new BadRequestException('El producto ya está bajado');
+      updated = await this.prisma.$transaction(async (tx) => {
+        await tx.cartItem.deleteMany({ where: { productId } });
+        return tx.product.update({ where: { id: productId }, data: { status: 'BANNED' }, include: { subcategory: true } });
+      });
+      this.removeFromMeiliSearch(productId);
+    } else {
+      if (product.status !== 'BANNED') throw new BadRequestException('Solo se puede restituir un producto bajado por la plataforma');
+      const seller = product.seller;
+      const canPublish = seller.kycStatus === 'APPROVED' && !!seller.accountNumber && !seller.deletedAt;
+      updated = await this.prisma.$transaction(async (tx) => {
+        let next: 'ACTIVE' | 'PAUSED' = canPublish ? 'ACTIVE' : 'PAUSED';
+        if (next === 'ACTIVE' && seller.plan?.activeProductsLimit != null) {
+          const active = await tx.product.count({ where: { sellerId: seller.id, status: 'ACTIVE', deletedAt: null } });
+          if (active >= seller.plan.activeProductsLimit) next = 'PAUSED';
+        }
+        restoredAs = next;
+        return tx.product.update({
+          where: { id: productId },
+          data: { status: next, ...(next === 'ACTIVE' && !product.publishedAt ? { publishedAt: new Date() } : {}) },
+          include: { subcategory: true },
+        });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      if (restoredAs === 'ACTIVE') this.syncToMeiliSearch(updated);
+    }
+    await this.cacheManager.del(`/products/${productId}`);
+
+    const title = status === 'BANNED' ? 'Publicación dada de baja' : 'Publicación restituida';
+    const message =
+      status === 'BANNED'
+        ? `Tu producto "${product.title}" fue dado de baja por la plataforma. Motivo: ${cleanReason}`
+        : restoredAs === 'ACTIVE'
+          ? `Tu producto "${product.title}" volvió a estar publicado. ${cleanReason}`
+          : `Tu producto "${product.title}" fue restituido y quedó pausado: actívalo desde «Mis productos» cuando cumplas las condiciones para publicar. ${cleanReason}`;
+    try {
+      await this.notifications?.createNotification(product.seller.userId, title, message, 'SYSTEM', `/products/${productId}`);
+    } catch (err) {
+      this.logger.error(`No se pudo notificar la moderación del producto ${productId}`, err as any);
+    }
+    return { ...updated, moderationReason: cleanReason };
+  }
+
+  /**
+   * Eliminación definitiva (soft delete): sale del catálogo y de "mis
+   * productos", se cancelan sus ofertas y se borran sus imágenes. Para
+   * ocultarlo de forma reversible usar PATCH /products/:id/status (PAUSED).
+   */
+  async deleteProduct(userId: string, productId: string) {
+    const { product } = await this.findOwnProduct(userId, productId);
+
+    const deleted = await this.prisma.$transaction(async (tx) => {
+      await tx.offer.updateMany({ where: { productId, status: 'ACTIVE' }, data: { status: 'CANCELLED' } });
+      await tx.cartItem.deleteMany({ where: { productId } });
+      return tx.product.update({
+        where: { id: productId },
+        data: { status: 'PAUSED', deletedAt: new Date() },
+        include: { subcategory: true }
+      });
+    });
+
+    // Borrar imágenes para no dejar huérfanos (auditoría)
+    if (product.imageUrls && Array.isArray(product.imageUrls)) {
+      await Promise.all(
+        product.imageUrls.map((url: string) => this.storageService.deleteFile(url))
+      );
+    }
+
+    this.removeFromMeiliSearch(productId);
+    await this.cacheManager.del(`/products/${productId}`);
+    return deleted;
+  }
+
+  private removeFromMeiliSearch(productId: string) {
+    this.searchIndex?.removeProduct(productId);
+  }
+
+  /** Alta/actualización en el índice (recarga el producto con sus relaciones). No lanza. */
+  private syncToMeiliSearch(product: { id: string }) {
+    this.searchIndex?.syncProduct(product.id);
+  }
+
+  /**
+   * Reindexa la búsqueda desde Postgres (espera a que Meili termine) y limpia
+   * la caché HTTP compartida (categorías, listados, portada, tiendas).
+   * Con Meili deshabilitado solo limpia la caché.
+   */
+  async reindexAllProducts() {
+    let indexed: number | null = null;
+    let tookMs: number | null = null;
+    if (this.searchIndex?.enabled) {
+      try {
+        ({ indexed, tookMs } = await this.searchIndex.reindexAll());
+      } catch (err: any) {
+        throw new BadRequestException(`No se pudo reindexar MeiliSearch: ${err?.message ?? err}`);
+      }
+    }
+    let cacheCleared = true;
+    try {
+      await (this.cacheManager as any).clear?.();
+    } catch {
+      cacheCleared = false;
+    }
+    const status = this.searchIndex ? await this.searchIndex.status() : { enabled: false as const };
+    return {
+      message:
+        indexed === null
+          ? 'MeiliSearch no está habilitado: la búsqueda usa Postgres. Se limpió la caché del catálogo.'
+          : `Se reindexaron ${indexed} productos en MeiliSearch`,
+      searchEngine: indexed === null ? 'postgres' : 'meilisearch',
+      indexed,
+      tookMs,
+      cacheCleared,
+      index: status,
+    };
+  }
+
+  /**
+   * Actualiza la popularidad (viewCount) en Meilisearch tras el volcado de
+   * vistas. Actualización parcial: solo id + viewCount.
+   */
+  async syncViewCounts(updates: { id: string; viewCount: number }[]) {
+    await this.searchIndex?.updateViewCounts(updates);
+  }
+}

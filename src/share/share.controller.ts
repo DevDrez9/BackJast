@@ -1,0 +1,128 @@
+import { Controller, Get, Param, Res } from '@nestjs/common';
+import { ApiExcludeEndpoint, ApiOkResponse, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
+import { PrismaService } from '../prisma/prisma.service';
+import { Public } from '../common/decorators/public.decorator';
+import { ApiEndpoint } from '../swagger';
+import { ShareConfigDto } from '../swagger/responses-pedidos';
+import { appleAppSiteAssociation, assetLinks, renderSharePage, shareConfig } from './share-links.util';
+
+/** CSP propia de las páginas públicas: sin scripts, imágenes de cualquier origen https. */
+const PAGE_CSP = "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/**
+ * Enlaces para compartir (/p/:productId, /t/:sellerId) y archivos de
+ * verificación de App Links / Universal Links. Se sirven en la raíz del
+ * dominio de PUBLIC_WEB_URL (el dominio o su proxy debe apuntar al back para
+ * /p/*, /t/* y /.well-known/*).
+ */
+@ApiTags('Compartir')
+@Controller()
+export class ShareController {
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Public()
+  @Get('config/share')
+  @ApiEndpoint({
+    summary: 'Configuración de los enlaces para compartir',
+    description:
+      '`enabled=false` mientras no esté configurado `PUBLIC_WEB_URL`: el front no debe mostrar «Compartir». ' +
+      'Con `enabled=true`, el enlace de un producto es `productUrlTemplate` con `{productId}` y el de una tienda `storeUrlTemplate` con `{sellerId}`. ' +
+      '`androidPackage`/`iosAppIds` son los de la app que abre los enlaces.',
+  })
+  @ApiOkResponse({ type: ShareConfigDto })
+  config() {
+    return shareConfig();
+  }
+
+  @Public()
+  @Get('.well-known/assetlinks.json')
+  @ApiExcludeEndpoint()
+  assetLinks(@Res() res: Response) {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.type('application/json').send(JSON.stringify(assetLinks()));
+  }
+
+  @Public()
+  @Get(['.well-known/apple-app-site-association', 'apple-app-site-association'])
+  @ApiExcludeEndpoint()
+  appleAssociation(@Res() res: Response) {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.type('application/json').send(JSON.stringify(appleAppSiteAssociation()));
+  }
+
+  @Public()
+  @Get('p/:productId')
+  @ApiExcludeEndpoint()
+  async productPage(@Param('productId') productId: string, @Res() res: Response) {
+    const cfg = shareConfig();
+    const product = await this.prisma.product
+      .findFirst({
+        where: { id: productId, status: 'ACTIVE', deletedAt: null, seller: { deletedAt: null } },
+        select: { id: true, title: true, description: true, price: true, imageUrls: true, city: true, seller: { select: { storeName: true } } },
+      })
+      .catch(() => null);
+    const url = cfg.baseUrl ? `${cfg.baseUrl}/p/${encodeURIComponent(productId)}` : null;
+    const html = product
+      ? renderSharePage({
+          title: product.title,
+          description: product.description,
+          imageUrl: product.imageUrls?.[0] ?? null,
+          canonicalUrl: url,
+          heading: product.title,
+          subheading: `Bs ${Number(product.price).toFixed(2)} · ${product.seller.storeName}${product.city ? ` · ${product.city}` : ''}`,
+          config: cfg,
+        })
+      : renderSharePage({
+          title: 'Producto no disponible',
+          description: 'Este producto ya no está publicado en Jast.',
+          imageUrl: null,
+          canonicalUrl: url,
+          heading: 'Este producto ya no está disponible',
+          subheading: 'Descarga Jast para ver otros productos.',
+          config: cfg,
+        });
+    this.sendPage(res, html, product ? 200 : 404);
+  }
+
+  @Public()
+  @Get('t/:sellerId')
+  @ApiExcludeEndpoint()
+  async storePage(@Param('sellerId') sellerId: string, @Res() res: Response) {
+    const cfg = shareConfig();
+    const store = await this.prisma.sellerProfile
+      .findFirst({
+        where: { id: sellerId, deletedAt: null },
+        select: { id: true, storeName: true, description: true, logoUrl: true, bannerUrl: true, city: true },
+      })
+      .catch(() => null);
+    const url = cfg.baseUrl ? `${cfg.baseUrl}/t/${encodeURIComponent(sellerId)}` : null;
+    const html = store
+      ? renderSharePage({
+          title: store.storeName,
+          description: store.description ?? `Mira los productos de ${store.storeName} en Jast.`,
+          imageUrl: store.logoUrl ?? store.bannerUrl ?? null,
+          canonicalUrl: url,
+          heading: store.storeName,
+          subheading: [store.city, store.description].filter(Boolean).join(' · ') || null,
+          config: cfg,
+        })
+      : renderSharePage({
+          title: 'Tienda no disponible',
+          description: 'Esta tienda ya no está en Jast.',
+          imageUrl: null,
+          canonicalUrl: url,
+          heading: 'Esta tienda ya no está disponible',
+          subheading: 'Descarga Jast para ver otras tiendas.',
+          config: cfg,
+        });
+    this.sendPage(res, html, store ? 200 : 404);
+  }
+
+  private sendPage(res: Response, html: string, status: number) {
+    res.status(status);
+    res.setHeader('Content-Security-Policy', PAGE_CSP);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.type('text/html; charset=utf-8').send(html);
+  }
+}

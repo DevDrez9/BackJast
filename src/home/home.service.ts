@@ -1,0 +1,205 @@
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import type { Cache } from 'cache-manager';
+import { BolivianDepartment, FeaturedTarget, Prisma, ViewTarget } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { AnalyticsService } from '../analytics/analytics.service';
+import { FeaturedService } from '../featured/featured.service';
+import { normalizeCity } from '../delivery/shipment-state';
+import { HomeFeaturedQueryDto } from './home.dto';
+import { availabilityOf, salesBlockedSellers } from '../plans/sales-limit.util';
+
+const TRENDING_DAYS = 7;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+const PRODUCT_CARD = {
+  id: true,
+  title: true,
+  price: true,
+  imageUrls: true,
+  department: true,
+  city: true,
+  stockAvailable: true,
+  viewCount: true,
+  publishedAt: true,
+  sellerId: true,
+  seller: { select: { storeName: true, logoUrl: true } },
+  // Oferta ACTIVE (el cron de ofertas pasa a EXPIRED las vencidas cada minuto)
+  offers: { where: { status: 'ACTIVE' as const }, take: 1 },
+} satisfies Prisma.ProductSelect;
+
+const STORE_CARD = {
+  id: true,
+  storeName: true,
+  logoUrl: true,
+  bannerUrl: true,
+  department: true,
+  city: true,
+  viewCount: true,
+  kycStatus: true,
+  storeCategory: { select: { id: true, name: true } },
+} satisfies Prisma.SellerProfileSelect;
+
+/**
+ * Portada: primero los destacados PAGADOS vigentes (marcados sponsored=true),
+ * luego los más vistos de los últimos 7 días, sin duplicados.
+ */
+@Injectable()
+export class HomeService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly analytics: AnalyticsService,
+    private readonly featured: FeaturedService,
+    @Optional() @Inject(CACHE_MANAGER) private readonly cache?: Cache,
+  ) {}
+
+  async getFeatured(query: HomeFeaturedQueryDto) {
+    const type = query.type ?? 'products';
+    const limit = query.limit ?? 12;
+    const key = `home:featured:${type}:${query.department ?? ''}:${normalizeCity(query.city)}:${limit}`;
+    try {
+      const cached = (await this.cache?.get(key)) as { type: string; items: any[] } | undefined;
+      // N2 del 19-11: la portada se cachea 5 min; una tienda que llegó a su
+      // límite de ventas en ese rato salía «disponible». Se vuelve a aplicar el
+      // bloqueo actual (caché de 60 s) sobre la respuesta cacheada.
+      if (cached?.items) return this.applySalesLimit(cached);
+    } catch {
+      /* cache opcional */
+    }
+
+    const result = type === 'stores'
+      ? { type, items: await this.featuredStores(query.department, query.city, limit) }
+      : { type, items: await this.featuredProducts(query.department, query.city, limit) };
+
+    try {
+      await this.cache?.set(key, result, CACHE_TTL_MS);
+    } catch {
+      /* cache opcional */
+    }
+    return result;
+  }
+
+  /** Quita de la portada cacheada lo de tiendas bloqueadas por su plan y refresca `purchasable`. */
+  private async applySalesLimit<T extends { type: string; items: any[] }>(result: T): Promise<T> {
+    const blocked = await salesBlockedSellers(this.prisma);
+    if (result.type === 'stores') {
+      return blocked.size ? { ...result, items: result.items.filter((s) => !blocked.has(s.id)) } : result;
+    }
+    return {
+      ...result,
+      items: result.items.filter((p) => !blocked.has(p.sellerId)).map((p) => ({ ...p, ...availabilityOf(p, blocked) })),
+    };
+  }
+
+  private productWhere(department?: BolivianDepartment, city?: string): Prisma.ProductWhereInput {
+    return {
+      status: 'ACTIVE',
+      deletedAt: null,
+      stockAvailable: { gt: 0 },
+      seller: { deletedAt: null },
+      ...(department ? { department } : {}),
+      ...(city ? { city: { equals: city.trim(), mode: 'insensitive' } } : {}),
+    };
+  }
+
+  private storeWhere(department?: BolivianDepartment, city?: string): Prisma.SellerProfileWhereInput {
+    return {
+      deletedAt: null,
+      products: { some: { status: 'ACTIVE', deletedAt: null } },
+      ...(department ? { department } : {}),
+      ...(city ? { city: { equals: city.trim(), mode: 'insensitive' } } : {}),
+    };
+  }
+
+  async featuredProducts(department: BolivianDepartment | undefined, city: string | undefined, limit: number) {
+    // Tiendas que llegaron al límite de ventas del plan: fuera de la portada mientras dure el bloqueo (BN1)
+    const blocked = await salesBlockedSellers(this.prisma);
+    const blockedIds = [...blocked.keys()];
+    const baseWhere: Prisma.ProductWhereInput = {
+      ...this.productWhere(department, city),
+      ...(blockedIds.length ? { sellerId: { notIn: blockedIds } } : {}),
+    };
+    const sponsoredRefs = await this.featured.getActiveSponsored(FeaturedTarget.PRODUCT, department, limit);
+    const sponsored = sponsoredRefs.length
+      ? await this.prisma.product.findMany({
+          where: { ...baseWhere, id: { in: sponsoredRefs.map((p) => p.productId!).filter(Boolean) } },
+          select: PRODUCT_CARD,
+        })
+      : [];
+    // respetar el orden de rotación
+    const sponsoredOrdered = sponsoredRefs
+      .map((r) => sponsored.find((p) => p.id === r.productId))
+      .filter((p): p is (typeof sponsored)[number] => !!p);
+
+    const remaining = limit - sponsoredOrdered.length;
+    const taken = new Set(sponsoredOrdered.map((p) => p.id));
+    let organic: typeof sponsored = [];
+    if (remaining > 0) {
+      const top = await this.analytics.topByViews(ViewTarget.PRODUCT, TRENDING_DAYS, remaining * 4 + taken.size);
+      const ids = top.map((t) => t.id).filter((id) => !taken.has(id));
+      const found = await this.prisma.product.findMany({ where: { ...baseWhere, id: { in: ids } }, select: PRODUCT_CARD });
+      organic = ids.map((id) => found.find((p) => p.id === id)).filter((p): p is (typeof found)[number] => !!p).slice(0, remaining);
+
+      // Relleno si aún no hay suficientes vistas recientes: más vistos de siempre
+      if (organic.length < remaining) {
+        const exclude = [...taken, ...organic.map((p) => p.id)];
+        const fill = await this.prisma.product.findMany({
+          where: { ...baseWhere, id: { notIn: exclude } },
+          orderBy: [{ viewCount: 'desc' }, { publishedAt: 'desc' }],
+          take: remaining - organic.length,
+          select: PRODUCT_CARD,
+        });
+        organic = [...organic, ...fill];
+      }
+    }
+
+    return [
+      ...sponsoredOrdered.map((p) => ({ ...p, ...availabilityOf(p, blocked), sponsored: true })),
+      ...organic.map((p) => ({ ...p, ...availabilityOf(p, blocked), sponsored: false })),
+    ];
+  }
+
+  async featuredStores(department: BolivianDepartment | undefined, city: string | undefined, limit: number) {
+    const blockedIds = [...(await salesBlockedSellers(this.prisma)).keys()];
+    const baseWhere: Prisma.SellerProfileWhereInput = {
+      ...this.storeWhere(department, city),
+      ...(blockedIds.length ? { AND: [{ id: { notIn: blockedIds } }] } : {}),
+    };
+    const sponsoredRefs = await this.featured.getActiveSponsored(FeaturedTarget.STORE, department, limit);
+    const sponsored = sponsoredRefs.length
+      ? await this.prisma.sellerProfile.findMany({
+          where: { ...baseWhere, id: { in: sponsoredRefs.map((s) => s.sellerId) } },
+          select: STORE_CARD,
+        })
+      : [];
+    const seen = new Set<string>();
+    const sponsoredOrdered = sponsoredRefs
+      .map((r) => sponsored.find((s) => s.id === r.sellerId))
+      .filter((s): s is (typeof sponsored)[number] => !!s && !seen.has(s.id) && !!seen.add(s.id));
+
+    const remaining = limit - sponsoredOrdered.length;
+    let organic: typeof sponsored = [];
+    if (remaining > 0) {
+      const top = await this.analytics.topByViews(ViewTarget.STORE, TRENDING_DAYS, remaining * 4 + seen.size);
+      const ids = top.map((t) => t.id).filter((id) => !seen.has(id));
+      const found = await this.prisma.sellerProfile.findMany({ where: { ...baseWhere, id: { in: ids } }, select: STORE_CARD });
+      organic = ids.map((id) => found.find((s) => s.id === id)).filter((s): s is (typeof found)[number] => !!s).slice(0, remaining);
+      if (organic.length < remaining) {
+        const exclude = [...seen, ...organic.map((s) => s.id)];
+        const fill = await this.prisma.sellerProfile.findMany({
+          where: { ...baseWhere, id: { notIn: exclude } },
+          orderBy: [{ viewCount: 'desc' }, { createdAt: 'desc' }],
+          take: remaining - organic.length,
+          select: STORE_CARD,
+        });
+        organic = [...organic, ...fill];
+      }
+    }
+
+    const strip = ({ kycStatus, ...s }: (typeof sponsored)[number]) => ({ ...s, isVerified: kycStatus === 'APPROVED' });
+    return [
+      ...sponsoredOrdered.map((s) => ({ ...strip(s), sponsored: true })),
+      ...organic.map((s) => ({ ...strip(s), sponsored: false })),
+    ];
+  }
+}
