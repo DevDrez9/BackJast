@@ -1,3 +1,4 @@
+import { ProductCacheService } from '../products/product-cache.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { DeliveryType, IntentStatus, PaymentStatus, Prisma, ProductStatus } from '@prisma/client';
 import { randomInt } from 'crypto';
@@ -59,6 +60,7 @@ export class CheckoutSettlementService {
     private readonly prisma: PrismaService,
     private readonly notificationsService: NotificationsService,
     private readonly chatService: ChatService,
+    private readonly productCache: ProductCacheService,
     @Optional() private readonly realtime?: RealtimeHub,
   ) {}
 
@@ -111,6 +113,7 @@ export class CheckoutSettlementService {
     }
 
     this.logger.log(`Intent ${intentId} pagado: ${paidOrders.length} órdenes en HELD_IN_ESCROW`);
+    await this.productCache.invalidate(paidOrders.map((order) => order.productId));
     await this.afterPaid(paidOrders, buyerUserId, false);
     await emitPaymentConfirmed(this.prisma, this.realtime, intentId);
     return 'PAID';
@@ -191,6 +194,7 @@ export class CheckoutSettlementService {
     }
 
     this.logger.log(`Intent vencido ${intentId} recuperado por pago tardío: ${paidOrders.length} órdenes en HELD_IN_ESCROW`);
+    await this.productCache.invalidate(paidOrders.map((order) => order.productId));
     await this.afterPaid(paidOrders, buyerUserId, true);
     await emitPaymentConfirmed(this.prisma, this.realtime, intentId);
     return { ok: true, orders: paidOrders.length };

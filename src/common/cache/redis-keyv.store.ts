@@ -14,6 +14,8 @@
  * Es best-effort: si Redis no responde en OP_TIMEOUT_MS la operación se
  * considera un "miss" y la petición sigue (sin caché) en lugar de colgarse.
  */
+import { Logger } from '@nestjs/common';
+
 export const API_CACHE_NAMESPACE = 'cache';
 const OP_TIMEOUT_MS = 800;
 
@@ -54,6 +56,8 @@ export class RedisKeyvStore {
   namespace?: string;
   readonly opts = { dialect: 'redis' };
 
+  private readonly logger = new Logger(RedisKeyvStore.name);
+
   constructor(private readonly client: NodeRedisLike) {}
 
   private get ready() {
@@ -74,8 +78,13 @@ export class RedisKeyvStore {
   }
 
   async delete(key: string): Promise<boolean> {
-    if (!this.ready) return false;
-    return withTimeout(this.client.del(key).then((n) => n > 0), false);
+    const deleted = this.ready
+      ? await withTimeout<number | undefined>(this.client.del(key), undefined)
+      : undefined;
+    if (deleted === undefined) {
+      this.logger.warn(`Redis no disponible al invalidar la clave ${key}`);
+    }
+    return (deleted ?? 0) > 0;
   }
 
   async has(key: string): Promise<boolean> {

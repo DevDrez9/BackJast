@@ -1,3 +1,5 @@
+import { ProductCacheService } from '../products/product-cache.service';
+import type { Cache } from 'cache-manager';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PaymentStatus, Prisma } from '@prisma/client';
@@ -63,7 +65,10 @@ describe('OrdersService (QR único + escrow)', () => {
     ],
   });
 
+  const deleteDetail = jest.fn();
+
   beforeEach(async () => {
+    deleteDetail.mockReset().mockResolvedValue(true);
     const prismaMock: any = {
       paymentIntent: { findUnique: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
       orderTicket: { findUnique: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), update: jest.fn(), count: jest.fn() },
@@ -95,6 +100,7 @@ describe('OrdersService (QR único + escrow)', () => {
       providers: [
         OrdersService,
         CheckoutSettlementService,
+        { provide: ProductCacheService, useValue: new ProductCacheService({ del: deleteDetail } as unknown as Cache) },
         LatePaymentService,
         { provide: PrismaService, useValue: prismaMock },
         { provide: PaymentsService, useValue: payments },
@@ -397,8 +403,14 @@ describe('OrdersService (QR único + escrow)', () => {
       });
     });
 
-    it('descuenta el stock reservado de cada producto', async () => {
+    it('descuenta el stock reservado e invalida ambos detalles después del commit', async () => {
+      prisma.$transaction.mockImplementationOnce(async (callback: any) => {
+        const result = await callback(prisma);
+        expect(deleteDetail).not.toHaveBeenCalled();
+        return result;
+      });
       await service.handleWebhook(webhook());
+      expect(deleteDetail.mock.calls).toEqual([['/products/p1'], ['/products/p2']]);
       expect(prisma.product.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { stockReserved: { decrement: 2 } } });
       expect(prisma.product.update).toHaveBeenCalledWith({ where: { id: 'p2' }, data: { stockReserved: { decrement: 1 } } });
     });

@@ -1,10 +1,12 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { GiftPayoutStatus, Prisma } from '@prisma/client';
+import { CronTime } from 'cron';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaymentsService } from '../payments/payments.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RedisService } from '../common/redis/redis.service';
+import { PAID_STATUSES } from '../orders/checkout.service';
 import { decrypt } from '../utils/encryption.util';
 import { giftPayoutKey, parseGiftPayoutKey } from './gift-split.util';
 import { GiftPayoutsQueryDto } from './dto/lives.dto';
@@ -13,6 +15,10 @@ import { GiftPayoutsQueryDto } from './dto/lives.dto';
 export const GIFT_PAYOUT_HOLD_HOURS = Number(process.env.GIFT_PAYOUT_HOLD_HOURS) || 72;
 /** Monto mínimo para pagar; lo menor se acumula a la semana siguiente. */
 export const GIFT_PAYOUT_MIN_BS = Number(process.env.GIFT_PAYOUT_MIN_BS) || 20;
+const GIFT_PAYOUT_HOLD_MS = GIFT_PAYOUT_HOLD_HOURS * 60 * 60_000;
+const GIFT_PAYOUT_CRON = '0 9 * * 1';
+const GIFT_PAYOUT_ZONE = 'America/La_Paz';
+const giftPayoutSchedule = new CronTime(GIFT_PAYOUT_CRON, GIFT_PAYOUT_ZONE);
 
 /**
  * Pago semanal a las tiendas de lo que ganaron en regalos (lunes 09:00 Bolivia).
@@ -41,7 +47,7 @@ export class GiftPayoutsService {
     }
   }
 
-  @Cron('0 9 * * 1', { timeZone: 'America/La_Paz' })
+  @Cron(GIFT_PAYOUT_CRON, { timeZone: GIFT_PAYOUT_ZONE })
   async weeklyJob() {
     if (process.env.NODE_ENV === 'test') return;
     const token = await this.redis?.lock('lives:gift-payouts', 10 * 60_000).catch(() => null);
@@ -58,7 +64,7 @@ export class GiftPayoutsService {
 
   /** Arma y envía los pagos pendientes. Devuelve cuántos y el total. */
   async run(now = new Date()) {
-    const cutoff = new Date(now.getTime() - GIFT_PAYOUT_HOLD_HOURS * 60 * 60_000);
+    const cutoff = new Date(now.getTime() - GIFT_PAYOUT_HOLD_MS);
     const due = await this.prisma.liveGift.groupBy({
       by: ['sellerId'],
       where: { payoutId: null, createdAt: { lte: cutoff } },
@@ -154,23 +160,80 @@ export class GiftPayoutsService {
 
   // ------------------------------------------------------------------ consultas
 
-  /** Ganancias de regalos de la tienda: por cobrar, en camino y pagado. */
+  private nextPayoutAt(gifts: { createdAt: Date; sellerAmount: Prisma.Decimal }[], now: Date): string | null {
+    let amount = new Prisma.Decimal(0);
+    for (const gift of gifts) {
+      amount = amount.add(gift.sellerAmount);
+      if (amount.lt(GIFT_PAYOUT_MIN_BS)) continue;
+      // El cron busca una fecha estrictamente posterior. El corte de retención es inclusivo.
+      const eligibleAt = gift.createdAt.getTime() + GIFT_PAYOUT_HOLD_MS;
+      const start = new Date(Math.max(now.getTime(), eligibleAt - 1));
+      return giftPayoutSchedule.getNextDateFrom(start, GIFT_PAYOUT_ZONE).toJSDate().toISOString();
+    }
+    return null;
+  }
+
+  private async liveSales(sellerId: string) {
+    const rows = await this.prisma.orderTicket.groupBy({
+      by: ['liveId'],
+      where: {
+        liveId: { not: null },
+        live: { sellerId },
+        product: { sellerId },
+        paymentStatus: { in: PAID_STATUSES },
+        deletedAt: null,
+      },
+      _count: { _all: true },
+      _sum: { totalAmount: true },
+      orderBy: { liveId: 'asc' },
+    });
+    const liveIds = rows.flatMap(({ liveId }) => liveId === null ? [] : [liveId]);
+    const lives = liveIds.length ? await this.prisma.live.findMany({
+      where: { id: { in: liveIds }, sellerId },
+      select: { id: true, title: true },
+    }) : [];
+    const titles = new Map(lives.map(({ id, title }) => [id, title]));
+    let totalBs = new Prisma.Decimal(0);
+    let orders = 0;
+    const byLive = rows.flatMap((row) => {
+      if (row.liveId === null) return [];
+      const amount = row._sum.totalAmount ?? new Prisma.Decimal(0);
+      const count = row._count._all;
+      totalBs = totalBs.add(amount);
+      orders += count;
+      return [{ liveId: row.liveId, title: titles.get(row.liveId) ?? null, orders: count, totalBs: amount }];
+    });
+    return { totalBs, orders, byLive };
+  }
+
+  /** Ganancias de regalos y ventas pagadas en lives de la tienda. */
   async earnings(userId: string) {
     const seller = await this.prisma.sellerProfile.findUnique({ where: { userId }, select: { id: true } });
     if (!seller) throw new NotFoundException('Tienda no encontrada');
-    const [unpaid, byStatus, recent] = await Promise.all([
-      this.prisma.liveGift.aggregate({ where: { sellerId: seller.id, payoutId: null }, _sum: { sellerAmount: true, coinsTotal: true }, _count: { _all: true } }),
+    const [unpaid, byStatus, recent, sales] = await Promise.all([
+      this.prisma.liveGift.findMany({
+        where: { sellerId: seller.id, payoutId: null },
+        orderBy: { createdAt: 'asc' },
+        select: { createdAt: true, sellerAmount: true, coinsTotal: true },
+      }),
       this.prisma.liveGiftPayout.groupBy({ by: ['status'], where: { sellerId: seller.id }, _sum: { amount: true } }),
       this.prisma.liveGiftPayout.findMany({ where: { sellerId: seller.id }, orderBy: { createdAt: 'desc' }, take: 20 }),
+      this.liveSales(seller.id),
     ]);
+    const pending = unpaid.reduce(
+      (total, gift) => ({ amount: total.amount.add(gift.sellerAmount), coins: total.coins + gift.coinsTotal, gifts: total.gifts + 1 }),
+      { amount: new Prisma.Decimal(0), coins: 0, gifts: 0 },
+    );
     const sum = (s: GiftPayoutStatus) => byStatus.find((b) => b.status === s)?._sum.amount ?? new Prisma.Decimal(0);
     return {
-      pending: { amount: unpaid._sum.sellerAmount ?? new Prisma.Decimal(0), coins: unpaid._sum.coinsTotal ?? 0, gifts: unpaid._count._all },
+      pending,
       processing: sum(GiftPayoutStatus.PROCESSING).add(sum(GiftPayoutStatus.PENDING)),
       failed: sum(GiftPayoutStatus.FAILED),
       paid: sum(GiftPayoutStatus.PAID),
       holdHours: GIFT_PAYOUT_HOLD_HOURS,
       minimumBs: GIFT_PAYOUT_MIN_BS,
+      nextPayoutAt: this.nextPayoutAt(unpaid, new Date()),
+      sales,
       payouts: recent.map((p) => ({ id: p.id, amount: p.amount, status: p.status, failureReason: p.failureReason, paidAt: p.paidAt, createdAt: p.createdAt })),
     };
   }

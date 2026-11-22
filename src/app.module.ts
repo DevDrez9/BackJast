@@ -11,6 +11,7 @@ import { StorageModule } from './storage/storage.module';
 import { CategoriesModule } from './categories/categories.module';
 import { StoresModule } from './stores/stores.module';
 import { ProductsModule } from './products/products.module';
+import { ProductCacheModule } from './products/product-cache.module';
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
 import { EscrowModule } from './escrow/escrow.module';
@@ -115,6 +116,7 @@ import { LivesModule } from './lives/lives.module';
     CategoriesModule,
     StoresModule,
     ProductsModule,
+    ProductCacheModule,
     OffersModule,
     OrdersModule,
     PaymentsModule,

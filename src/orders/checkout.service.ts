@@ -1,3 +1,4 @@
+import { ProductCacheService } from '../products/product-cache.service';
 import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PaymentProviderException } from '../payments/payment-provider.exception';
 import { DeliveryStatus, DeliveryType, LiveStatus, PaymentPurpose, PaymentStatus, Prisma, ProductStatus } from '@prisma/client';
@@ -156,6 +157,7 @@ export class CheckoutService {
     private readonly pricing: DeliveryPricingService,
     private readonly notificationsService: NotificationsService,
     private readonly chatService: ChatService,
+    private readonly productCache: ProductCacheService,
     @Optional() private readonly lives?: LivesService,
   ) {}
 
@@ -188,25 +190,34 @@ export class CheckoutService {
     // ---------- reservar stock (atómico por producto)
     const reserved: PricedItem[] = [];
     const rollback = async () => {
-      for (const r of reserved) {
-        await this.prisma.product.updateMany({
-          where: { id: r.product.id },
-          data: { stockAvailable: { increment: r.quantity }, stockReserved: { decrement: r.quantity } },
-        });
+      try {
+        for (const r of reserved) {
+          await this.prisma.product.updateMany({
+            where: { id: r.product.id },
+            data: { stockAvailable: { increment: r.quantity }, stockReserved: { decrement: r.quantity } },
+          });
+        }
+      } finally {
+        await this.productCache.invalidate(reserved.map((item) => item.product.id));
       }
     };
 
-    for (const item of priced) {
-      const res = await this.prisma.product.updateMany({
-        where: { id: item.product.id, stockAvailable: { gte: item.quantity }, deletedAt: null },
-        data: { stockAvailable: { decrement: item.quantity }, stockReserved: { increment: item.quantity } },
-      });
-      if (res.count === 0) {
-        await rollback();
-        throw new BadRequestException(`Stock agotado o modificado concurrentemente para "${item.product.title}"`);
+    try {
+      for (const item of priced) {
+        const res = await this.prisma.product.updateMany({
+          where: { id: item.product.id, stockAvailable: { gte: item.quantity }, deletedAt: null },
+          data: { stockAvailable: { decrement: item.quantity }, stockReserved: { increment: item.quantity } },
+        });
+        if (res.count === 0) {
+          throw new BadRequestException(`Stock agotado o modificado concurrentemente para "${item.product.title}"`);
+        }
+        reserved.push(item);
       }
-      reserved.push(item);
+    } catch (error) {
+      await rollback();
+      throw error;
     }
+    await this.productCache.invalidate(reserved.map((item) => item.product.id));
 
     // ---------- QR único + persistencia
     const intentId = randomUUID();

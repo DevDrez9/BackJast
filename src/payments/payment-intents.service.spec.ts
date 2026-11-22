@@ -1,5 +1,7 @@
+import { ProductCacheService } from '../products/product-cache.service';
+import type { Cache } from 'cache-manager';
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PaymentIntentsService, money } from './payment-intents.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -14,7 +16,10 @@ describe('PaymentIntentsService', () => {
   let prisma: any;
   let payments: any;
 
+  const deleteDetail = jest.fn();
+
   beforeEach(async () => {
+    deleteDetail.mockReset().mockResolvedValue(true);
     prisma = {
       $executeRaw: jest.fn().mockResolvedValue(1),
       paymentIntent: { updateMany: jest.fn() },
@@ -30,6 +35,7 @@ describe('PaymentIntentsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentIntentsService,
+        { provide: ProductCacheService, useValue: new ProductCacheService({ del: deleteDetail } as unknown as Cache) },
         { provide: PrismaService, useValue: prisma },
         { provide: PaymentsService, useValue: payments },
       ],
@@ -103,7 +109,20 @@ describe('PaymentIntentsService', () => {
       ]);
       prisma.orderTicket.updateMany.mockResolvedValue({ count: 1 });
 
-      await expect(service.releaseUnpaid('pi1')).resolves.toBe(true);
+      prisma.$transaction.mockImplementationOnce(async (callback: any) => {
+        const result = await callback(prisma);
+        expect(deleteDetail).not.toHaveBeenCalled();
+        return result;
+      });
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      deleteDetail.mockRejectedValueOnce(new Error('Redis no disponible'));
+      try {
+        await expect(service.releaseUnpaid('pi1')).resolves.toBe(true);
+        expect(deleteDetail.mock.calls).toEqual([['/products/p1'], ['/products/p2']]);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('p1'), expect.any(Error));
+      } finally {
+        warn.mockRestore();
+      }
 
       expect(prisma.paymentIntent.updateMany).toHaveBeenCalledWith({
         where: { id: 'pi1', status: 'AWAITING_PAYMENT' },

@@ -39,7 +39,7 @@ describe('Payout fallido (sin bucle, sin pago doble)', () => {
     payments = { createPayout: jest.fn().mockResolvedValue({}) };
     queue = { add: jest.fn() };
     notifications = { createNotification: jest.fn() };
-    service = new EscrowService(prisma, payments, {} as any, notifications, queue);
+    service = new EscrowService(prisma, payments, {} as any, notifications, queue, { invalidate: jest.fn() } as any);
     jest.spyOn(encryption, 'decrypt').mockImplementation((v: string) => (v === 'enc-acc' ? '12345' : '999'));
   });
 

@@ -1,3 +1,5 @@
+import { ProductCacheService } from '../products/product-cache.service';
+import type { Cache } from 'cache-manager';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PaymentProviderException } from '../payments/payment-provider.exception';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
@@ -9,6 +11,7 @@ import { OffersService } from '../offers/offers.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ChatService } from '../chat/chat.service';
 import { DeliveryPricingService } from '../delivery/delivery-pricing.service';
+import { zoneKey } from '../delivery/zones';
 
 /**
  * Checkout con un solo QR: agrupa por ciudad de la tienda (un envío por
@@ -59,7 +62,10 @@ describe('CheckoutService', () => {
     total: new Prisma.Decimal(total),
   });
 
+  const deleteDetail = jest.fn();
+
   beforeEach(async () => {
+    deleteDetail.mockReset().mockResolvedValue(true);
     sellers.clear();
     prisma = {
       buyerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'b1', deletedAt: null }) },
@@ -71,6 +77,11 @@ describe('CheckoutService', () => {
       subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
       // Un depósito por zona (lunes a domingo, recojo 08:00–13:00, reparto 14:00–19:00)
       warehouse: {
+        findMany: jest.fn().mockResolvedValue([
+          { zone: zoneKey('LA_PAZ', 'La Paz'), city: 'La Paz' },
+          { zone: zoneKey('COCHABAMBA', 'Cochabamba'), city: 'Cochabamba' },
+          { zone: zoneKey('SANTA_CRUZ', 'Santa Cruz'), city: 'Santa Cruz' },
+        ]),
         findFirst: jest.fn().mockImplementation(async ({ where }: any) => ({
           id: `wh-${where.zone}`,
           lat: new Prisma.Decimal('-16.5096'),
@@ -105,6 +116,7 @@ describe('CheckoutService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CheckoutService,
+        { provide: ProductCacheService, useValue: new ProductCacheService({ del: deleteDetail } as unknown as Cache) },
         { provide: PrismaService, useValue: prisma },
         { provide: PaymentIntentsService, useValue: intents },
         { provide: OffersService, useValue: offers },
@@ -122,6 +134,8 @@ describe('CheckoutService', () => {
 
     const res: any = await service.checkout('user1', [{ productId: 'p1', quantity: 2 }], 'addr1');
 
+    expect(deleteDetail).toHaveBeenCalledWith('/products/p1');
+    expect(deleteDetail.mock.invocationCallOrder[0]).toBeGreaterThan(prisma.product.updateMany.mock.invocationCallOrder[0]);
     expect(intents.generateQr).toHaveBeenCalledTimes(1);
     expect(intents.generateQr.mock.calls[0][1].toString()).toBe('216'); // 200 + 15 envío + 1 tarifa de servicio
     expect(res.paymentIntent.itemsAmount.toString()).toBe('200');
@@ -294,6 +308,7 @@ describe('CheckoutService', () => {
         where: { id: 'p1' },
         data: { stockAvailable: { increment: 2 }, stockReserved: { decrement: 2 } },
       });
+      expect(deleteDetail.mock.calls).toEqual([['/products/p1']]);
       expect(intents.generateQr).not.toHaveBeenCalled();
     });
 
@@ -309,6 +324,7 @@ describe('CheckoutService', () => {
         where: { id: 'p1' },
         data: { stockAvailable: { increment: 3 }, stockReserved: { decrement: 3 } },
       });
+      expect(deleteDetail.mock.calls).toEqual([['/products/p1'], ['/products/p1']]);
     });
 
     it('si falla la transacción (p. ej. la oferta se agotó), libera el stock', async () => {

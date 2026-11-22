@@ -1,3 +1,4 @@
+import { ProductCacheService } from '../products/product-cache.service';
 import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -31,6 +32,7 @@ export class SupportService {
     private readonly reviewsService: ReviewsService,
     private readonly notificationsService: NotificationsService,
     private readonly escrowService: EscrowService,
+    private readonly productCache: ProductCacheService,
   ) {}
 
   async createTicket(dto: CreateTicketDto, userId: string) {
@@ -376,6 +378,7 @@ export class SupportService {
                 }
               })
             ]);
+            await this.productCache.invalidate([order.productId]);
             refunded = refunded.add(order.totalAmount);
             if (refundDeliveryFee) refunded = refunded.add(await this.refundShipmentFee(order, ticket.id));
           } else if (resolutionAction === 'PARTIAL_REFUND') {

@@ -1,3 +1,4 @@
+import { ProductCacheService } from '../products/product-cache.service';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { IntentStatus, PaymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -24,6 +25,7 @@ export class PaymentIntentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly paymentsService: PaymentsService,
+    private readonly productCache: ProductCacheService,
   ) {}
 
   /** Genera el QR en la pasarela usando el id del intent como transactionId. */
@@ -87,7 +89,8 @@ export class PaymentIntentsService {
    * (LatePaymentService); a uno CANCELLED siempre se le devuelve el dinero.
    */
   async releaseUnpaid(intentId: string, reason: 'EXPIRED' | 'CANCELLED' = 'EXPIRED'): Promise<boolean> {
-    return this.prisma.$transaction(async (tx) => {
+    const productIds: string[] = [];
+    const releasedIntent = await this.prisma.$transaction(async (tx) => {
       const claim = await tx.paymentIntent.updateMany({
         where: { id: intentId, status: IntentStatus.AWAITING_PAYMENT },
         data: { status: reason === 'CANCELLED' ? IntentStatus.CANCELLED : IntentStatus.EXPIRED },
@@ -112,6 +115,7 @@ export class PaymentIntentsService {
             stockAvailable: { increment: order.quantity },
           },
         });
+        productIds.push(order.productId);
         if (order.offerId) await this.returnOfferUnits(tx, order.offerId, order.quantity);
       }
 
@@ -128,6 +132,8 @@ export class PaymentIntentsService {
 
       return true;
     });
+    if (productIds.length) await this.productCache.invalidate(productIds);
+    return releasedIntent;
   }
 
   /**

@@ -30,7 +30,7 @@ describe('SupportService — consultas GENERAL', () => {
     notifications = { createNotification: jest.fn() };
     payments = { refund: jest.fn() };
     escrow = { releaseNow: jest.fn() };
-    service = new SupportService(prisma, {} as any, payments, { adminHideReview: jest.fn() } as any, notifications, escrow);
+    service = new SupportService(prisma, {} as any, payments, { adminHideReview: jest.fn() } as any, notifications, escrow, { invalidate: jest.fn() } as any);
   });
 
   it('crea la consulta sin pedido: relatedEntityId = el usuario, con topic, y avisa a soporte', async () => {
@@ -94,7 +94,7 @@ describe('SupportService — «Reportado por» y textos (BN4, 30-10)', () => {
       $transaction: jest.fn((ops: any[]) => Promise.all(ops)),
     };
     const notifications = { createNotification: jest.fn() };
-    return { prisma, notifications, service: new SupportService(prisma, {} as any, {} as any, {} as any, notifications as any, {} as any) };
+    return { prisma, notifications, service: new SupportService(prisma, {} as any, {} as any, {} as any, notifications as any, {} as any, { invalidate: jest.fn() } as any) };
   };
 
   it('auto-disputa: reportado por Sistema aunque el ticket sea del comprador', async () => {

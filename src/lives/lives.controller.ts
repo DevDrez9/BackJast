@@ -91,8 +91,10 @@ export class LivesController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.SELLER)
   @ApiEndpoint({
-    summary: 'Ganancias de regalos de mis lives',
-    description: '`pending` = regalos todavía no pagados (se pagan los lunes, después de la retención `holdHours`, si suman al menos `minimumBs`). `processing` / `paid` / `failed` = depósitos.',
+    summary: 'Ganancias de regalos y ventas pagadas de mis lives',
+    description: '`pending` = regalos todavía no asignados a un depósito. `processing` / `paid` / `failed` = depósitos. ' +
+      '`nextPayoutAt` es la fecha ISO del próximo lunes a las 09:00 (Bolivia) en que los regalos pendientes cumplirán `holdHours` y sumarán al menos `minimumBs`, o null si el saldo actual no alcanza. ' +
+      '`sales` contiene `totalBs` (decimal como string), `orders` y `byLive` (filas con `liveId`, `title`, `orders` y `totalBs`).',
     auth: ['SELLER'],
   })
   earnings(@CurrentUser() user: any) {

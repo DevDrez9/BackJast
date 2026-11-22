@@ -1,3 +1,4 @@
+import { ProductCacheService } from '../products/product-cache.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EscrowService } from './escrow.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -43,6 +44,7 @@ describe('EscrowService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         EscrowService,
+        { provide: ProductCacheService, useValue: { invalidate: jest.fn() } },
         { provide: PrismaService, useValue: prisma },
         { provide: PaymentsService, useValue: payments },
         { provide: PaymentIntentsService, useValue: intents },

@@ -1,3 +1,4 @@
+import { ProductCacheService } from '../products/product-cache.service';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Processor, Process, InjectQueue } from '@nestjs/bull';
 import type { Queue, Job } from 'bull';
@@ -23,6 +24,7 @@ export class EscrowService implements OnModuleInit {
     private readonly paymentIntents: PaymentIntentsService,
     private readonly notificationsService: NotificationsService,
     @InjectQueue('escrow') private readonly escrowQueue: Queue,
+    private readonly productCache: ProductCacheService,
   ) {}
 
   async onModuleInit() {
@@ -68,6 +70,7 @@ export class EscrowService implements OnModuleInit {
               stockAvailable: { increment: diff }
             }
           });
+          await this.productCache.invalidate([prod.id]);
           corrected++;
           this.logger.warn(`Corregido stock huérfano para producto ${prod.id}. Diferencia devuelta: ${diff}`);
         } else if (diff < 0) {
@@ -77,6 +80,7 @@ export class EscrowService implements OnModuleInit {
               stockReserved: actualReserved
             }
           });
+          await this.productCache.invalidate([prod.id]);
           corrected++;
           this.logger.warn(`Corregido stock huérfano negativo para producto ${prod.id}.`);
         }
