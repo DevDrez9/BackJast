@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, UseGuards, UseInterceptors, Query } from '@nestjs/common';
+import { Controller, Get, Post, Header, Patch, Delete, Body, Param, UseGuards, UseInterceptors, Query, Optional, ParseUUIDPipe, BadRequestException } from '@nestjs/common';
 import { CacheInterceptor, CacheTTL } from '@nestjs/cache-manager';
 import { StoresService } from './stores.service';
 import { UpdateBankDetailsDto } from './dto/update-bank-details.dto';
@@ -16,6 +16,7 @@ import {
   BankDetailsMaskedDto,
   StoreProfileDto,
   PublicStoreDto,
+  StoreFollowStatusDto,
   PublicSubscriptionPlanDto,
   StoreCatalogResponseDto,
   EarningsResponseDto,
@@ -25,6 +26,9 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Public } from '../common/decorators/public.decorator';
+import { LivesService } from '../lives/lives.service';
+import { ListLivesQueryDto } from '../lives/dto/lives.dto';
+import { OptionalJwtAuthGuard } from '../lives/optional-jwt.guard';
 import { Role } from '@prisma/client';
 
 @ApiTags('Stores')
@@ -35,6 +39,7 @@ export class StoresController {
   constructor(
     private readonly storesService: StoresService,
     private readonly earningsService: EarningsService,
+    @Optional() private readonly lives?: LivesService,
   ) {}
 
   @Get('me/earnings')
@@ -153,15 +158,80 @@ export class StoresController {
     return this.storesService.getCatalog(sellerId, query);
   }
 
+  @Get(':sellerId/lives')
+  @Public()
+  @UseGuards(OptionalJwtAuthGuard)
+  storeLives(@Param('sellerId', ParseUUIDPipe) sellerId: string, @Query() query: ListLivesQueryDto, @CurrentUser() user?: { userId: string }) {
+    if (query.status === 'ENDED') throw new BadRequestException('Usa status=SCHEDULED o status=LIVE');
+    return this.lives!.list({ ...query, sellerId }, { userId: user?.userId });
+  }
+
+  @Get(':sellerId/live-schedules')
+  @Public()
+  liveSchedules(@Param('sellerId', ParseUUIDPipe) sellerId: string) {
+    return this.lives!.storeSchedules(sellerId);
+  }
+
+  @Get('following/me')
+  @Roles(Role.BUYER, Role.SELLER)
+  following(@CurrentUser() user: { userId: string }) {
+    return this.storesService.following(user.userId);
+  }
+
+  @Get(':sellerId/follow')
+  @Roles()
+  @Header('Cache-Control', 'no-store')
+  @ApiEndpoint({
+    summary: 'Consultar mi seguimiento de la tienda',
+    auth: true,
+    errors: { 404: 'Tienda no encontrada' },
+  })
+  @ApiOkResponse({ type: StoreFollowStatusDto })
+  getFollowStatus(@CurrentUser() user: { userId: string }, @Param('sellerId') sellerId: string) {
+    return this.storesService.getFollowStatus(user.userId, sellerId);
+  }
+
+  @Post(':sellerId/follow')
+  @Roles(Role.BUYER, Role.SELLER)
+  @ApiEndpoint({
+    summary: 'Seguir una tienda',
+    auth: ['BUYER', 'SELLER'],
+    errors: {
+      400: 'No puedes seguir tu propia tienda',
+      403: 'Tu cuenta debe estar activa',
+      404: 'Tienda no encontrada',
+    },
+  })
+  @ApiCreatedResponse({ type: StoreFollowStatusDto })
+  follow(@CurrentUser() user: { userId: string }, @Param('sellerId') sellerId: string) {
+    return this.storesService.setFollowing(user.userId, sellerId, true);
+  }
+
+  @Delete(':sellerId/follow')
+  @Roles(Role.BUYER, Role.SELLER)
+  @ApiEndpoint({
+    summary: 'Dejar de seguir una tienda',
+    auth: ['BUYER', 'SELLER'],
+    errors: {
+      400: 'No puedes seguir tu propia tienda',
+      403: 'Tu cuenta debe estar activa',
+      404: 'Tienda no encontrada',
+    },
+  })
+  @ApiOkResponse({ type: StoreFollowStatusDto })
+  unfollow(@CurrentUser() user: { userId: string }, @Param('sellerId') sellerId: string) {
+    return this.storesService.setFollowing(user.userId, sellerId, false);
+  }
+
   // Debe ir al final: ':sellerId' capturaría 'staff', 'profile', etc.
   @Get(':sellerId')
   @Public()
   @UseInterceptors(CacheInterceptor)
-  @CacheTTL(60000) // 1 min (se invalida al editar el perfil)
+  @CacheTTL(60000)
   @ApiEndpoint({
     summary: 'Perfil público de una tienda',
     description:
-      '`sellerId` = SellerProfile.id (p. ej. `product.sellerId`). Incluye rating promedio, total de reseñas y productos activos. ' +
+      '`sellerId` = SellerProfile.id (p. ej. `product.sellerId`). Incluye rating promedio, total de reseñas, productos activos y `followersCount`. Respuesta pública cacheada 60 s. ' +
       'Los productos se listan con `GET /products?sellerId=` y las reseñas con `GET /reviews/seller/:sellerId`.',
     errors: { 404: 'Tienda no encontrada' },
   })

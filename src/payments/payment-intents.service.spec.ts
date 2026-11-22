@@ -195,3 +195,42 @@ describe('PaymentIntentsService', () => {
     expect(money(new Prisma.Decimal('99.994')).toString()).toBe('99.99');
   });
 });
+
+describe('Programación del vencimiento individual', () => {
+  it('encola una liberación idempotente cinco segundos después del vencimiento', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(20_000);
+    try {
+      const queue = { add: jest.fn() };
+      const service = new PaymentIntentsService({} as never, {} as never, {} as never, queue as never);
+      await service.scheduleRelease('qr-1', new Date(40_000));
+      expect(queue.add).toHaveBeenCalledWith('releaseUnpaid', { intentId: 'qr-1' }, expect.objectContaining({
+        jobId: 'release-unpaid-qr-1', delay: 25_000,
+      }));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
+describe('Stock de ventas en un live al vencer el QR', () => {
+  it('notifica el estado solo después de devolver el stock', async () => {
+    const publish = jest.fn();
+    const tx = {
+      paymentIntent: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      orderTicket: {
+        findMany: jest.fn().mockResolvedValue([{ id: 'order', liveId: 'live', productId: 'product', quantity: 1 }]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      product: { update: jest.fn() },
+      featuredPlacement: { updateMany: jest.fn() },
+      sellerSubscription: { updateMany: jest.fn() },
+    };
+    const prisma = { $transaction: async (fn: (data: typeof tx) => Promise<boolean>) => fn(tx) };
+    const service = new PaymentIntentsService(
+      prisma as never, {} as never, { invalidate: jest.fn() } as never, undefined, { publish } as never,
+    );
+    await expect(service.releaseUnpaid('intent')).resolves.toBe(true);
+    expect(tx.product.update.mock.invocationCallOrder[0]).toBeLessThan(publish.mock.invocationCallOrder[0]);
+    expect(publish).toHaveBeenCalledWith([{ liveId: 'live', productId: 'product' }]);
+  });
+});

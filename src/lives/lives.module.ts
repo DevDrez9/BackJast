@@ -1,4 +1,6 @@
+import { LiveStockEventsService } from './live-stock-events.service';
 import { Module } from '@nestjs/common';
+import { LiveProgrammingService } from './live-programming.service';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { LivesClientService } from './lives-client.service';
 import { LivesService } from './lives.service';
@@ -15,7 +17,7 @@ import { CoinsController, LivesAdminController, LivesController, LivesInternalCo
 @Module({
   imports: [NotificationsModule],
   controllers: [LivesController, CoinsController, LivesAdminController, LivesInternalController],
-  providers: [LivesClientService, LivesService, CoinsService, GiftsService, GiftPayoutsService],
-  exports: [LivesService, CoinsService, GiftPayoutsService, LivesClientService],
+  providers: [LiveStockEventsService, LiveProgrammingService, LivesClientService, LivesService, CoinsService, GiftsService, GiftPayoutsService],
+  exports: [LiveStockEventsService, LivesService, CoinsService, GiftPayoutsService, LivesClientService],
 })
 export class LivesModule {}

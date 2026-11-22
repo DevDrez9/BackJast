@@ -1,3 +1,4 @@
+import { isExpiredSuspension } from '../auth/jwt.strategy';
 import { isTokenRevoked } from '../auth/token-revocation.util';
 import {
   WebSocketGateway,
@@ -151,7 +152,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
    */
   private async assertUserActive(userId: string): Promise<void> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user || user.status !== 'ACTIVE') {
+    if (!user || (user.status !== 'ACTIVE' && !isExpiredSuspension(user))) {
       throw new Error('Tu cuenta no está activa');
     }
   }
@@ -175,7 +176,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
 
       // Verificación de estado de cuenta en tiempo real (misma regla que JwtStrategy)
       const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
-      if (!user || user.status !== 'ACTIVE') {
+      if (!user || (user.status !== 'ACTIVE' && !isExpiredSuspension(user))) {
         throw new Error('Cuenta no activa o inexistente');
       }
       if (isTokenRevoked(payload.iat, user.tokensValidAfter)) {
@@ -260,7 +261,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     try {
       // Re-verificar el estado de la cuenta (pudo cambiar durante la conexión activa)
       const user = await this.prisma.user.findUnique({ where: { id: userId } });
-      if (!user || user.status !== 'ACTIVE') {
+      if (!user || (user.status !== 'ACTIVE' && !isExpiredSuspension(user))) {
         client.emit('error', 'Tu cuenta no está activa. No puedes enviar mensajes.');
         client.disconnect();
         return;
@@ -268,7 +269,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
 
       const { senderWasBanned } = await this.deliverMessage(userId, dto.chatSessionId, dto.content);
 
-      // Si el envío disparó un baneo (3 strikes), cerramos forzosamente la
+      // Si el envío disparó una sanción, cerramos forzosamente la
       // conexión actual del remitente.
       if (senderWasBanned) {
         client.emit('error', 'Tu cuenta ha sido suspendida por infracciones repetidas.');
@@ -284,11 +285,13 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
    * POST /chat/sessions/:id/messages): `newMessage` a la sala de la sesión,
    * `storeMessage` a la sala de la tienda si escribe el comprador, y una
    * notificación si el destinatario no está conectado. Si el remitente queda
-   * baneado (3 strikes) se cierran todos sus sockets. Lanza los errores de
+   * suspendido o baneado se cierran todos sus sockets. Lanza los errores de
    * ChatService (404 sesión, 400 sin acceso / vacío).
    */
-  async deliverMessage(userId: string, chatSessionId: string, content: string) {
-    const result = await this.chatService.saveMessage(chatSessionId, userId, content);
+  async deliverMessage(userId: string, chatSessionId: string, content: string, location?: { lat: number; lng: number; label?: string }) {
+    const result = location
+      ? await this.chatService.saveMessage(chatSessionId, userId, content, location)
+      : await this.chatService.saveMessage(chatSessionId, userId, content);
     const { message: savedMessage, recipientUserId, senderWasBanned, sellerId, participant } = result;
 
     this.server?.to(chatSessionId).emit('newMessage', savedMessage);

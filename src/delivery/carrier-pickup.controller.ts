@@ -1,3 +1,4 @@
+import { DeliveryEnabledGuard } from '../config/delivery-enabled.guard';
 import { Controller, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
@@ -10,7 +11,7 @@ import { CARRIER_PICKUP_AUTO_CONFIRM_DAYS, CarrierPickupService } from './carrie
 
 @ApiTags('Pedidos (comprador)')
 @Controller('shipments')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(DeliveryEnabledGuard, JwtAuthGuard, RolesGuard)
 @Roles(Role.BUYER)
 export class CarrierPickupController {
   constructor(private readonly carrier: CarrierPickupService) {}

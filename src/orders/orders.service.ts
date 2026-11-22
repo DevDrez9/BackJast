@@ -1,3 +1,7 @@
+import { finishHandoffChat } from '../chat/handoff-chat.util';
+import { EscrowService } from '../escrow/escrow.service';
+import { ProductCacheService } from '../products/product-cache.service';
+import { sanitizeText } from '../common/utils/content-filter.util';
 import { ZONE_VIEW_SELECT } from '../delivery/delivery-zones/zone.util';
 import { Injectable, BadRequestException, NotFoundException, Logger, Inject, forwardRef, ForbiddenException, Optional } from '@nestjs/common';
 import { resolveSellerTerms } from '../plans/commission.util';
@@ -7,11 +11,11 @@ import { PaymentsService } from '../payments/payments.service';
 import { PaymentIntentsService } from '../payments/payment-intents.service';
 import { NotificationsService, NotificationType } from '../notifications/notifications.service';
 import { ChatService } from '../chat/chat.service';
-import { SupportService } from '../support/support.service';
+import { HANDOFF_REVIEW_DELAY_MS, SupportService } from '../support/support.service';
 import { FeaturedService } from '../featured/featured.service';
 import { FeaturedCreditsService } from '../featured/featured-credits.service';
 import { CheckoutService } from './checkout.service';
-import { CreateOrderDto } from './dto/create-order.dto';
+import { CreateOrderDto, QuoteOrderDto } from './dto/create-order.dto';
 import { WebhookPaymentDto } from './dto/webhook-payment.dto';
 import { DeliveryStatus, DeliveryType, IntentStatus, PaymentPurpose, PaymentStatus, Prisma } from '@prisma/client';
 import { decrypt } from '../utils/encryption.util';
@@ -25,7 +29,6 @@ import { RIDER_CONTACT_SELECT, withRiders } from '../delivery/rider-contact.util
 import { resolveDisplayName } from '../users/display-name.util';
 import { RealtimeHub } from '../common/realtime/realtime-hub.service';
 import { emitShipmentUpdated } from '../common/realtime/realtime-events';
-import { QuoteOrderDto } from './dto/create-order.dto';
 import { orderCode } from '../common/utils/display-code.util';
 import { estimateByShifts } from '../delivery/shifts/shift-schedule';
 import { boliviaDayLabel, isoDay } from '../delivery/warehouses/route-window.util';
@@ -136,6 +139,8 @@ export class OrdersService {
     @Optional() private priorityDispatch?: PriorityDispatchService,
     @Optional() private coins?: CoinsService,
     @Optional() private giftPayouts?: GiftPayoutsService,
+    @Optional() private escrow?: EscrowService,
+    @Optional() private productCache?: ProductCacheService,
   ) {}
 
   private async notify(userId: string, title: string, message: string, type: NotificationType, link?: string) {
@@ -470,6 +475,8 @@ export class OrdersService {
       throw new BadRequestException('La orden no está pagada o está en disputa');
     }
 
+    if (!order.shipmentId || !order.shipment) throw new BadRequestException('La orden no tiene envío por la app');
+    const { shipmentId, shipment } = order;
     const now = new Date();
     const shipmentReady = await this.prisma.$transaction(async (tx) => {
       const res = await tx.orderTicket.updateMany({
@@ -480,40 +487,40 @@ export class OrdersService {
 
       const pending = await tx.orderTicket.count({
         where: {
-          shipmentId: order.shipmentId,
+          shipmentId,
           paymentStatus: PaymentStatus.HELD_IN_ESCROW,
           deliveryStatus: DeliveryStatus.AWAITING_STORE,
         },
       });
       if (pending > 0) return false;
 
-      assertTransition(DeliveryStatus.AWAITING_STORE, DeliveryStatus.READY_FOR_PICKUP, 'SYSTEM', order.shipment.isIntercity);
+      assertTransition(DeliveryStatus.AWAITING_STORE, DeliveryStatus.READY_FOR_PICKUP, 'SYSTEM', shipment.isIntercity);
       const moved = await tx.shipment.updateMany({
-        where: { id: order.shipmentId, status: DeliveryStatus.AWAITING_STORE },
+        where: { id: shipmentId, status: DeliveryStatus.AWAITING_STORE },
         data: { status: DeliveryStatus.READY_FOR_PICKUP },
       });
       return moved.count > 0;
     });
 
-    const isPriority = order.shipment.deliveryType === DeliveryType.PRIORITY;
+    const isPriority = shipment.deliveryType === DeliveryType.PRIORITY;
     // Estándar: la fecha de salida a reparto se recalcula con los turnos desde
     // que quedó listo (BT5 del 05-11: listo a las 17:54 decía «sale hoy»)
     let pickupLabel: string | null = null;
     if (shipmentReady && !isPriority) {
-      pickupLabel = await this.refreshEstimatedDispatch(order.shipmentId, order.product.sellerId, now).catch((err) => {
-        this.logger.warn(`No se pudo recalcular la fecha estimada del envío ${order.shipmentId}: ${(err as Error)?.message ?? err}`);
+      pickupLabel = await this.refreshEstimatedDispatch(shipmentId, order.product.sellerId, now).catch((err) => {
+        this.logger.warn(`No se pudo recalcular la fecha estimada del envío ${shipmentId}: ${(err as Error)?.message ?? err}`);
         return null;
       });
     }
-    if (shipmentReady) await emitShipmentUpdated(this.prisma, this.realtime, order.shipmentId);
+    if (shipmentReady) await emitShipmentUpdated(this.prisma, this.realtime, shipmentId);
     // Prioritario: se despacha ya a la moto libre más cercana en turno (si no hay, queda en cola)
     let dispatched = false;
     if (shipmentReady && isPriority && this.priorityDispatch) {
       dispatched = await this.priorityDispatch
-        .dispatch(order.shipmentId)
+        .dispatch(shipmentId)
         .then((r) => r.assigned)
         .catch((err) => {
-          this.logger.error(`No se pudo despachar el prioritario ${order.shipmentId}`, err as any);
+          this.logger.error(`No se pudo despachar el prioritario ${shipmentId}`, err as any);
           return false;
         });
     }
@@ -564,6 +571,144 @@ export class OrdersService {
     return `${boliviaDayLabel(est.pickup.date, now)} ${est.pickup.startTime}`;
   }
 
+  private async coordinatedOrder(orderId: string, userId: string, role: 'buyer' | 'seller') {
+    const order = await this.prisma.orderTicket.findUnique({
+      where: { id: orderId, deletedAt: null },
+      include: { buyer: { select: { userId: true } }, product: { select: { sellerId: true, seller: { select: { userId: true } } } } },
+    });
+    if (!order) throw new NotFoundException('Orden no encontrada');
+    if (role === 'buyer' ? order.buyer.userId !== userId : !(await getStoreAccess(this.prisma, userId, order.product.sellerId))?.canPrepareOrders) {
+      throw new ForbiddenException('No tienes permisos sobre esta orden');
+    }
+    if (order.fulfillmentMode !== 'COORDINATED') throw new BadRequestException('La orden no tiene entrega coordinada');
+    return order;
+  }
+
+  private handoffWhere(orderId: string): Prisma.OrderTicketWhereInput {
+    return { id: orderId, deletedAt: null, fulfillmentMode: 'COORDINATED', deliveryStatus: 'AWAITING_HANDOFF', paymentStatus: 'HELD_IN_ESCROW' };
+  }
+
+  markDelivered(orderId: string, userId: string) {
+    return this.confirmHandoff(orderId, userId, 'seller');
+  }
+
+  private async confirmHandoff(orderId: string, userId: string, role: 'buyer' | 'seller') {
+    const order = await this.coordinatedOrder(orderId, userId, role);
+    const field = role === 'buyer' ? 'buyerConfirmedAt' : 'sellerDeliveredAt';
+    const result = await this.prisma.$transaction(async (tx) => {
+      const where = this.handoffWhere(orderId);
+      await tx.orderTicket.updateMany({
+        where: { ...where, [field]: null },
+        data: { [field]: new Date() },
+      });
+      const completed = await tx.orderTicket.updateMany({
+        where: { ...where, sellerDeliveredAt: { not: null }, buyerConfirmedAt: { not: null } },
+        data: { deliveryStatus: 'DELIVERED' },
+      });
+      if (completed.count) {
+        await finishHandoffChat(tx, order, 'VENTA_CONCLUIDA');
+        await this.supportService.closeHandoffReview(tx, orderId, order.buyer.userId);
+      }
+      return tx.orderTicket.findUniqueOrThrow({ where: { id: orderId }, omit: { unitCost: true, costAmount: true } });
+    });
+    if (!result[field] || (result.deliveryStatus !== 'DELIVERED' && result.paymentStatus !== 'HELD_IN_ESCROW')) {
+      throw new BadRequestException('La orden no está pendiente de confirmación');
+    }
+    if (result.deliveryStatus === 'DELIVERED' && result.paymentStatus === 'HELD_IN_ESCROW' && !result.payoutFailedAt) {
+      await this.escrow!.releaseNow(orderId, true);
+      return this.prisma.orderTicket.findUniqueOrThrow({ where: { id: orderId }, omit: { unitCost: true, costAmount: true } });
+    }
+    return result;
+  }
+
+  async rejectReceipt(orderId: string, userId: string, reason: string) {
+    const order = await this.coordinatedOrder(orderId, userId, 'buyer');
+    if (order.deliveryStatus !== 'AWAITING_HANDOFF') throw new BadRequestException('La orden no está pendiente de entrega');
+    const sanitizedReason = sanitizeText(reason);
+    if (sanitizedReason.length < 5 || sanitizedReason.length > 500) throw new BadRequestException('El motivo debe tener entre 5 y 500 caracteres');
+    return this.disputeOrder(orderId, userId, sanitizedReason);
+  }
+
+  async markNotDelivered(orderId: string, userId: string, reason?: string) {
+    const order = await this.coordinatedOrder(orderId, userId, 'seller');
+    if (order.paymentStatus === 'REFUNDED' && order.sellerNotDeliveredAt) {
+      return { orderId, paymentStatus: order.paymentStatus, refundedAmount: order.totalAmount };
+    }
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const claim = await tx.orderTicket.updateMany({
+        where: { ...this.handoffWhere(orderId), buyerConfirmedAt: null },
+        data: { paymentStatus: 'REFUNDED', sellerNotDeliveredAt: new Date(), sellerNotDeliveredReason: reason ? sanitizeText(reason) : null },
+      });
+      if (!claim.count) {
+        const current = await tx.orderTicket.findUniqueOrThrow({ where: { id: orderId } });
+        if (current.paymentStatus === 'REFUNDED' && current.sellerNotDeliveredAt) return false;
+        throw new BadRequestException('La orden no se puede marcar como no entregada');
+      }
+      await tx.product.update({ where: { id: order.productId }, data: { stockAvailable: { increment: order.quantity } } });
+      await finishHandoffChat(tx, order, 'CERRADO_DISPUTA');
+      await this.supportService.closeHandoffReview(tx, orderId, order.buyer.userId);
+      const refundKey = 'not-delivered-' + orderId;
+      await tx.paymentLog.create({
+        data: { orderId, paymentIntentId: order.paymentIntentId, amount: order.totalAmount, eventType: 'REFUND_COMPLETED', idempotencyKey: refundKey },
+      });
+      await this.paymentIntents.refund(order.paymentIntentId, order.totalAmount, 'Entrega no realizada', refundKey, tx);
+      return true;
+    }, { timeout: 30_000 });
+    if (updated) {
+      await this.productCache?.invalidate([order.productId]);
+      await Promise.all([order.buyer.userId, order.product.seller.userId].map((id) =>
+        this.notify(id, 'Entrega cancelada', 'Se devolvió el importe de los productos. La tarifa por uso se mantiene.', 'ORDER', '/orders/' + orderId)));
+    }
+    return { orderId, paymentStatus: PaymentStatus.REFUNDED, refundedAmount: order.totalAmount };
+  }
+
+  async requestReview(orderId: string, userId: string) {
+    const order = await this.coordinatedOrder(orderId, userId, 'seller');
+    const availableAt = order.sellerDeliveredAt && new Date(order.sellerDeliveredAt.getTime() + HANDOFF_REVIEW_DELAY_MS);
+    if (!availableAt) throw new BadRequestException('Primero marca la orden como entregada');
+    const now = new Date();
+    if (availableAt >= now) throw new BadRequestException({ statusCode: 400, message: 'La revisión todavía no está disponible', availableAt: availableAt.toISOString() });
+    const ticket = await this.supportService.createHandoffReview(orderId, userId, now);
+    await this.notify(order.buyer.userId, 'Entrega en revisión', 'La tienda solicitó a soporte revisar esta entrega.', 'ORDER', '/orders/' + orderId);
+    return { orderId, ticketId: ticket.id, reviewRequestedAt: now };
+  }
+
+  async getPendingHandoff(userId: string, query: PageQuery & { role: 'buyer' | 'seller' }) {
+    const { skip, take, page } = pageArgs(query);
+    const store = query.role === 'seller' ? await findStoreForUser(this.prisma, userId) : null;
+    const where: Prisma.OrderTicketWhereInput = {
+      fulfillmentMode: 'COORDINATED', deliveryStatus: 'AWAITING_HANDOFF', paymentStatus: 'HELD_IN_ESCROW', deletedAt: null,
+      ...(query.role === 'buyer' ? { buyer: { userId } } : { product: { sellerId: store?.sellerId ?? '' } }),
+    };
+    const [total, orders] = await Promise.all([
+      this.prisma.orderTicket.count({ where }),
+      this.prisma.orderTicket.findMany({
+        where, skip, take, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: {
+          id: true, productId: true, buyerId: true, sellerDeliveredAt: true, buyerConfirmedAt: true, reviewRequestedAt: true,
+          product: { select: { id: true, title: true, imageUrls: true, sellerId: true, seller: { select: { id: true, storeName: true, logoUrl: true } } } },
+          buyer: { select: { user: { select: { id: true, displayName: true } } } },
+        },
+      }),
+    ]);
+    const chats = orders.length ? await this.prisma.chatSession.findMany({
+      where: { OR: orders.map((o) => ({ buyerId: o.buyerId, sellerId: o.product.sellerId, productId: o.productId })) },
+      select: { id: true, buyerId: true, sellerId: true, productId: true },
+    }) : [];
+    return {
+      page, limit: take, total,
+      data: orders.map(({ buyer, buyerId, productId, product: { seller, ...product }, ...order }) => ({
+        ...order,
+        product,
+        counterpart: query.role === 'buyer' ? seller : buyer.user,
+        chatId: chats.find((c) => c.buyerId === buyerId && c.sellerId === seller.id && c.productId === productId)?.id ?? null,
+        missing: order.sellerDeliveredAt ? 'BUYER' : order.buyerConfirmedAt ? 'SELLER' : 'BOTH',
+        canRequestReview: !!store?.canPrepareOrders && !!order.sellerDeliveredAt && !order.buyerConfirmedAt && !order.reviewRequestedAt
+          && Date.now() - order.sellerDeliveredAt.getTime() > HANDOFF_REVIEW_DELAY_MS,
+      })),
+    };
+  }
+
   async confirmReceipt(orderId: string, userId: string) {
     const order = await this.prisma.orderTicket.findUnique({
       where: { id: orderId, deletedAt: null },
@@ -574,6 +719,7 @@ export class OrdersService {
     if (order.buyer.userId !== userId) {
       throw new BadRequestException('No tienes permisos');
     }
+    if (order.fulfillmentMode === 'COORDINATED') return this.confirmHandoff(orderId, userId, 'buyer');
     if (order.paymentStatus !== PaymentStatus.HELD_IN_ESCROW) {
       throw new BadRequestException('La orden no está en estado retenido (escrow)');
     }
@@ -634,7 +780,7 @@ export class OrdersService {
         },
       }),
     ]);
-    const data = rows.map(({ shipment, ...o }) => ({ ...o, shipment: withRiders(shipment) }));
+    const data = rows.map(({ shipment, ...o }) => ({ ...o, shipment: shipment ? withRiders(shipment) : null }));
     return { data, total, page, limit: take };
   }
 
@@ -697,7 +843,7 @@ export class OrdersService {
     const currentCommission = seller?.commissionPercentage ?? null;
     const data = rows.map(({ buyer, readyBy, shipment, paymentIntent, ...o }) => {
       const commission = o.commissionPercentage ?? currentCommission;
-      const { pickupDelivery, estimatedDispatchDate, ...ship } = shipment;
+
       const netAmount = netOf(o.totalAmount, commission);
       const { unitCost, costAmount, ...order } = o as typeof o & { unitCost?: Prisma.Decimal | null; costAmount?: Prisma.Decimal | null };
       return {
@@ -714,13 +860,13 @@ export class OrdersService {
           profilePictureUrl: buyer.user.profilePictureUrl,
         },
         readyBy: readyBy ? { id: readyBy.id, displayName: resolveDisplayName(readyBy) } : null,
-        shipment: {
+        shipment: shipment ? (({ pickupDelivery, estimatedDispatchDate, ...ship }) => ({
           ...ship,
           // N4 del 19-11: el mismo día y texto que ve el comprador («mañana»)
           estimatedDispatchDate: estimatedDispatchDate ? isoDay(estimatedDispatchDate) : null,
           estimatedDispatchLabel: estimatedDispatchDate ? boliviaDayLabel(estimatedDispatchDate) : null,
           pickupRider: withRiders({ pickupDelivery }).pickupRider,
-        },
+        }))(shipment) : null,
       };
     });
     return { data, total, page, limit: take, summary: await summaryTask };
@@ -794,7 +940,7 @@ export class OrdersService {
     const isBuyer = order.buyer.userId === userId;
     const isStore = !!(await getStoreAccess(this.prisma, userId, order.product.sellerId));
     const isRider =
-      order.shipment.pickupDelivery?.userId === userId || order.shipment.dropoffDelivery?.userId === userId;
+      order.shipment?.pickupDelivery?.userId === userId || order.shipment?.dropoffDelivery?.userId === userId;
 
     if (!isBuyer && !isStore && !isRider) {
       // 403 (antes 400). El admin y soporte usan GET /admin/orders/:id
@@ -820,6 +966,7 @@ export class OrdersService {
     });
     if (!order) throw new NotFoundException('Orden no encontrada');
     if (order.buyer.userId !== userId) throw new ForbiddenException('No tienes permisos');
+    if (!order.shipment) throw new BadRequestException('La orden no tiene envío por la app');
     if (!order.shipment.deliveryCodeEnc) throw new BadRequestException('El PIN se genera cuando se confirma el pago');
     return {
       shipmentId: order.shipmentId,

@@ -21,9 +21,10 @@ import { PushProcessor } from './push.processor';
       },
     }),
     BullModule.registerQueue({ name: 'push-queue' }),
+    BullModule.registerQueue({ name: 'live-notifications' }),
   ],
   controllers: [NotificationsController],
   providers: [NotificationsService, EmailService, EmailProcessor, FcmService, PushProcessor],
-  exports: [NotificationsService, EmailService, FcmService]
+  exports: [BullModule, NotificationsService, EmailService, FcmService]
 })
 export class NotificationsModule {}

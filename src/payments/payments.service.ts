@@ -1,3 +1,4 @@
+import { DEFAULT_QR_TTL, positiveNumber, readSetting, settingKeys } from '../config/app-settings';
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import * as QRCode from 'qrcode';
 import { HttpService } from '@nestjs/axios';
@@ -50,11 +51,11 @@ export class PaymentsService {
     this.fakeWebhookSink = sink;
   }
 
-  private async fakeQr(amount: number, transactionId: string) {
+  private async fakeQr(amount: number, transactionId: string, expirationMinutes: number) {
     return {
       transactionId,
       qrImageBase64: await QRCode.toDataURL(`JAST-PAGO-SIMULADO|${transactionId}|${amount.toFixed(2)}`, { margin: 1, width: 320 }),
-      expirationDate: new Date(Date.now() + 15 * 60_000).toISOString(),
+      expirationDate: new Date(Date.now() + expirationMinutes * 60_000).toISOString(),
       fake: true,
     };
   }
@@ -106,14 +107,16 @@ export class PaymentsService {
     if (response?.data?.estado === 'ERROR') {
       const providerMessage: string = response.data.mensaje ?? 'La pasarela rechazó la operación';
       this.logger.error(`Pasarela de pagos [${operation} ${path}] devolvió estado ERROR: ${providerMessage}`);
-      throw new PaymentProviderException(operation, providerMessage, response.status);
+      throw new PaymentProviderException(operation, providerMessage, response.status, true);
     }
     return pick(response?.data);
   }
 
-  async generateQr(amount: number, transactionId: string, description: string) {
-    if (this.fakeMode) return this.fakeQr(amount, transactionId);
-    return this.callGateway('QR', '/qr/generate', { amount, idempotencyKey: transactionId, description, expirationMinutes: 15 }, (d) => d.datos);
+  async generateQr(amount: number, transactionId: string, description: string, purpose: keyof typeof DEFAULT_QR_TTL = 'checkout') {
+    const settings = await readSetting(this.prisma, settingKeys.qrTtlMinutes) as Partial<Record<keyof typeof DEFAULT_QR_TTL, unknown>> | null;
+    const expirationMinutes = positiveNumber(settings?.[purpose], DEFAULT_QR_TTL[purpose]);
+    if (this.fakeMode) return this.fakeQr(amount, transactionId, expirationMinutes);
+    return this.callGateway('QR', '/qr/generate', { amount, idempotencyKey: transactionId, description, expirationMinutes }, (d) => d.datos);
   }
 
   async createPayout(amount: number, idempotencyKey: string, destinationAccount: string, destinationBankCode: string, beneficiaryName: string, beneficiaryDocId: string, note: string) {

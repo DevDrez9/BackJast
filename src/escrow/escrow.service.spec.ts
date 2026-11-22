@@ -38,7 +38,7 @@ describe('EscrowService', () => {
     };
     intents = { releaseUnpaid: jest.fn().mockResolvedValue(true) };
     payments = { createPayout: jest.fn() };
-    queue = { add: jest.fn() };
+    queue = { add: jest.fn(), removeRepeatable: jest.fn().mockResolvedValue(null) };
     notifications = { createNotification: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -58,6 +58,22 @@ describe('EscrowService', () => {
 
   afterEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('excluye las órdenes coordinadas de ambas tareas de escrow', async () => {
+    prisma.orderTicket.findMany.mockResolvedValue([]);
+    await service.releaseStuckEscrows({} as never);
+    await service.releaseEscrowFunds({} as never);
+    expect(prisma.orderTicket.findMany).toHaveBeenCalledTimes(2);
+    for (const [query] of prisma.orderTicket.findMany.mock.calls) {
+      expect(query.where.fulfillmentMode).toEqual({ not: 'COORDINATED' });
+    }
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+
+  it('el job Bull delega la liberación del intent', async () => {
+    await service.releaseUnpaid({ data: { intentId: 'qr-1' } } as never);
+    expect(intents.releaseUnpaid).toHaveBeenCalledWith('qr-1');
   });
 
   it('should process payout and calculate commission', async () => {
@@ -96,12 +112,13 @@ describe('EscrowService', () => {
     );
   });
 
-  it('usa el % de comisión congelado en la orden aunque el plan haya cambiado', async () => {
+  it.each([[3, 194], [0, 200]])('usa la comisión de la orden (%s%%) y paga %s Bs de productos', async (commission, payout) => {
     prisma.orderTicket.findUnique.mockResolvedValue({
       id: 'ORD-9',
       paymentStatus: PaymentStatus.PROCESSING_PAYOUT,
       totalAmount: new Prisma.Decimal('200.00'),
-      commissionPercentage: new Prisma.Decimal('3.00'), // plan al comprar
+      commissionPercentage: new Prisma.Decimal(commission),
+      serviceFeeAmount: new Prisma.Decimal(2),
       product: {
         seller: {
           id: 'seller1',
@@ -117,8 +134,7 @@ describe('EscrowService', () => {
 
     await service.processPayout({ data: { orderId: 'ORD-9' }, attemptsMade: 1, opts: { attempts: 5 } } as any);
 
-    // 200 - 3% = 194 (no 190 con el plan actual)
-    expect(payments.createPayout).toHaveBeenCalledWith(194, 'payout-ORD-9', '12345', '999', 'MyStore', '000000', 'Pago de venta ORD-ORD-9');
+    expect(payments.createPayout).toHaveBeenCalledWith(payout, 'payout-ORD-9', '12345', '999', 'MyStore', '000000', 'Pago de venta ORD-ORD-9');
   });
 
   it('should fallback to HELD_IN_ESCROW on max attempts fail', async () => {

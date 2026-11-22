@@ -1,11 +1,11 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards, UseInterceptors } from '@nestjs/common';
 import { ProductsService } from './products.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { SearchProductDto } from './dto/search-product.dto';
 import { UpdateProductStatusDto } from './dto/update-product-status.dto';
 import { MyProductsQueryDto } from './dto/my-products-query.dto';
-import { ApiTags, ApiOkResponse, ApiCreatedResponse, ApiBody } from '@nestjs/swagger';
+import { ApiTags, ApiOkResponse, ApiCreatedResponse } from '@nestjs/swagger';
 import {
   ApiEndpoint,
   ProductSearchResponseDto,
@@ -21,7 +21,8 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Role } from '@prisma/client';
 
-import { UseInterceptors } from '@nestjs/common';
+import { OptionalJwtAuthGuard } from '../lives/optional-jwt.guard';
+import { SearchHistoryInterceptor } from '../search/search-history.interceptor';
 import { CacheInterceptor, CacheTTL } from '@nestjs/cache-manager';
 
 @ApiTags('Products')
@@ -30,8 +31,9 @@ export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
 
   @Get()
-  @UseInterceptors(CacheInterceptor) // Solo endpoints públicos: la clave de caché es la URL
-  @CacheTTL(15000) // 15 segundos
+  @UseGuards(OptionalJwtAuthGuard)
+  @UseInterceptors(SearchHistoryInterceptor, CacheInterceptor)
+  @CacheTTL(15000)
   @ApiEndpoint({
     summary: 'Buscar / listar productos del catálogo',
     description:
@@ -42,7 +44,7 @@ export class ProductsController {
       '**Texto (`q`):** si MeiliSearch está habilitado lo resuelve Meili (relevancia, `total` estimado); si Meili está caído, vacío o no encuentra nada, ' +
       'se busca en Postgres (cada palabra en título, descripción, subcategoría, categoría o tienda; plural → singular). `searchEngine` dice quién respondió.\n\n' +
       '**Paginación:** `page`+`limit` (offset) o scroll infinito mandando el `nextCursor` de la respuesta como `cursor` (ignora page).\n\n' +
-      'Con `sellerId` lista los productos activos de una tienda (página pública de la tienda). Respuesta cacheada 15 s.',
+      'Con `sellerId` lista los productos activos de una tienda (página pública de la tienda). Respuesta pública cacheada 15 s. Un JWT válido permite registrar la búsqueda.',
     validation: true,
   })
   @ApiOkResponse({ type: ProductSearchResponseDto })
@@ -69,13 +71,13 @@ export class ProductsController {
 
   @Get(':id')
   @UseInterceptors(CacheInterceptor)
-  @CacheTTL(15000) // 15 segundos
+  @CacheTTL(15000)
   @ApiEndpoint({
     summary: 'Detalle de un producto',
     description:
       'Producto completo: descripción, todas las fotos, medidas por talla (`measurements`) y `sizes` (tallas elegibles). ' +
-      'Vendedor con ubicación, `averageRating`, `totalReviews` e `isVerified`; subcategoría con su categoría y la oferta activa (offers[0] si existe). ' +
-      'No expone `deletedAt` ni el valor de compra. Cacheado 15 s.',
+      'Vendedor con ubicación, `averageRating`, `totalReviews`, `isVerified` y `followersCount`; subcategoría con su categoría y la oferta activa (offers[0] si existe). ' +
+      'No expone `deletedAt` ni el valor de compra. Respuesta pública cacheada 15 s.',
     errors: { 404: 'Producto no encontrado o no disponible' },
   })
   @ApiOkResponse({ type: ProductDetailDto })

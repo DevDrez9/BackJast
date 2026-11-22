@@ -82,7 +82,7 @@ export class GiftsService {
         imageUrl: dto.imageUrl,
         animationUrl: dto.animationUrl ?? null,
         coins: dto.coins,
-        platformPercentage: new Prisma.Decimal(dto.platformPercentage),
+        platformPercentage: new Prisma.Decimal(dto.platformPercentage ?? 50),
         isActive: dto.isActive ?? true,
         sortOrder: dto.sortOrder ?? 0,
       },

@@ -6,7 +6,7 @@ import { OffersService } from '../offers/offers.service';
 import { ChatService } from '../chat/chat.service';
 import { DeliveryStatus, DeliveryType, PaymentStatus, ProductStatus, Prisma } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
-import { CheckoutOptions, CheckoutService, MSG_OWN_PRODUCT } from '../orders/checkout.service';
+import { CheckoutOptions, CheckoutService, MSG_OWN_PRODUCT, assertDeliveryInput } from '../orders/checkout.service';
 import { resolveSize } from '../products/sizes.util';
 import { availabilityOf, salesBlockedSellers } from '../plans/sales-limit.util';
 
@@ -141,7 +141,8 @@ export class CartService {
   }
 
   /** Cotiza el carrito completo (productos + envío) sin reservar stock ni generar QR. */
-  async quote(userId: string, addressId: string, deliveryType?: DeliveryType, options: CheckoutOptions = {}) {
+  async quote(userId: string, addressId: string | undefined, deliveryType?: DeliveryType, options: CheckoutOptions = {}) {
+    assertDeliveryInput(addressId, deliveryType, options);
     const cart = await this.getCart(userId);
     return this.checkoutService.quote(
       userId,
@@ -167,7 +168,8 @@ export class CartService {
    * producto no se puede comprar, no se crea nada (todo o nada) y el error
    * indica cuál quitar del carrito.
    */
-  async checkout(userId: string, addressId: string, deliveryType?: DeliveryType, options: CheckoutOptions = {}) {
+  async checkout(userId: string, addressId: string | undefined, deliveryType?: DeliveryType, options: CheckoutOptions = {}) {
+    assertDeliveryInput(addressId, deliveryType, options);
     const cart = await this.getCart(userId);
     if (cart.items.length === 0) {
       throw new BadRequestException('El carrito está vacío');

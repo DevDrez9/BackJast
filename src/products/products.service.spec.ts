@@ -13,6 +13,7 @@ describe('ProductsService', () => {
   let service: ProductsService;
   let prismaService: PrismaService;
   let cacheManager: any;
+  const baseLocation = { department: 'LA_PAZ', city: 'La Paz' } as const;
   let storageService: any;
   let searchIndex: any;
 
@@ -27,6 +28,7 @@ describe('ProductsService', () => {
         {
           provide: PrismaService,
           useValue: {
+            warehouse: { findMany: jest.fn().mockResolvedValue([{ zone: 'LA_PAZ:la paz el alto', city: 'La Paz' }]) },
             sellerProfile: { findUnique: jest.fn() },
             sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
             subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -59,20 +61,37 @@ describe('ProductsService', () => {
     expect(service).toBeDefined();
   });
 
+  it('rejects base product and variant prices above 30.000 Bs', async () => {
+    const error = 'El precio máximo por producto es 30.000 Bs';
+    await expect(service.createProduct('user-id', { price: 30000.01 } as CreateProductDto)).rejects.toThrow(error);
+    await expect(service.createProduct('user-id', {
+      price: 30000,
+      variants: [{ price: 30000.01, stockAvailable: 1 }],
+    } as CreateProductDto)).rejects.toThrow(error);
+    jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ id: 'seller-id' } as never);
+    jest.spyOn(prismaService.product, 'findUnique').mockResolvedValue({ id: 'prod-id', sellerId: 'seller-id' } as never);
+    await expect(service.updateProduct('user-id', 'prod-id', { price: 30000.01 })).rejects.toThrow(error);
+    await expect(service.updateProduct('user-id', 'prod-id', {
+      variants: [{ id: 'variant-1', price: 30000.01, stockAvailable: 1 }],
+    })).rejects.toThrow(error);
+    expect(prismaService.product.create).not.toHaveBeenCalled();
+    expect(prismaService.product.update).not.toHaveBeenCalled();
+  });
+
   describe('createProduct', () => {
     it('should fail if seller not found', async () => {
       jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue(null);
-      await expect(service.createProduct('user-id', {} as CreateProductDto)).rejects.toThrow(NotFoundException);
+      await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow(NotFoundException);
     });
 
     it('should fail if KYC not approved', async () => {
       jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ kycStatus: 'PENDING' } as any);
-      await expect(service.createProduct('user-id', {} as CreateProductDto)).rejects.toThrow(BadRequestException);
+      await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow(BadRequestException);
     });
 
     it('should fail if no account number', async () => {
       jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ kycStatus: 'APPROVED', accountNumber: null } as any);
-      await expect(service.createProduct('user-id', {} as CreateProductDto)).rejects.toThrow(BadRequestException);
+      await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow(BadRequestException);
     });
 
     it('should fail if product limit reached', async () => {
@@ -81,7 +100,7 @@ describe('ProductsService', () => {
         plan: { activeProductsLimit: 5, options: [{ billingPeriod: 'NONE', isActive: true, commissionPercentage: 5 }] } 
       } as any);
       jest.spyOn(prismaService.product, 'count').mockResolvedValue(5);
-      await expect(service.createProduct('user-id', {} as CreateProductDto)).rejects.toThrow(BadRequestException);
+      await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow(BadRequestException);
     });
 
     it('should create product successfully', async () => {
@@ -91,7 +110,7 @@ describe('ProductsService', () => {
       } as any);
       jest.spyOn(prismaService.product, 'count').mockResolvedValue(4);
       jest.spyOn(prismaService.product, 'create').mockResolvedValue({ id: 'prod-id', price: new Prisma.Decimal(100), costPrice: null } as any);
-      const res: any = await service.createProduct('user-id', {} as CreateProductDto);
+      const res: any = await service.createProduct('user-id', baseLocation as CreateProductDto);
       expect(res).toEqual(expect.objectContaining({ id: 'prod-id', costPrice: null, unitProfit: null }));
       // Se publica al crearse (ACTIVE): fija publishedAt para el orden del catálogo
       const data = (prismaService.product.create as jest.Mock).mock.calls[0][0].data;
@@ -113,7 +132,7 @@ describe('ProductsService', () => {
       });
 
       it('una tienda de ropa no puede publicar sin medidas', async () => {
-        await expect(service.createProduct('user-id', { subcategoryId: 'sub1' } as any)).rejects.toThrow(
+        await expect(service.createProduct('user-id', { ...baseLocation, subcategoryId: 'sub1' } as any)).rejects.toThrow(
           'Las especificaciones de talla son obligatorias: indica las medidas de cada talla (measurements)',
         );
         expect(prismaService.product.create).not.toHaveBeenCalled();
@@ -121,29 +140,30 @@ describe('ProductsService', () => {
 
       it('una prenda (subcategoría con medidas) exige las tallas aunque la tienda no sea de ropa', async () => {
         jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ ...clothingSeller, storeCategory: { requiresMeasurements: false } } as any);
-        await expect(service.createProduct('user-id', { subcategoryId: 'sub1' } as any)).rejects.toThrow('Las especificaciones de talla son obligatorias');
+        await expect(service.createProduct('user-id', { ...baseLocation, subcategoryId: 'sub1' } as any)).rejects.toThrow('Las especificaciones de talla son obligatorias');
         expect(prismaService.product.create).not.toHaveBeenCalled();
       });
 
       it('una categoría que exige medidas las pide aunque la subcategoría no defina campos', async () => {
         jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ ...clothingSeller, storeCategory: null } as any);
         (prismaService.subcategory.findUnique as jest.Mock).mockResolvedValue({ id: 'sub2', deletedAt: null, measurementFields: [], category: { requiresMeasurements: true } });
-        await expect(service.createProduct('user-id', { subcategoryId: 'sub2' } as any)).rejects.toThrow('Las especificaciones de talla son obligatorias');
+        await expect(service.createProduct('user-id', { ...baseLocation, subcategoryId: 'sub2' } as any)).rejects.toThrow('Las especificaciones de talla son obligatorias');
       });
 
       it('un producto sin tallas (electrónica) no necesita medidas', async () => {
         jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ ...clothingSeller, storeCategory: null } as any);
         (prismaService.subcategory.findUnique as jest.Mock).mockResolvedValue({ id: 'sub3', deletedAt: null, measurementFields: [], category: { requiresMeasurements: false } });
-        await expect(service.createProduct('user-id', { subcategoryId: 'sub3' } as any)).resolves.toBeDefined();
+        await expect(service.createProduct('user-id', { ...baseLocation, subcategoryId: 'sub3' } as any)).resolves.toBeDefined();
       });
 
       it('rechaza si falta una medida obligatoria de la subcategoría', async () => {
-        const dto: any = { subcategoryId: 'sub1', measurements: { sizes: { M: { largo: 70, ancho_pecho: 51 } } } };
+        const dto: any = { ...baseLocation, subcategoryId: 'sub1', measurements: { sizes: { M: { largo: 70, ancho_pecho: 51 } } } };
         await expect(service.createProduct('user-id', dto)).rejects.toThrow('Falta la medida "largo_manga" en la talla M');
       });
 
       it('guarda las medidas normalizadas en el campo JSON', async () => {
         const dto: any = {
+          ...baseLocation,
           subcategoryId: 'sub1',
           measurements: { sizes: { M: { largo: 70, ancho_pecho: 51, largo_manga: 21.25 } }, notes: ' prenda plana ' },
         };
@@ -161,7 +181,7 @@ describe('ProductsService', () => {
       jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue(seller as any);
       jest.spyOn(prismaService.product, 'create').mockResolvedValue({ id: 'p1', price: new Prisma.Decimal(200), costPrice: new Prisma.Decimal(120) } as any);
 
-      const res: any = await service.createProduct('user-id', { subcategoryId: 'sub1', price: 200, costPrice: 120 } as any);
+      const res: any = await service.createProduct('user-id', { ...baseLocation, subcategoryId: 'sub1', price: 200, costPrice: 120 } as any);
 
       const args = (prismaService.product.create as jest.Mock).mock.calls[0][0];
       expect(args.data.costPrice).toBe(120);

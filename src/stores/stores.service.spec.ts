@@ -19,6 +19,7 @@ describe('StoresService', () => {
         {
           provide: PrismaService,
           useValue: {
+            warehouse: { findMany: jest.fn().mockResolvedValue([{ zone: 'LA_PAZ:la paz el alto', city: 'La Paz' }]) },
             sellerProfile: { findUnique: jest.fn(), update: jest.fn(), findFirst: jest.fn() },
             category: { findUnique: jest.fn() },
             subcategory: { findUnique: jest.fn() },
@@ -47,7 +48,7 @@ describe('StoresService', () => {
 
   describe('updateStoreProfile', () => {
     it('actualiza nombre y ciudad devolviendo solo datos públicos', async () => {
-      (prismaService.sellerProfile.findUnique as jest.Mock).mockResolvedValue({ id: 'seller1', storeCategoryId: null, storeSubcategoryId: null });
+      (prismaService.sellerProfile.findUnique as jest.Mock).mockResolvedValue({ id: 'seller1', department: 'LA_PAZ', storeCategoryId: null, storeSubcategoryId: null });
       (prismaService.sellerProfile.update as jest.Mock).mockResolvedValue({ id: 'seller1', storeName: 'Mi Tienda', city: 'La Paz' });
 
       const res = await service.updateStoreProfile('user1', { storeName: ' Mi Tienda ', city: 'La Paz' });

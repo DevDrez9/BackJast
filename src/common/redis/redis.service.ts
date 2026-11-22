@@ -87,6 +87,30 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
+  async deleteKey(key: string): Promise<void> {
+    try {
+      await this.redis.del(key);
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  async incrementCounter(key: string, ttlSeconds: number): Promise<boolean> {
+    try {
+      await this.redis.eval(
+        `local value = redis.call('incr', KEYS[1])
+         if value == 1 then redis.call('expire', KEYS[1], ARGV[1]) end
+         return value`,
+        1,
+        key,
+        ttlSeconds,
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async zadd(key: string, score: number, member: string): Promise<void> {
     try {
       await this.redis.zadd(key, score, member);

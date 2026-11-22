@@ -198,7 +198,7 @@ export class AdminOrdersService {
       product, // costPrice ya viene omitido (omit global de PrismaService)
       buyer: { ...buyer, user: { ...buyer.user, displayName: resolveDisplayName(buyer.user) } },
       readyBy: readyBy ? { id: readyBy.id, displayName: resolveDisplayName(readyBy) } : null,
-      shipment: withRiders(shipment),
+      shipment: shipment ? withRiders(shipment) : null,
       paymentIntent: intent,
       tickets,
     };

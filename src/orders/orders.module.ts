@@ -1,3 +1,4 @@
+import { EscrowModule } from '../escrow/escrow.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { OrdersService } from './orders.service';
 import { OrdersController } from './orders.controller';
@@ -28,6 +29,7 @@ import { LivesModule } from '../lives/lives.module';
     FeaturedModule,
     PlansModule,
     LivesModule,
+    EscrowModule,
   ],
   controllers: [OrdersController, PaymentIntentsController, AdminPaymentIntentsController],
   providers: [OrdersService, CheckoutService, CheckoutSettlementService, LatePaymentService],

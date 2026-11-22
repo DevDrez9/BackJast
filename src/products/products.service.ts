@@ -1,3 +1,5 @@
+import { UpdateProductDto } from './dto/update-product.dto';
+import { assertProductPrices } from './max-price.util';
 import { assertSellerArea } from '../delivery/coverage.util';
 import { PUBLIC_CATEGORY_SELECT, PUBLIC_SUBCATEGORY_SELECT } from '../categories/category-select';
 import { Injectable, NotFoundException, BadRequestException, Logger, Inject, Optional } from '@nestjs/common';
@@ -101,6 +103,8 @@ export class ProductsService {
   ) {}
 
   async createProduct(userId: string, dto: CreateProductDto) {
+    const { variants, ...fields } = dto;
+    await assertProductPrices(this.prisma, [dto.price, ...(variants ?? []).map(({ price }) => price)]);
     // 1. Obtener el perfil de vendedor y su plan
     const seller = await this.prisma.sellerProfile.findUnique({
       where: { userId },
@@ -146,7 +150,8 @@ export class ProductsService {
         
         return prisma.product.create({
           data: {
-            ...dto,
+            ...fields,
+            ...(variants?.length ? { variants: { create: variants } } : {}),
             measurements: (measurements as Prisma.InputJsonObject | null) ?? Prisma.DbNull,
             sellerId: seller.id,
             publishedAt: new Date(), // se crea ACTIVE: queda publicado ahora
@@ -321,7 +326,7 @@ export class ProductsService {
       where: { id },
       include: {
         seller: {
-          select: { id: true, storeName: true, logoUrl: true, department: true, city: true, kycStatus: true },
+          select: { id: true, storeName: true, logoUrl: true, department: true, city: true, kycStatus: true, followersCount: true },
         },
         subcategory: {
           select: { ...PUBLIC_SUBCATEGORY_SELECT, category: { select: PUBLIC_CATEGORY_SELECT } },
@@ -340,10 +345,10 @@ export class ProductsService {
     const [ratings, blocked] = await Promise.all([loadSellerRatings(this.prisma, [product.sellerId]), salesBlockedSellers(this.prisma)]);
     const rating = ratings.get(product.sellerId);
     const { kycStatus, ...seller } = product.seller;
-    // stockReserved es interno (unidades apartadas por QR sin pagar)
-    const { stockReserved: _reserved, ...publicProduct } = stripInternalProductFields(product);
     return {
-      ...publicProduct,
+      ...stripInternalProductFields(product),
+      stockReserved: product.stockReserved,
+      isReserved: product.stockAvailable === 0 && product.stockReserved > 0,
       // false si no hay stock o la tienda llegó al límite de ventas de su plan: no mostrar «Comprar ahora»
       ...availabilityOf(product, blocked),
       // Tallas que se pueden elegir (claves de measurements.sizes)
@@ -357,13 +362,22 @@ export class ProductsService {
     };
   }
 
-  async updateProduct(userId: string, productId: string, dto: any) {
+  async updateProduct(userId: string, productId: string, dto: UpdateProductDto) {
     const { seller, product } = await this.findOwnProduct(userId, productId);
+
+    const { variants, ...fields } = dto;
+    await assertProductPrices(this.prisma, [dto.price, ...(variants ?? []).map(({ price }) => price)]);
 
     // Revalidar medidas si cambian ellas o la subcategoría (cambian las medidas
     // exigidas). Además, un producto que las exige y no las tiene no se puede
     // editar sin agregarlas (las especificaciones de talla son obligatorias).
-    const data: any = { ...dto };
+    const data: Prisma.ProductUncheckedUpdateInput = { ...fields, measurements: undefined };
+    if (variants?.length) {
+      data.variants = {
+        create: variants.filter(({ id }) => !id).map(({ id: _id, ...variant }) => variant),
+        update: variants.flatMap(({ id, ...variant }) => id ? [{ where: { id }, data: variant }] : []),
+      };
+    }
     const subcategory = await this.prisma.subcategory.findUnique({ where: { id: dto.subcategoryId ?? product.subcategoryId }, include: { category: true } });
     if (!subcategory || subcategory.deletedAt) throw new NotFoundException('Subcategoría no encontrada o inválida');
     const storeCategory = seller.storeCategoryId ? await this.prisma.category.findUnique({ where: { id: seller.storeCategoryId } }) : null;
@@ -382,7 +396,7 @@ export class ProductsService {
           sizes: variants.map((v) => v.size).filter((s): s is string => !!s),
         },
       );
-      data.measurements = measurements ?? Prisma.DbNull;
+      data.measurements = (measurements as Prisma.InputJsonObject | null) ?? Prisma.DbNull;
     }
 
     let updated;

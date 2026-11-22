@@ -1,6 +1,6 @@
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PassportStrategy } from '@nestjs/passport';
-import { Injectable, UnauthorizedException, Inject } from '@nestjs/common';
+import { Injectable, UnauthorizedException, ForbiddenException, Inject } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
@@ -47,6 +47,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
           email: user.email,
           roles: user.roles,
           status: user.status,
+          suspendedUntil: user.suspendedUntil?.toISOString() ?? null,
           tokensValidAfter: user.tokensValidAfter ? user.tokensValidAfter.getTime() : null,
         };
         await this.cacheManager.set(cacheKey, cacheData, 60000);
@@ -54,7 +55,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       }
     }
     
-    if (!user || user.status !== 'ACTIVE') {
+    if (user?.status === 'SUSPENDED' && !isExpiredSuspension(user)) {
+      throw new ForbiddenException({ statusCode: 403, message: 'Cuenta suspendida', suspendedUntil: user.suspendedUntil ?? null });
+    }
+    if (!user || (user.status !== 'ACTIVE' && !isExpiredSuspension(user))) {
       throw new UnauthorizedException('Usuario bloqueado o inexistente');
     }
     // Sesión revocada (cambio de correo/celular o contraseña restablecida)
@@ -64,4 +68,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     // Retornamos el usuario extraído de la base de datos (más seguro para roles)
     return { userId: user.id, email: user.email, roles: user.roles };
   }
+}
+
+export function isExpiredSuspension(user: { status: string; suspendedUntil?: string | Date | null }) {
+  return user.status === 'SUSPENDED' && !!user.suspendedUntil && new Date(user.suspendedUntil).getTime() <= Date.now();
 }

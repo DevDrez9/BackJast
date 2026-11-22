@@ -36,7 +36,10 @@ export class ReviewsService {
     if (!order) throw new NotFoundException('Orden no encontrada');
     if (order.buyerId !== buyerProfile.id) throw new BadRequestException('No eres el comprador de esta orden');
 
-    if (order.paymentStatus !== 'RELEASED_TO_SELLER') {
+    const coordinatedDeliveryComplete = order.fulfillmentMode === 'COORDINATED' && order.deliveryStatus === 'DELIVERED'
+      && !!order.sellerDeliveredAt && !!order.buyerConfirmedAt
+      && (order.paymentStatus === 'HELD_IN_ESCROW' || order.paymentStatus === 'PROCESSING_PAYOUT');
+    if (order.paymentStatus !== 'RELEASED_TO_SELLER' && !coordinatedDeliveryComplete) {
       throw new BadRequestException('No puedes reseñar una orden antes de que el pago haya sido liberado al vendedor');
     }
 

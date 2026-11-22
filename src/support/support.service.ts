@@ -1,3 +1,4 @@
+import { finishHandoffChat } from '../chat/handoff-chat.util';
 import { ProductCacheService } from '../products/product-cache.service';
 import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -16,8 +17,11 @@ import { SUPPORT_TOPIC_LABEL, TICKET_ORIGIN_LABEL, TICKET_ORIGIN_REPORTER, ticke
 import { resolveDisplayName } from '../users/display-name.util';
 
 /** Pantallas de la app a las que llevan las notificaciones de soporte. */
+const HANDOFF_REVIEW_REASON = 'Revisión de entrega coordinada solicitada por la tienda';
 const SUPPORT_LINK = '/support/my-tickets';
 const SUPPORT_STAFF_LINK = '/support/tickets';
+
+export const HANDOFF_REVIEW_DELAY_MS = 7 * 86_400_000;
 
 export const MAX_OPEN_GENERAL_TICKETS = 3;
 export const MSG_TOO_MANY_GENERAL = 'Ya tienes 3 consultas abiertas. Espera la respuesta de soporte antes de abrir otra.';
@@ -35,6 +39,30 @@ export class SupportService {
     private readonly productCache: ProductCacheService,
   ) {}
 
+  async closeHandoffReview(tx: Prisma.TransactionClient, orderId: string, buyerUserId: string) {
+    await tx.supportTicket.updateMany({
+      where: { entityType: 'ORDER', relatedEntityId: orderId, reason: HANDOFF_REVIEW_REASON, creatorId: { not: buyerUserId }, status: 'OPEN' },
+      data: { status: 'CLOSED' },
+    });
+  }
+
+  async createHandoffReview(orderId: string, userId: string, now: Date) {
+    return this.prisma.$transaction(async (tx) => {
+      const claim = await tx.orderTicket.updateMany({
+        where: {
+          id: orderId, fulfillmentMode: 'COORDINATED', deliveryStatus: 'AWAITING_HANDOFF',
+          paymentStatus: 'HELD_IN_ESCROW', buyerConfirmedAt: null, reviewRequestedAt: null,
+          sellerDeliveredAt: { lt: new Date(now.getTime() - HANDOFF_REVIEW_DELAY_MS) },
+        },
+        data: { reviewRequestedAt: now },
+      });
+      if (!claim.count) throw new BadRequestException('La revisión ya se solicitó o la orden cambió de estado');
+      return tx.supportTicket.create({
+        data: { entityType: 'ORDER', relatedEntityId: orderId, reason: HANDOFF_REVIEW_REASON, creatorId: userId },
+      });
+    });
+  }
+
   async createTicket(dto: CreateTicketDto, userId: string) {
     // GENERAL: consulta sin pedido ni reseña. La "entidad" es la cuenta de quien
     // lo crea (relatedEntityId = su User.id). Máximo de consultas abiertas por usuario.
@@ -44,10 +72,15 @@ export class SupportService {
     if (!dto.relatedEntityId) throw new BadRequestException('relatedEntityId es obligatorio');
     const relatedEntityId = dto.relatedEntityId;
 
+    let coordinatedTicket: Awaited<ReturnType<PrismaService['supportTicket']['create']>> | undefined;
+
     // Si el ticket es sobre una orden, verificar permisos y duplicados
     if (dto.entityType === 'ORDER') {
       const openTicket = await this.prisma.supportTicket.findFirst({
-        where: { entityType: 'ORDER', relatedEntityId: relatedEntityId, status: { notIn: ['RESOLVED', 'CLOSED'] } }
+        where: {
+          entityType: 'ORDER', relatedEntityId, status: { notIn: ['RESOLVED', 'CLOSED'] },
+          NOT: { reason: HANDOFF_REVIEW_REASON, creatorId: { not: userId } },
+        }
       });
       if (openTicket) throw new BadRequestException('Ya hay una disputa abierta para esta orden');
 
@@ -66,13 +99,28 @@ export class SupportService {
         throw new BadRequestException('Solo puedes disputar una orden cuyo pago esté retenido (HELD_IN_ESCROW)');
       }
 
-      const claim = await this.prisma.orderTicket.updateMany({
-        where: { id: order.id, paymentStatus: 'HELD_IN_ESCROW' },
-        data: { paymentStatus: 'DISPUTED' }
-      });
+      if (order.fulfillmentMode === 'COORDINATED') {
+        coordinatedTicket = await this.prisma.$transaction(async (tx) => {
+          const claim = await tx.orderTicket.updateMany({
+            where: { id: order.id, paymentStatus: 'HELD_IN_ESCROW', deliveryStatus: 'AWAITING_HANDOFF' },
+            data: { paymentStatus: 'DISPUTED' },
+          });
+          if (!claim.count) throw new BadRequestException('La orden ya no está pendiente de entrega');
+          await finishHandoffChat(tx, order, 'CERRADO_DISPUTA');
+          await this.closeHandoffReview(tx, order.id, userId);
+          return tx.supportTicket.create({
+            data: { entityType: 'ORDER', relatedEntityId, reason: sanitizeText(dto.reason), imageUrls: dto.imageUrls ?? [], creatorId: userId },
+          });
+        });
+      } else {
+        const claim = await this.prisma.orderTicket.updateMany({
+          where: { id: order.id, paymentStatus: 'HELD_IN_ESCROW' },
+          data: { paymentStatus: 'DISPUTED' }
+        });
 
-      if (claim.count === 0) {
-        throw new BadRequestException('La orden ya no está retenida en escrow o cambió concurrentemente');
+        if (claim.count === 0) {
+          throw new BadRequestException('La orden ya no está retenida en escrow o cambió concurrentemente');
+        }
       }
     } else if (dto.entityType === 'REVIEW') {
       // Reportar una reseña (p. ej. lenguaje difamatorio que el filtro de
@@ -103,7 +151,7 @@ export class SupportService {
 
     const sanitizedReason = sanitizeText(dto.reason);
 
-    const ticket = await this.prisma.supportTicket.create({
+    const ticket = coordinatedTicket ?? await this.prisma.supportTicket.create({
       data: {
         entityType: dto.entityType,
         relatedEntityId,
@@ -346,6 +394,10 @@ export class SupportService {
       if (ticket.entityType === 'ORDER' && resolutionAction) {
         const order = await this.prisma.orderTicket.findUnique({ where: { id: ticket.relatedEntityId } });
         if (order) {
+          if (order.fulfillmentMode === 'COORDINATED' && ticket.reason === HANDOFF_REVIEW_REASON && resolutionAction !== 'DISMISS') {
+            const buyer = await this.prisma.buyerProfile.findUnique({ where: { id: order.buyerId }, select: { userId: true } });
+            if (ticket.creatorId !== buyer?.userId) throw new BadRequestException('La revisión de entrega se cierra con una nota. Las confirmaciones del pedido se registran por separado.');
+          }
           if (resolutionAction === 'REFUND_BUYER') {
             // El QR es único por checkout: se reembolsa contra el PaymentIntent
             // (solo el monto de esta orden; nunca más de lo cobrado).
@@ -470,7 +522,8 @@ export class SupportService {
    * falla, el reembolso del producto ya hecho no se revierte: queda un log
    * DELIVERY_FEE_REFUND_FAILED para gestionarlo a mano.
    */
-  private async refundShipmentFee(order: { id: string; paymentIntentId: string; shipmentId: string }, ticketId: string): Promise<number> {
+  private async refundShipmentFee(order: { id: string; paymentIntentId: string; shipmentId: string | null }, ticketId: string): Promise<number> {
+    if (!order.shipmentId) return 0;
     const shipment = await this.prisma.shipment.findUnique({ where: { id: order.shipmentId } });
     if (!shipment || shipment.status === 'DELIVERED') return 0;
     const key = `delivery-fee-refund-${shipment.id}`;

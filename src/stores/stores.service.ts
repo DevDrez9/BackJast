@@ -1,7 +1,7 @@
 import { loadActiveZone, ZONE_VIEW_SELECT } from '../delivery/delivery-zones/zone.util';
 import { assertSellerArea } from '../delivery/coverage.util';
 import { planBenefits } from '../plans/plan-benefits.util';
-import { Injectable, NotFoundException, BadRequestException, ConflictException, Inject } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Inject, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
@@ -14,6 +14,7 @@ import { encryptDeterministic, decrypt } from '../utils/encryption.util';
 
 import { PaymentsService } from '../payments/payments.service';
 import { StorageService } from '../storage/storage.service';
+import { RedisService } from '../common/redis/redis.service';
 import { productCardSelect, toProductCards } from '../products/product-card';
 
 /** Datos públicos de una tienda (nada de KYC ni banco). */
@@ -22,6 +23,7 @@ const PUBLIC_STORE_SELECT = {
   storeName: true,
   logoUrl: true,
   bannerUrl: true,
+  followersCount: true,
   description: true,
   department: true,
   city: true,
@@ -38,7 +40,8 @@ export class StoresService {
     private prisma: PrismaService,
     private storageService: StorageService,
     private paymentsService: PaymentsService,
-    @Inject(CACHE_MANAGER) private cacheManager: Cache
+    @Inject(CACHE_MANAGER) private cacheManager: Cache,
+    @Optional() private readonly redis?: RedisService,
   ) {}
 
   async updateBankDetails(userId: string, dto: UpdateBankDetailsDto) {
@@ -132,7 +135,7 @@ export class StoresService {
         ...(candidateIds ? { id: { in: candidateIds } } : {}),
         ...(query.department ? { department: query.department } : {}),
       },
-      select: { id: true, storeName: true, logoUrl: true, city: true, department: true },
+      select: { id: true, storeName: true, logoUrl: true, bannerUrl: true, city: true, department: true },
     });
     if (sellers.length === 0) return [];
 
@@ -152,6 +155,7 @@ export class StoresService {
           sellerId: s.id,
           storeName: s.storeName,
           logoUrl: s.logoUrl,
+          bannerUrl: s.bannerUrl,
           city: s.city,
           department: s.department,
           averageRating: r?._avg.rating ?? 0,
@@ -221,17 +225,62 @@ export class StoresService {
           autoReplyTemplate: true,
         },
       });
-      for (const [field, url] of [['logoUrl', seller.logoUrl], ['bannerUrl', seller.bannerUrl]] as const) {
-        if (url && (dto as any)[field] && (dto as any)[field] !== url) {
-          this.storageService.deleteFile(url).catch(() => undefined);
-        }
+      const obsolete = new Set([seller.logoUrl, seller.bannerUrl].filter((url) => url && url !== updated.logoUrl && url !== updated.bannerUrl));
+      for (const url of obsolete) {
+        if (url) void this.storageService.deleteFile(url).catch(() => undefined);
       }
-      await this.cacheManager.del(`/stores/${seller.id}`);
+      await this.invalidatePublicStore(seller.id);
       return updated;
     } catch (error: any) {
       if (error.code === 'P2002') throw new ConflictException('Ya existe una tienda con ese nombre');
       throw error;
     }
+  }
+
+  private invalidatePublicStore(sellerId: string) {
+    return this.cacheManager.del(`/stores/${sellerId}`);
+  }
+
+  async getFollowStatus(userId: string, sellerId: string) {
+    const store = await this.prisma.sellerProfile.findFirst({
+      where: { id: sellerId, deletedAt: null },
+      select: { followersCount: true, followers: { where: { userId }, select: { userId: true }, take: 1 } },
+    });
+    if (!store) throw new NotFoundException('Tienda no encontrada');
+    return { isFollowing: store.followers.length > 0, followersCount: store.followersCount };
+  }
+
+  async setFollowing(userId: string, sellerId: string, following: boolean) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const [user, store] = await Promise.all([
+        tx.user.findUnique({ where: { id: userId }, select: { status: true } }),
+        tx.sellerProfile.findFirst({ where: { id: sellerId, deletedAt: null }, select: { userId: true } }),
+      ]);
+      if (user?.status !== 'ACTIVE') throw new ForbiddenException('Tu cuenta debe estar activa');
+      if (!store) throw new NotFoundException('Tienda no encontrada');
+      if (store.userId === userId) throw new BadRequestException('No puedes seguir tu propia tienda');
+      const change = following
+        ? await tx.storeFollow.createMany({ data: [{ userId, sellerId }], skipDuplicates: true })
+        : await tx.storeFollow.deleteMany({ where: { userId, sellerId } });
+      const where = { id: sellerId };
+      const select = { followersCount: true };
+      const { followersCount } = change.count
+        ? await tx.sellerProfile.update({ where, select, data: { followersCount: { increment: following ? 1 : -1 } } })
+        : await tx.sellerProfile.findUniqueOrThrow({ where, select });
+      return { followersCount, changed: change.count > 0 };
+    });
+    if (result.changed) await this.invalidatePublicStore(sellerId);
+    await this.redis?.deleteKey(`reco:signals:${userId}`);
+    return { isFollowing: following, followersCount: result.followersCount };
+  }
+
+  async following(userId: string) {
+    const rows = await this.prisma.storeFollow.findMany({
+      where: { userId, seller: { deletedAt: null } },
+      orderBy: { createdAt: 'desc' },
+      select: { seller: { select: PUBLIC_STORE_SELECT } },
+    });
+    return { data: rows.map(({ seller: { kycStatus, ...seller } }) => ({ ...seller, isVerified: kycStatus === 'APPROVED', isFollowing: true })) };
   }
 
   /** Perfil público de una tienda con su resumen de reseñas y cantidad de productos activos. */

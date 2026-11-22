@@ -1,7 +1,10 @@
+import { LiveStockEventsService } from '../lives/live-stock-events.service';
+import { isDeliveryEnabled } from '../config/delivery-enabled.guard';
+import { assignStoreServiceFees, readServiceFeeTiers } from './service-fee.util';
 import { ProductCacheService } from '../products/product-cache.service';
 import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PaymentProviderException } from '../payments/payment-provider.exception';
-import { DeliveryStatus, DeliveryType, LiveStatus, PaymentPurpose, PaymentStatus, Prisma, ProductStatus } from '@prisma/client';
+import { DeliveryStatus, DeliveryType, FulfillmentMode, LiveStatus, PaymentPurpose, PaymentStatus, Prisma, ProductStatus } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaymentIntentsService, money } from '../payments/payment-intents.service';
@@ -24,8 +27,6 @@ import { hasPickupLocation, pickupMissingMessage } from '../stores/pickup-locati
 import { formatBs } from '../common/utils/money-format.util';
 import { LivesService } from '../lives/lives.service';
 
-/** Tarifa de servicio de la plataforma por producto distinto del checkout (Bs). */
-export const SERVICE_FEE_PER_PRODUCT = money(process.env.SERVICE_FEE_PER_PRODUCT || '1');
 export const MSG_PRIORITY_SINGLE_STORE =
   'El delivery prioritario lleva un solo paquete: solo está disponible cuando todos los productos son de la misma tienda';
 
@@ -132,18 +133,12 @@ export interface DeliveryOption {
   totalAmount: Prisma.Decimal | null;
 }
 
-/** Asigna la tarifa de servicio: 1 por producto distinto (la cantidad y la talla no suman). */
-export function assignServiceFees<T extends { product: { id: string }; serviceFee: Prisma.Decimal }>(items: T[], perProduct = SERVICE_FEE_PER_PRODUCT): T[] {
-  const charged = new Set<string>();
-  for (const item of items) {
-    if (charged.has(item.product.id)) {
-      item.serviceFee = new Prisma.Decimal(0);
-    } else {
-      item.serviceFee = money(perProduct);
-      charged.add(item.product.id);
-    }
+export const MSG_DELIVERY_DISABLED = 'El envío por la app no está disponible; coordina la entrega con el vendedor';
+
+export function assertDeliveryInput(addressId?: string, deliveryType?: DeliveryType, options: CheckoutOptions = {}) {
+  if (!isDeliveryEnabled() && (addressId !== undefined || deliveryType !== undefined || options.receptionFrom !== undefined || options.receptionTo !== undefined)) {
+    throw new BadRequestException(MSG_DELIVERY_DISABLED);
   }
-  return items;
 }
 
 @Injectable()
@@ -159,33 +154,44 @@ export class CheckoutService {
     private readonly chatService: ChatService,
     private readonly productCache: ProductCacheService,
     @Optional() private readonly lives?: LivesService,
+    @Optional() private readonly stockEvents?: LiveStockEventsService,
   ) {}
 
   async checkout(
     userId: string,
     rawItems: CheckoutItemInput[],
-    addressId: string,
-    deliveryType: DeliveryType = DeliveryType.STANDARD,
+    addressId?: string,
+    deliveryType?: DeliveryType,
     options: CheckoutOptions = {},
   ) {
+    assertDeliveryInput(addressId, deliveryType, options);
+    const platformDelivery = isDeliveryEnabled();
+    const fulfillmentMode: FulfillmentMode = platformDelivery ? FulfillmentMode.PLATFORM_DELIVERY : FulfillmentMode.COORDINATED;
+    if (platformDelivery && !addressId) throw new BadRequestException(MSG_ADDRESS_NOT_FOUND);
+    if (platformDelivery) deliveryType ??= DeliveryType.STANDARD;
     if (!rawItems.length) throw new BadRequestException('No hay productos para comprar');
     const { buyer, address } = await this.loadBuyerAndAddress(userId, addressId);
-    const reception = this.resolveReception(address, options);
+    const reception = address ? this.resolveReception(address, options) : null;
     const products = await this.loadProducts(rawItems);
 
     // ---------- validaciones por producto y tienda (estricto: el primer error corta)
     const priced = await this.mergeLines(rawItems.map((raw) => this.validateLine(products, raw, userId)));
     for (const item of priced) await this.priceItem(item);
     this.assertStockByProduct(priced);
-    assignServiceFees(priced);
+    assignStoreServiceFees(priced, await readServiceFeeTiers(this.prisma));
 
     const terms = await this.loadTerms(priced);
     const limitErrors = await this.salesLimitErrors(priced, terms);
     if (limitErrors.size) throw new BadRequestException([...limitErrors.values()][0]);
 
     // ---------- agrupar por zona de reparto de origen y cotizar envío (normal o prioritario)
-    const { groups, itemsAmount, deliveryAmount, serviceFeeAmount, totalAmount } = await this.buildGroups(priced, address, deliveryType, reception);
-    const destZone = zoneKey(address.department, address.city);
+    const { groups, itemsAmount, deliveryAmount, serviceFeeAmount, totalAmount } = address ? await this.buildGroups(priced, address, deliveryType, reception) : this.emptyGroups(priced);
+    const destZone = address ? zoneKey(address.department, address.city) : null;
+    const orderLines = address
+      ? [...groups.values()].flatMap((group) => group.items.map((item) => ({ item, shipmentId: group.shipmentId })))
+      : priced.map((item) => ({ item, shipmentId: null }));
+
+    const liveItems = priced.filter((i) => i.liveId).map((i) => ({ liveId: i.liveId!, productId: i.product.id, quantity: i.quantity }));
 
     // ---------- reservar stock (atómico por producto)
     const reserved: PricedItem[] = [];
@@ -219,18 +225,16 @@ export class CheckoutService {
     }
     await this.productCache.invalidate(reserved.map((item) => item.product.id));
 
+    if (liveItems.length) void this.stockEvents?.publish(liveItems);
+
     // ---------- QR único + persistencia
     const intentId = randomUUID();
     let qr: Awaited<ReturnType<PaymentIntentsService['generateQr']>>;
     let intent: Prisma.PaymentIntentGetPayload<{ include: { shipments: true; orders: { omit: { unitCost: true; costAmount: true } } } }>;
     try {
-      qr = await this.paymentIntents.generateQr(
-        intentId,
-        totalAmount,
-        `${priced.length === 1 ? `Pago por ${priced[0].product.title}` : `Pago de ${priced.length} productos`} + ${
-          deliveryType === DeliveryType.PRIORITY ? 'envío prioritario' : 'envío'
-        }`,
-      );
+      const description = priced.length === 1 ? 'Pago por ' + priced[0].product.title : 'Pago de ' + priced.length + ' productos';
+      const deliveryDescription = deliveryType === DeliveryType.PRIORITY ? 'envío prioritario' : 'envío';
+      qr = await this.paymentIntents.generateQr(intentId, totalAmount, platformDelivery ? description + ' + ' + deliveryDescription : description);
 
       intent = await this.prisma.$transaction(async (tx) => {
         for (const item of priced) {
@@ -251,7 +255,7 @@ export class CheckoutService {
             totalAmount,
             qrCodeUrl: qr.qrCodeUrl,
             qrExpiresAt: qr.qrExpiresAt,
-            shipments: {
+            shipments: address ? {
               create: [...groups.values()].map((g) => ({
                 id: g.shipmentId,
                 buyerId: buyer.id,
@@ -262,7 +266,7 @@ export class CheckoutService {
                 originZone: g.originZone,
                 destDepartment: address.department,
                 destCity: canonicalCity(address.city),
-                destZone,
+                destZone: destZone!,
                 dropoffZoneId: address.zoneId,
                 dropoffReference: address.reference,
                 dropoffLat: address.lat,
@@ -278,27 +282,26 @@ export class CheckoutService {
                 estimatedDispatchDate: g.estimatedDispatchDate,
                 carrierPickup: g.carrierPickup,
               })),
-            },
+            } : undefined,
             orders: {
-              create: [...groups.values()].flatMap((g) =>
-                g.items.map((item) => ({
-                  id: item.orderId,
-                  buyerId: buyer.id,
-                  productId: item.product.id,
-                  quantity: item.quantity,
-                  size: item.size,
-                  commissionPercentage: terms.get(item.product.sellerId)!.commissionPercentage,
-                  serviceFeeAmount: item.serviceFee,
-                  unitCost: item.unitCost,
-                  costAmount: item.costAmount,
-                  totalAmount: item.lineTotal,
-                  offerId: item.offerId,
-                  liveId: item.liveId,
-                  shipmentId: g.shipmentId,
-                  deliveryStatus: DeliveryStatus.AWAITING_STORE,
-                  paymentStatus: PaymentStatus.AWAITING_QR,
-                })),
-              ),
+              create: orderLines.map<Prisma.OrderTicketUncheckedCreateWithoutPaymentIntentInput>(({ item, shipmentId }) => ({
+                id: item.orderId,
+                buyerId: buyer.id,
+                productId: item.product.id,
+                quantity: item.quantity,
+                size: item.size,
+                commissionPercentage: 0,
+                fulfillmentMode,
+                serviceFeeAmount: item.serviceFee,
+                unitCost: item.unitCost,
+                costAmount: item.costAmount,
+                totalAmount: item.lineTotal,
+                offerId: item.offerId,
+                liveId: item.liveId,
+                shipmentId,
+                deliveryStatus: DeliveryStatus.AWAITING_STORE,
+                paymentStatus: PaymentStatus.AWAITING_QR,
+              })),
             },
           },
           // El costo (capital) es privado de la tienda: no va en la respuesta al comprador
@@ -308,11 +311,14 @@ export class CheckoutService {
     } catch (error) {
       this.logger.error('Fallo en checkout, se libera el stock reservado', error as any);
       await rollback();
+      if (liveItems.length) void this.stockEvents?.publish(liveItems);
       if (error instanceof BadRequestException) throw error;
       // La pasarela falló: 502 PAYMENT_PROVIDER_ERROR (el front muestra "el cobro no está disponible").
       if (error instanceof PaymentProviderException) throw error;
       throw new BadRequestException(MSG_CHECKOUT_FAILED);
     }
+
+    await this.paymentIntents.scheduleRelease?.(intent.id, qr.qrExpiresAt);
 
     // ---------- efectos secundarios (nunca revierten el checkout)
     try {
@@ -328,7 +334,7 @@ export class CheckoutService {
     } catch (err) {
       this.logger.error(`Error notificando el checkout ${intent.id}`, err as any);
     }
-    for (const item of priced) {
+    for (const item of platformDelivery ? priced : []) {
       try {
         await this.chatService.linkOrderToSession(buyer.id, item.product.sellerId, item.product.id, item.orderId);
       } catch (err) {
@@ -337,10 +343,10 @@ export class CheckoutService {
     }
 
     // Compra en un live: la sala ve el stock nuevo y el aviso de venta
-    const liveItems = priced.filter((i) => i.liveId).map((i) => ({ liveId: i.liveId!, productId: i.product.id, quantity: i.quantity }));
     if (liveItems.length) void this.lives?.onLivePurchase(liveItems);
 
     return {
+      fulfillmentMode,
       paymentIntent: (({ shipments, orders, providerRef, ...pi }) => pi)(intent),
       qrData: qr.raw,
       shipments: intent.shipments.map(({ deliveryCodeEnc, ...s }) => ({ ...s, pickupRider: null, dropoffRider: null })),
@@ -356,12 +362,17 @@ export class CheckoutService {
   async quote(
     userId: string,
     rawItems: CheckoutItemInput[],
-    addressId: string,
-    deliveryType: DeliveryType = DeliveryType.STANDARD,
+    addressId?: string,
+    deliveryType?: DeliveryType,
     options: CheckoutOptions = {},
   ) {
+    assertDeliveryInput(addressId, deliveryType, options);
+    const platformDelivery = isDeliveryEnabled();
+    const fulfillmentMode: FulfillmentMode = platformDelivery ? FulfillmentMode.PLATFORM_DELIVERY : FulfillmentMode.COORDINATED;
+    if (platformDelivery && !addressId) throw new BadRequestException(MSG_ADDRESS_NOT_FOUND);
+    if (platformDelivery) deliveryType ??= DeliveryType.STANDARD;
     const { address } = await this.loadBuyerAndAddress(userId, addressId);
-    const reception = this.resolveReception(address, options);
+    const reception = address ? this.resolveReception(address, options) : null;
     const errors: QuoteError[] = [];
     const products = rawItems.length ? await this.loadProducts(rawItems) : [];
 
@@ -393,7 +404,6 @@ export class CheckoutService {
       return false;
     });
 
-    assignServiceFees(valid);
     const terms = await this.loadTerms(valid);
     const limitErrors = await this.salesLimitErrors(valid, terms);
     valid = valid.filter((i) => {
@@ -405,8 +415,12 @@ export class CheckoutService {
 
     // Cotización del envío por ciudad de origen: si una tienda no tiene recojo
     // o no hay tarifa, sus productos van a errors.
-    let routable: PricedItem[] = [];
+    const routable: PricedItem[] = [];
     for (const i of valid) {
+      if (!address) {
+        routable.push(i);
+        continue;
+      }
       const s = i.product.seller;
       try {
         await this.pricing.quote(
@@ -420,21 +434,21 @@ export class CheckoutService {
     }
 
     // La tarifa de servicio se recalcula sobre lo que efectivamente se puede comprar
-    routable = assignServiceFees(routable);
+    const stores = assignStoreServiceFees(routable, await readServiceFeeTiers(this.prisma));
 
     // Las dos opciones de delivery se cotizan por separado para el selector del
     // front. Si la elegida no está disponible, se muestran los montos del
     // normal y no se puede pagar hasta cambiar de opción.
     let standard: Awaited<ReturnType<CheckoutService['buildGroups']>> | null = null;
     let standardReason: string | null = null;
-    try {
+    if (address) try {
       standard = await this.buildGroups(routable, address, DeliveryType.STANDARD, reception);
     } catch (err) {
       standardReason = errorMessage(err);
     }
     let priority: Awaited<ReturnType<CheckoutService['buildGroups']>> | null = null;
     let priorityReason: string | null = null;
-    if (routable.length > 0) {
+    if (address && routable.length > 0) {
       try {
         priority = await this.buildGroups(routable, address, DeliveryType.PRIORITY, reception);
       } catch (err) {
@@ -443,7 +457,7 @@ export class CheckoutService {
     } else {
       priorityReason = 'No hay productos para enviar';
     }
-    const deliveryOptions: DeliveryOption[] = [
+    const deliveryOptions: DeliveryOption[] = address ? [
       {
         type: DeliveryType.STANDARD,
         available: !!standard,
@@ -458,7 +472,7 @@ export class CheckoutService {
         deliveryAmount: priority?.deliveryAmount ?? null,
         totalAmount: priority?.totalAmount ?? null,
       },
-    ];
+    ] : [];
     const wantsPriority = deliveryType === DeliveryType.PRIORITY;
     const deliveryError = wantsPriority ? (priority ? null : priorityReason) : standard ? null : standardReason;
     // Si la opción elegida no está disponible se muestran los montos de la otra (o vacío)
@@ -467,23 +481,24 @@ export class CheckoutService {
     const { groups, itemsAmount, deliveryAmount, serviceFeeAmount, totalAmount } = chosen;
     return {
       currency: 'BOB',
-      deliveryType: shownType,
-      deliveryError,
+      fulfillmentMode,
+      deliveryType: address ? shownType : null,
+      deliveryError: address ? deliveryError : null,
       deliveryOptions,
       itemsAmount,
       deliveryAmount,
       serviceFeeAmount,
-      serviceFeePerProduct: SERVICE_FEE_PER_PRODUCT,
+      stores,
       totalAmount,
-      dropoffZone: address.zone ? { id: address.zone.id, name: address.zone.name, code: address.zone.code, color: address.zone.color, textColor: contrastText(address.zone.color) } : null,
+      dropoffZone: address?.zone ? { id: address.zone.id, name: address.zone.name, code: address.zone.code, color: address.zone.color, textColor: contrastText(address.zone.color) } : null,
       reception,
       shipments: [...groups.values()].map((g) => ({
         deliveryType: g.quote.deliveryType,
         originDepartment: g.originDepartment,
         originCity: g.originCity,
         originZone: g.originZone,
-        destDepartment: address.department,
-        destCity: canonicalCity(address.city),
+        destDepartment: address!.department,
+        destCity: canonicalCity(address!.city),
         isIntercity: g.quote.isIntercity,
         // 19-11: ciudad sin delivery → se recoge en la oficina de la transportadora
         carrierPickup: g.carrierPickup,
@@ -518,16 +533,17 @@ export class CheckoutService {
         liveId: i.liveId,
       })),
       errors,
-      canCheckout: errors.length === 0 && routable.length > 0 && !deliveryError,
+      canCheckout: errors.length === 0 && routable.length > 0 && (!address || !deliveryError),
     };
   }
 
   // ------------------------------------------------------------------ helpers
 
-  private async loadBuyerAndAddress(userId: string, addressId: string): Promise<{ buyer: { id: string }; address: BuyerAddress }> {
+  private async loadBuyerAndAddress(userId: string, addressId?: string): Promise<{ buyer: { id: string }; address: BuyerAddress | null }> {
     const buyer = await this.prisma.buyerProfile.findUnique({ where: { userId } });
     if (!buyer || buyer.deletedAt) throw new BadRequestException('Perfil de comprador no encontrado');
 
+    if (!addressId) return { buyer, address: null };
     const address = await this.prisma.buyerAddress.findUnique({
       where: { id: addressId },
       include: { zone: { select: { ...ZONE_VIEW_SELECT, isActive: true } } },
@@ -570,7 +586,7 @@ export class CheckoutService {
     const seller = product.seller;
     if (seller.deletedAt) throw new BadRequestException(`La tienda de "${product.title}" ya no está disponible`);
     if (seller.userId === userId) throw new BadRequestException(MSG_OWN_PRODUCT);
-    if (!hasPickupLocation(seller)) {
+    if (isDeliveryEnabled() && !hasPickupLocation(seller)) {
       throw new BadRequestException(pickupMissingMessage(seller.storeName));
     }
     const size = resolveSize(product, raw.size);

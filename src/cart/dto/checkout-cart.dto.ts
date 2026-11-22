@@ -1,5 +1,5 @@
 import { IsEnum, IsOptional, IsUUID, Matches, ValidateIf } from 'class-validator';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import { DeliveryType } from '@prisma/client';
 
 export const DELIVERY_TYPE_DESCRIPTION =
@@ -23,9 +23,10 @@ export class ReceptionWindowInput {
 }
 
 export class CheckoutCartDto extends ReceptionWindowInput {
-  @ApiProperty({ description: 'BuyerAddress.id (GET /users/me/addresses). Todo el carrito se paga con un solo QR (productos + envío).' })
+  @ApiPropertyOptional({ description: 'BuyerAddress.id (GET /users/me/addresses). Todo el carrito se paga con un solo QR (productos + envío).' })
+  @IsOptional()
   @IsUUID()
-  addressId: string;
+  addressId?: string;
 
   @ApiPropertyOptional({ enum: DeliveryType, default: DeliveryType.STANDARD, description: DELIVERY_TYPE_DESCRIPTION })
   @IsOptional()

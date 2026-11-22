@@ -101,6 +101,12 @@ model User {
   coinWallet       CoinWallet?
   coinTransactions CoinTransaction[]
   liveGiftsSent    LiveGift[]
+
+  suspendedUntil DateTime?
+  storeFollows   StoreFollow[]
+  liveReminders  LiveReminder[]
+  searchQueries  SearchQuery[]
+  liveViewers    LiveViewer[]
 }
 
 enum ContactChannel {
@@ -269,6 +275,10 @@ model SellerProfile {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
+
+  followersCount Int            @default(0)
+  followers      StoreFollow[]
+  liveSchedules  LiveSchedule[]
 }
 
 enum BuyerTier {
@@ -539,6 +549,8 @@ model Category {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
+
+  liveSchedules LiveSchedule[]
 }
 
 model Subcategory {
@@ -652,6 +664,7 @@ enum DeliveryStatus {
   DELIVERED
   FAILED_DELIVERY
   RETURNED_TO_STORE
+  AWAITING_HANDOFF
 }
 
 enum DeliveryType {
@@ -898,8 +911,8 @@ model OrderTicket {
 
   paymentIntentId String
   paymentIntent   PaymentIntent @relation(fields: [paymentIntentId], references: [id])
-  shipmentId      String
-  shipment        Shipment      @relation(fields: [shipmentId], references: [id])
+  shipmentId      String?
+  shipment        Shipment?      @relation(fields: [shipmentId], references: [id])
 
   // Relaciones Base
   buyerId   String
@@ -929,6 +942,13 @@ model OrderTicket {
   @@index([warehouseId, deliveryStatus])
   @@index([pickupStopId])
   @@index([liveId])
+
+  fulfillmentMode          FulfillmentMode @default(COORDINATED)
+  sellerDeliveredAt        DateTime?
+  buyerConfirmedAt         DateTime?
+  sellerNotDeliveredAt     DateTime?
+  sellerNotDeliveredReason String?
+  reviewRequestedAt        DateTime?
 }
 
 // ==========================================
@@ -981,6 +1001,7 @@ enum MessageKind {
   STAFF
   AUTO_REPLY
   SYSTEM
+  LOCATION
 }
 
 model Message {
@@ -1000,6 +1021,8 @@ model Message {
 
   @@index([chatSessionId, createdAt])
   @@index([senderId, createdAt])
+
+  meta Json?
 }
 
 // Rollup por hora de la actividad de cada encargado (o dueño) en el chat.
@@ -1826,6 +1849,13 @@ model Live {
   @@index([status, startedAt])
   @@index([sellerId, status])
   @@index([status, scheduledAt])
+
+  scheduleId          String?
+  schedule            LiveSchedule?  @relation(fields: [scheduleId], references: [id])
+  followersNotifiedAt DateTime?
+  reminders           LiveReminder[]
+  viewers             LiveViewer[]
+  @@index([scheduleId])
 }
 
 // Catálogo del live: productos de la tienda que se venden en el live. El stock
@@ -1858,7 +1888,7 @@ model GiftType {
   imageUrl           String
   animationUrl       String?
   coins              Int
-  platformPercentage Decimal @db.Decimal(5, 2)
+  platformPercentage Decimal @default(50) @db.Decimal(5, 2)
   isActive           Boolean @default(true)
   sortOrder          Int     @default(0)
 
@@ -1968,4 +1998,84 @@ model AppSetting {
   key       String   @id
   value     Json
   updatedAt DateTime @updatedAt
+}
+
+enum FulfillmentMode {
+  PLATFORM_DELIVERY
+  COORDINATED
+}
+
+model StoreFollow {
+  id        String        @id @default(uuid())
+  userId    String
+  sellerId  String
+  createdAt DateTime      @default(now())
+  user      User          @relation(fields: [userId], references: [id])
+  seller    SellerProfile @relation(fields: [sellerId], references: [id])
+
+  @@unique([userId, sellerId])
+  @@index([sellerId])
+}
+
+model LiveSchedule {
+  lives       Live[]
+  id          String        @id @default(uuid())
+  sellerId    String
+  title       String
+  description String?
+  coverUrl    String?
+  categoryId  String?
+  tags        String[]      @default([])
+  weekdays    Int[]
+  startTime   String
+  timezone    String        @default("America/La_Paz")
+  startsOn    DateTime
+  endsOn      DateTime?
+  isActive    Boolean       @default(true)
+  missedCount Int           @default(0)
+  updatedAt   DateTime      @updatedAt
+  createdAt   DateTime      @default(now())
+  seller      SellerProfile @relation(fields: [sellerId], references: [id])
+  category    Category?     @relation(fields: [categoryId], references: [id])
+
+  @@index([sellerId, isActive])
+}
+
+model LiveReminder {
+  id         String    @id @default(uuid())
+  userId     String
+  liveId     String
+  notifiedAt DateTime?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id])
+  live       Live      @relation(fields: [liveId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, liveId])
+  @@index([liveId])
+}
+
+model SearchQuery {
+  id         String   @id @default(uuid())
+  userId     String
+  query      String
+  terms      String[]
+  categoryId String?
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt])
+}
+
+model LiveViewer {
+  id         String   @id @default(uuid())
+  userId     String
+  liveId     String
+  watchedSec Int      @default(0)
+  lastSeenAt DateTime
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id])
+  live       Live     @relation(fields: [liveId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, liveId])
+  @@index([userId, lastSeenAt])
 }

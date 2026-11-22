@@ -6,6 +6,9 @@
  */
 export interface LiveForScore {
   id: string;
+  sellerId?: string;
+  startedAt?: Date | null;
+  scheduledAt?: Date | null;
   title: string;
   tags: string[];
   categoryId: string | null;
@@ -20,6 +23,10 @@ export interface InterestSignals {
   terms: string[];
   /** Categorías de favoritos / compras del usuario, con su peso (veces) */
   categories: Map<string, number>;
+  searches?: { terms: string[]; categoryId: string | null; createdAt: string }[];
+  following?: string[];
+  reminders?: string[];
+  affinity?: string[];
 }
 
 const STOP = new Set(['de', 'la', 'el', 'los', 'las', 'para', 'con', 'en', 'y', 'o', 'un', 'una', 'del', 'por', 'al']);
@@ -47,33 +54,95 @@ export function interestTerms(raw: string | null | undefined): string[] {
   return [...out];
 }
 
-const has = (text: string, term: string) => text.includes(term);
+export const RECO_WEIGHTS = {
+  titleOrTags: 3, products: 2, store: 1, searchedCategory: 2, purchaseOrFavorite: 2,
+  categoryCap: 3, following: 8, reminder: 10, affinity: 2, popularity: 0.5,
+  fresh: 1, soon: 1, halfLifeDays: 7, searchWindowDays: 30,
+} as const;
 
-export function scoreLive(live: LiveForScore, signals: InterestSignals): number {
-  let score = 0;
-  const title = normalizeText(live.title);
-  const tags = live.tags.map(normalizeText).join(' ');
-  const store = normalizeText(live.storeName);
-  const products = live.productTitles.map(normalizeText).join(' | ');
-  for (const t of signals.terms) {
-    if (has(title, t) || has(tags, t)) score += 3;
-    if (has(products, t)) score += 2;
-    if (has(store, t)) score += 1;
-  }
-  const cats = new Set([live.categoryId, ...live.productCategoryIds].filter(Boolean) as string[]);
-  for (const c of cats) score += Math.min(3, signals.categories.get(c) ?? 0) * 2;
-  // Popularidad: desempate suave (log para que un live enorme no tape todo)
-  return score + Math.log10(1 + Math.max(0, live.viewerCount)) * 0.5;
+const DAY = 86_400_000;
+const MINUTE = 60_000;
+const W = RECO_WEIGHTS;
+export const RECO_REASONS = {
+  following: 'Tienda que sigues',
+  reminder: 'Te recordamos este live',
+  popular: 'Popular ahora',
+  fresh: 'Recién empezó',
+} as const;
+
+export function searchDecay(ageDays: number) {
+  return ageDays < 0 || ageDays > W.searchWindowDays ? 0 : 0.5 ** (ageDays / W.halfLifeDays);
 }
 
-export function rankLives<T extends LiveForScore>(lives: T[], signals: InterestSignals, limit: number): (T & { score: number; matched: boolean })[] {
-  const personal = signals.terms.length > 0 || signals.categories.size > 0;
-  return lives
-    .map((l) => {
-      const score = scoreLive(l, signals);
-      const popularity = Math.log10(1 + Math.max(0, l.viewerCount)) * 0.5;
-      return { ...l, score, matched: personal && score - popularity > 0 };
-    })
-    .sort((a, b) => Number(b.matched) - Number(a.matched) || b.score - a.score || b.viewerCount - a.viewerCount)
-    .slice(0, limit);
+function evaluate(live: LiveForScore, signals: InterestSignals, section: 'live' | 'upcoming', now: Date) {
+  const title = normalizeText([live.title, ...live.tags].join(' '));
+  const store = normalizeText(live.storeName);
+  const products = normalizeText(live.productTitles.join(' '));
+  const cats = new Set([live.categoryId, ...live.productCategoryIds]);
+  const terms = new Map(signals.terms.map((term) => [term, 1]));
+  let personal = 0;
+  for (const search of signals.searches ?? []) {
+    const decay = searchDecay((now.getTime() - Date.parse(search.createdAt)) / DAY);
+    if (search.categoryId && cats.has(search.categoryId)) personal += decay * W.searchedCategory;
+    for (const term of search.terms) terms.set(term, Math.max(terms.get(term) ?? 0, decay));
+  }
+  let bestTerm = '';
+  let bestWeight = 0;
+  for (const [term, decay] of terms) {
+    const weight = decay * (
+      Number(title.includes(term)) * W.titleOrTags +
+      Number(products.includes(term)) * W.products +
+      Number(store.includes(term)) * W.store
+    );
+    personal += weight;
+    if (weight > bestWeight) {
+      bestTerm = term;
+      bestWeight = weight;
+    }
+  }
+  for (const cat of cats) {
+    if (cat) personal += Math.min(W.categoryCap, signals.categories.get(cat) ?? 0) * W.purchaseOrFavorite;
+  }
+  const following = !!live.sellerId && !!signals.following?.includes(live.sellerId);
+  const reminded = !!signals.reminders?.includes(live.id);
+  if (following) personal += W.following;
+  if (reminded) personal += W.reminder;
+  if (live.sellerId && signals.affinity?.includes(live.sellerId)) personal += W.affinity;
+  const elapsed = now.getTime() - (live.startedAt?.getTime() ?? 0);
+  const until = (live.scheduledAt?.getTime() ?? 0) - now.getTime();
+  const fresh = section === 'live' && elapsed >= 0 && elapsed < 15 * MINUTE;
+  const soon = section === 'upcoming' && until >= 0 && until < 120 * MINUTE;
+  const popularity = section === 'live' ? Math.log10(1 + Math.max(0, live.viewerCount)) * W.popularity : 0;
+  const reason = reminded ? RECO_REASONS.reminder : following ? RECO_REASONS.following
+    : bestTerm ? `Porque buscaste "${bestTerm}"` : fresh ? RECO_REASONS.fresh : RECO_REASONS.popular;
+  return { score: personal + popularity + Number(fresh) * W.fresh + Number(soon) * W.soon, popularity, fresh, matched: personal > 0, reason };
+}
+
+
+export function scoreLive(live: LiveForScore, signals: InterestSignals, section: 'live' | 'upcoming' = 'live', now = new Date()) {
+  return evaluate(live, signals, section, now).score;
+}
+
+export function rankLives<T extends LiveForScore>(lives: T[], signals: InterestSignals, limit: number, section: 'live' | 'upcoming' = 'live', now = new Date()) {
+  const pending = lives.map((live) => ({ ...live, ...evaluate(live, signals, section, now) }));
+  pending.sort((a, b) => Number(b.matched) - Number(a.matched) ||
+    (section === 'live' && !a.matched && !b.matched ? b.popularity - a.popularity || Number(b.fresh) - Number(a.fresh) : b.score - a.score) ||
+    (section === 'upcoming' ? (a.scheduledAt?.getTime() ?? 0) - (b.scheduledAt?.getTime() ?? 0) : 0) ||
+    a.id.localeCompare(b.id));
+  const result: typeof pending = [];
+  while (pending.length && result.length < limit) {
+    const tail = result.slice(-2);
+    const index = result.length >= 10 || tail.length < 2 ? 0 : pending.findIndex((candidate) =>
+      !tail.every((item) => candidate.sellerId && item.sellerId === candidate.sellerId) &&
+      !tail.every((item) => candidate.categoryId && item.categoryId === candidate.categoryId));
+    if (index < 0) break;
+    const [next] = pending.splice(index, 1);
+    if (!next.matched && pending[0]?.matched) {
+      // Si no queda una coincidencia diversa, se pasa al siguiente grupo.
+      const firstUnmatched = pending.findIndex((item) => !item.matched);
+      pending.splice(0, firstUnmatched < 0 ? pending.length : firstUnmatched);
+    }
+    result.push(next);
+  }
+  return result;
 }

@@ -107,7 +107,7 @@ describe('RunsService', () => {
 
   describe('carga en el depósito (ruta de entrega)', () => {
     it('con todos los paquetes cargados el envío pasa a IN_TRANSIT a nombre del repartidor', async () => {
-      prisma.orderTicket.findUnique.mockResolvedValue({ id: 'o1', paymentStatus: 'HELD_IN_ESCROW', warehouseId: 'w1', shipment: { id: 'sh1', status: 'AT_WAREHOUSE', isIntercity: false, buyerId: 'b1' } });
+      prisma.orderTicket.findUnique.mockResolvedValue({ id: 'o1', shipmentId: 'sh1', paymentStatus: 'HELD_IN_ESCROW', warehouseId: 'w1', shipment: { id: 'sh1', status: 'AT_WAREHOUSE', isIntercity: false, buyerId: 'b1' } });
       prisma.runStop.findFirst.mockResolvedValue({ id: 'st', runId: 'run1', run: {} });
       const res: any = await service.loadPackage('r1', 'riderUser', 'o1', 'QR');
       expect(prisma.shipment.updateMany).toHaveBeenCalledWith({ where: { id: 'sh1', status: 'AT_WAREHOUSE' }, data: expect.objectContaining({ status: 'IN_TRANSIT', dropoffDeliveryId: 'r1' }) });
@@ -116,7 +116,7 @@ describe('RunsService', () => {
     });
 
     it('si falta otro paquete del mismo envío, el envío sigue en el depósito', async () => {
-      prisma.orderTicket.findUnique.mockResolvedValue({ id: 'o1', paymentStatus: 'HELD_IN_ESCROW', warehouseId: 'w1', shipment: { id: 'sh1', status: 'AT_WAREHOUSE', isIntercity: false, buyerId: 'b1' } });
+      prisma.orderTicket.findUnique.mockResolvedValue({ id: 'o1', shipmentId: 'sh1', paymentStatus: 'HELD_IN_ESCROW', warehouseId: 'w1', shipment: { id: 'sh1', status: 'AT_WAREHOUSE', isIntercity: false, buyerId: 'b1' } });
       prisma.runStop.findFirst.mockResolvedValue({ id: 'st', runId: 'run1', run: {} });
       prisma.orderTicket.count.mockResolvedValue(1);
       const res: any = await service.loadPackage('r1', 'riderUser', 'o1', 'QR');
@@ -125,7 +125,7 @@ describe('RunsService', () => {
     });
 
     it('un envío que no está en su ruta: 403', async () => {
-      prisma.orderTicket.findUnique.mockResolvedValue({ id: 'o1', paymentStatus: 'HELD_IN_ESCROW', shipment: { id: 'sh1', status: 'AT_WAREHOUSE', isIntercity: false } });
+      prisma.orderTicket.findUnique.mockResolvedValue({ id: 'o1', shipmentId: 'sh1', paymentStatus: 'HELD_IN_ESCROW', shipment: { id: 'sh1', status: 'AT_WAREHOUSE', isIntercity: false } });
       prisma.runStop.findFirst.mockResolvedValue(null);
       await expect(service.loadPackage('r1', 'u', 'o1', 'QR')).rejects.toThrow('Este paquete no está en tu ruta de entrega');
     });

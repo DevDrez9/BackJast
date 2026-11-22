@@ -1,3 +1,4 @@
+import { DeliveryEnabledGuard } from '../config/delivery-enabled.guard';
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiCreatedResponse, ApiOkResponse, ApiQuery } from '@nestjs/swagger';
 import { Role, RunType } from '@prisma/client';
@@ -71,7 +72,7 @@ export class ForceQueryDto {
 
 @ApiTags('Delivery - rutas (repartidor)')
 @Controller('delivery')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(DeliveryEnabledGuard, JwtAuthGuard, RolesGuard)
 @Roles(Role.DELIVERY)
 export class RiderRunsController {
   constructor(
@@ -159,7 +160,7 @@ export class RiderRunsController {
 
 @ApiTags('Custodia QR')
 @Controller()
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(DeliveryEnabledGuard, JwtAuthGuard, RolesGuard)
 export class HandoffController {
   constructor(
     private readonly handoff: HandoffService,
@@ -256,6 +257,7 @@ export class HandoffController {
 
 @ApiTags('Mapas')
 @Controller('config')
+@UseGuards(DeliveryEnabledGuard)
 export class MapsConfigController {
   constructor(private readonly routing: RoutingService) {}
 
@@ -272,7 +274,7 @@ export class MapsConfigController {
 
 @ApiTags('Depósito (operador)')
 @Controller('warehouse')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(DeliveryEnabledGuard, JwtAuthGuard, RolesGuard)
 @Roles(Role.WAREHOUSE_OPERATOR, Role.ADMIN)
 export class WarehouseOperatorController {
   constructor(
@@ -379,7 +381,7 @@ export class WarehouseOperatorController {
 
 @ApiTags('Admin - Depósitos y rutas')
 @Controller('admin')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(DeliveryEnabledGuard, JwtAuthGuard, RolesGuard)
 @Roles(Role.ADMIN)
 export class AdminLogisticsController {
   constructor(

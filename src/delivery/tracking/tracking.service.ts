@@ -1,5 +1,6 @@
+import { DeliveryCron } from '../../config/delivery-cron';
 import { ForbiddenException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, Optional } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { CronExpression } from '@nestjs/schedule';
 import { DeliveryStatus, Role, RunStatus, RunType, StopStatus, StopType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
@@ -389,7 +390,7 @@ export class TrackingService implements OnApplicationBootstrap {
   }
 
   /** Purga de puntos viejos (respaldo de disputas: TRACK_RETENTION_DAYS días). */
-  @Cron(CronExpression.EVERY_DAY_AT_4AM)
+  @DeliveryCron(CronExpression.EVERY_DAY_AT_4AM)
   async purgeOldPoints() {
     const limit = new Date(Date.now() - TRACK_RETENTION_DAYS * 24 * 60 * 60 * 1000);
     const res = await this.prisma.riderTrackPoint.deleteMany({ where: { recordedAt: { lt: limit } } });

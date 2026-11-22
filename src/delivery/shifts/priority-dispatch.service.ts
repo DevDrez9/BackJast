@@ -1,5 +1,6 @@
+import { DeliveryCron } from '../../config/delivery-cron';
 import { Injectable, Logger } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { CronExpression } from '@nestjs/schedule';
 import { DeliveryStatus, DeliveryType, Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
@@ -142,7 +143,7 @@ export class PriorityDispatchService {
   }
 
   /** Cada minuto: los prioritarios que esperan moto (no había libre, o se liberó una). */
-  @Cron(CronExpression.EVERY_MINUTE)
+  @DeliveryCron(CronExpression.EVERY_MINUTE)
   async dispatchQueued(now = new Date()) {
     const queued: Prisma.ShipmentWhereInput = {
       deliveryType: DeliveryType.PRIORITY,
@@ -255,7 +256,7 @@ export class PriorityDispatchService {
    * PRIORITY_BUSY_MAX_HOURS. Ya no ocupan a la moto (shift-queries), así que
    * hay que avisar al admin para que los cierre o los reasigne. Un aviso por envío.
    */
-  @Cron(CronExpression.EVERY_10_MINUTES)
+  @DeliveryCron(CronExpression.EVERY_10_MINUTES)
   async reportStale(now = new Date()) {
     const since = new Date(now.getTime() - PRIORITY_BUSY_MAX_HOURS * 60 * 60 * 1000);
     const stale = await this.prisma.shipment.findMany({

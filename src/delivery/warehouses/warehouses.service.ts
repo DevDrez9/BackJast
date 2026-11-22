@@ -238,6 +238,7 @@ export class WarehousesService {
     });
     if (!order || order.deletedAt) throw new NotFoundException('Orden no encontrada');
     const shipment = order.shipment;
+    if (!shipment) throw new BadRequestException('La orden no tiene envío por la app');
     if (shipment.deliveryType !== DeliveryType.STANDARD || (!shipment.originWarehouseId && !shipment.destWarehouseId)) {
       throw new BadRequestException('Este paquete no pasa por el depósito');
     }
@@ -394,8 +395,9 @@ export class WarehousesService {
         },
       },
     });
-    const byShipment = new Map<string, { shipment: (typeof orders)[number]['shipment']; shelfCode: string | null; packages: typeof orders; nextStep: string }>();
+    const byShipment = new Map<string, { shipment: NonNullable<(typeof orders)[number]['shipment']>; shelfCode: string | null; packages: typeof orders; nextStep: string }>();
     for (const o of orders) {
+      if (!o.shipment) continue;
       const entry = byShipment.get(o.shipment.id) ?? {
         shipment: o.shipment,
         shelfCode: o.shelfCode,
@@ -423,7 +425,7 @@ export class WarehousesService {
       warehouse: { id: w.id, code: w.code, name: w.name },
       zones: [...byZone.values()].sort((a, b) => (a.zone?.name ?? '~').localeCompare(b.zone?.name ?? '~')),
       shipments: [...byShipment.values()].map((e) => ({ ...e, shipment: { ...e.shipment, dropoffZone: withText(e.shipment.dropoffZone) } })),
-      packages: orders.length,
+      packages: [...byShipment.values()].reduce((total, entry) => total + entry.packages.length, 0),
     };
   }
 

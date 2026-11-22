@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException, Logger, Optional } from '@nestjs/common';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import type { Cache } from 'cache-manager';
+import { Cron, CronExpression } from '@nestjs/schedule';
+import { NotificationsService } from '../notifications/notifications.service';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException, Inject, Logger, Optional } from '@nestjs/common';
 import { ChatStage, DeliveryType, MessageKind, PaymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ChatRole } from './dto/list-chat-sessions.dto';
@@ -11,6 +15,11 @@ import { resolveDisplayName } from '../users/display-name.util';
 /** Tipos de mensaje que cuentan como "no leído" para cada lado. */
 const UNREAD_FOR_BUYER: MessageKind[] = [MessageKind.SELLER, MessageKind.STAFF, MessageKind.AUTO_REPLY, MessageKind.SYSTEM];
 const UNREAD_FOR_STORE: MessageKind[] = [MessageKind.BUYER];
+
+const CHAT_AMOUNT = /\b(?:(?:Bs|BOB)\.?\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:Bs|BOB|bolivianos?)\b)/;
+const CHAT_DATE = /(?<![\d./+-])(?:(?:0?[1-9]|[12]\d|3[01])[-/.](?:0?[1-9]|1[0-2])[-/.](?:19|20)\d{2}|(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01]))(?![\d/-]|\.\d)/;
+const CHAT_CONTACT = /\b(?:https?:\/\/)?(?:w\s*a\s*\.\s*m\s*e|t\.me)\b(?:\/[^\s]*)?|\b[\w.+%-]+@[\w.-]+\.[a-z]{2,}\b|\b(?:escr[ií]beme|ll[aá]mame|cont[aá]ctame)\s+al\b|\bmi\s+(?:n[uú]mero|celular|tel[eé]fono)\b|(?:\+591[ .-]*)?\d(?:[ .-]*\d){6,}/;
+const CHAT_REDACTION = new RegExp('(' + CHAT_AMOUNT.source + '|' + CHAT_DATE.source + ')|' + CHAT_CONTACT.source, 'gi');
 
 export const MSG_NOT_ORDER_STORE = 'Solo la tienda de la orden (dueño o encargado) puede iniciar este chat';
 export const MSG_ORDER_NOT_PAID = 'La orden todavía no fue pagada';
@@ -33,6 +42,8 @@ export class ChatService {
     private readonly prisma: PrismaService,
     @Optional() private readonly pricing?: DeliveryPricingService,
     @Optional() private readonly realtime?: RealtimeHub,
+    @Optional() private readonly notifications?: NotificationsService,
+    @Optional() @Inject(CACHE_MANAGER) private readonly cache?: Cache,
   ) {}
 
   /**
@@ -50,91 +61,21 @@ export class ChatService {
     return null;
   }
 
-  // Diccionario de palabras a números
-  private readonly numberDictionary: Record<string, string> = {
-    cero: '0', zero: '0',
-    uno: '1', un: '1', una: '1',
-    dos: '2',
-    tres: '3',
-    cuatro: '4',
-    cinco: '5',
-    seis: '6',
-    siete: '7',
-    ocho: '8',
-    nueve: '9',
-    diez: '10',
-    veinte: '20',
-    treinta: '30',
-    cuarenta: '40',
-    cincuenta: '50',
-    sesenta: '60',
-    setenta: '70',
-    ochenta: '80',
-    noventa: '90',
-  };
-
-  private readonly bannedWords = ['mierda', 'puta', 'carajo', 'imbecil', 'estupido'];
-
-  /**
-   * Quita acentos/diacríticos para que el filtro no se pueda evadir con "múdate" vs "mudate", etc.
-   */
-  private stripAccents(text: string): string {
-    return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  filterContent(content: string): string {
+    // Se reconocen primero los montos y fechas completos para separar números adyacentes.
+    return content.replace(CHAT_REDACTION, (match, amountOrDate: string | undefined) => amountOrDate ? match : '•••');
   }
 
-  /**
-   * Filtro de Contenido: Detecta si un mensaje contiene 8 o más números,
-   * enlaces web/redes sociales, o palabras prohibidas.
-   *
-   * Además del texto tal cual, revisa una versión "colapsada" (sin espacios ni
-   * separadores) para atrapar evasiones típicas como "w a . m e", "wa-me",
-   * "p.u.t.a", etc. Sigue siendo un filtro de primera línea, no una solución
-   * definitiva: cualquier lista de palabras/patrones es evadible con suficiente
-   * esfuerzo.
-   */
   isMessageFlagged(content: string): boolean {
-    const lower = this.stripAccents(content.toLowerCase());
-    const collapsed = lower.replace(/[^a-z0-9]/g, '');
+    return this.filterContent(content) !== content;
+  }
 
-    // 1. Detectar palabras prohibidas (normal y sin separadores/acentos)
-    for (const word of this.bannedWords) {
-      if (lower.includes(word) || collapsed.includes(word)) {
-        return true;
-      }
-    }
-
-    // 2. Detectar enlaces (HTTP, WWW, dominios conocidos, wa.me) y variantes evasivas
-    const linkRegex = /(https?:\/\/[^\s]+)|(www\.[^\s]+)|([a-zA-Z0-9-]+\.(com|net|org|bo|info|biz))|(wa\.me\/\d+)/gi;
-    if (linkRegex.test(lower)) {
-      return true;
-    }
-    // Dominios/enlaces de WhatsApp escritos con separadores insertados para evadir el regex de arriba
-    if (/wa\W*me/i.test(lower) || /wame\d*/.test(collapsed)) {
-      return true;
-    }
-    // Nota: "bo" se deja fuera de esta variante sin punto porque es una
-    // terminación común de palabras en español ("robo", "lobo", "cabo",
-    // "rabo"...) y generaría demasiados falsos positivos; sí se detecta
-    // cuando viene con punto explícito en el regex de arriba (".bo").
-    if (/[a-z0-9]{2,}(com|net|org|info|biz)\b/.test(collapsed)) {
-      return true;
-    }
-
-    // 3. Reemplazar palabras por dígitos (sobre el texto ya sin acentos, con espacios intactos)
-    let numeric = lower;
-    for (const [word, digit] of Object.entries(this.numberDictionary)) {
-      // Utilizamos \b para asegurar que reemplazamos palabras completas
-      const regex = new RegExp(`\\b${word}\\b`, 'g');
-      numeric = numeric.replace(regex, digit);
-    }
-
-    // Contamos dígitos tanto en la versión normal (números escritos con espacios)
-    // como en la colapsada (números separados con puntos/guiones para evadir el conteo)
-    const digitsSpaced = numeric.match(/\d/g);
-    const digitsCollapsed = collapsed.match(/\d/g);
-    const count = Math.max(digitsSpaced ? digitsSpaced.length : 0, digitsCollapsed ? digitsCollapsed.length : 0);
-
-    return count >= 8;
+  @Cron(CronExpression.EVERY_HOUR)
+  async reactivateExpiredSuspensions() {
+    return this.prisma.user.updateMany({
+      where: { status: 'SUSPENDED', suspendedUntil: { lte: new Date() } },
+      data: { status: 'ACTIVE', suspendedUntil: null },
+    });
   }
 
   /**
@@ -359,7 +300,7 @@ export class ChatService {
    * mensaje guardado como el id del usuario destinatario (para poder
    * notificarlo si no está conectado).
    */
-  async saveMessage(chatSessionId: string, senderId: string, rawContent: string) {
+  async saveMessage(chatSessionId: string, senderId: string, rawContent: string, location?: { lat: number; lng: number; label?: string }) {
     const session = await this.prisma.chatSession.findUnique({
       where: { id: chatSessionId },
       include: { buyer: true, seller: true },
@@ -370,24 +311,17 @@ export class ChatService {
       throw new BadRequestException('No tienes acceso a esta sesión');
     }
 
-    const content = this.sanitizeContent(rawContent);
+    const content = this.sanitizeContent(rawContent) || (location ? 'Ubicación compartida' : '');
     if (!content) {
       throw new BadRequestException('El mensaje no puede estar vacío');
     }
 
-    // Aplicar el filtro de contenido
-    const isFlagged = this.isMessageFlagged(content);
-    const finalContent = isFlagged
-      ? '[MENSAJE OCULTO: Infracción de políticas de seguridad detectada]'
-      : content;
-
-    // Actualizar contador de mensajes y evaluar estado
-    const newMessageCount = session.messageCount + 1;
-    const newStage = newMessageCount >= 5 && session.stage === 'CONSULTA_NUEVA' ? 'POR_CONCRETAR' : session.stage;
+    const finalContent = this.filterContent(content);
+    const isFlagged = finalContent !== content;
 
     const now = new Date();
     const kind: MessageKind =
-      participant === 'BUYER' ? MessageKind.BUYER : participant === 'STAFF' ? MessageKind.STAFF : MessageKind.SELLER;
+      location ? MessageKind.LOCATION : participant === 'BUYER' ? MessageKind.BUYER : participant === 'STAFF' ? MessageKind.STAFF : MessageKind.SELLER;
 
     // Métricas: una respuesta de la tienda que atiende una cola del comprador
     // registra su tiempo de respuesta (desde el primer mensaje sin responder).
@@ -399,8 +333,8 @@ export class ChatService {
 
     // Todo lo que muta datos (strike, baneo, mensaje, contador, métricas) va
     // en una sola transacción.
-    const { message, senderWasBanned } = await this.prisma.$transaction(async (tx) => {
-      let banned = false;
+    const { message, sanction } = await this.prisma.$transaction(async (tx) => {
+      let sanction: { status: 'BANNED' | 'SUSPENDED'; suspendedUntil: Date | null } | undefined;
 
       // Si detectamos infracciones, penalizamos al remitente
       if (isFlagged) {
@@ -409,15 +343,12 @@ export class ChatService {
           data: { strikes: { increment: 1 } },
         });
 
-        // Si llega a 3 strikes, banear usuario
-        if (user.strikes >= 3 && user.status !== 'BANNED') {
-          await tx.user.update({
-            where: { id: senderId },
-            data: { status: 'BANNED' },
-          });
-          banned = true;
-          // El gateway desconecta los sockets activos cuando `senderWasBanned` es true.
+        if (user.strikes >= 5 && user.status !== 'BANNED') {
+          sanction = { status: 'BANNED', suspendedUntil: null };
+        } else if (user.strikes === 3 && user.status === 'ACTIVE') {
+          sanction = { status: 'SUSPENDED', suspendedUntil: new Date(now.getTime() + 7 * 86_400_000) };
         }
+        if (sanction) await tx.user.update({ where: { id: senderId }, data: sanction });
       }
 
       const createdMessage = await tx.message.create({
@@ -427,21 +358,25 @@ export class ChatService {
           kind,
           content: finalContent,
           flaggedByFilter: isFlagged,
+          ...(location ? { meta: { lat: location.lat, lng: location.lng, label: location.label && this.sanitizeContent(location.label) ? finalContent : null } } : {}),
           responseTimeSec,
         },
       });
 
-      await tx.chatSession.update({
+      const updatedSession = await tx.chatSession.update({
         where: { id: chatSessionId },
         data: {
-          messageCount: newMessageCount,
-          stage: newStage,
+          messageCount: { increment: 1 },
           ...(participant === 'BUYER'
             ? { lastBuyerMessageAt: now, buyerLastReadAt: now, ...(session.firstUnansweredAt ? {} : { firstUnansweredAt: now }) }
             : { firstUnansweredAt: null, storeLastReadAt: now }),
           ...(participant === 'STAFF' && !session.assignedStaffId ? { assignedStaffId: senderId } : {}),
         },
       });
+
+      if (updatedSession?.stage === 'CONSULTA_NUEVA' && updatedSession.messageCount >= 5) {
+        await tx.chatSession.updateMany({ where: { id: chatSessionId, stage: 'CONSULTA_NUEVA' }, data: { stage: 'POR_CONCRETAR' } });
+      }
 
       if (isStoreReply) {
         const bucket = hourBucket(now);
@@ -464,12 +399,18 @@ export class ChatService {
         });
       }
 
-      return { message: createdMessage, senderWasBanned: banned };
+      return { message: createdMessage, sanction };
     });
 
     const recipientUserId = participant === 'BUYER' ? session.seller.userId : session.buyer.userId;
 
-    return { message, recipientUserId, senderWasBanned, sellerId: session.sellerId, participant };
+    if (sanction) {
+      const duration = sanction.suspendedUntil ? ' hasta ' + sanction.suspendedUntil.toISOString() : ' de forma permanente';
+      await this.cache?.del(`user_session_${senderId}`).catch((error) => this.logger.warn('No se pudo invalidar la sesión sancionada', error));
+      await this.notifications?.createNotification(senderId, 'Cuenta restringida', 'Tu cuenta fue restringida' + duration + ' por compartir datos de contacto en el chat.', 'CHAT')
+        .catch((error) => this.logger.warn('No se pudo notificar la sanción del chat', error));
+    }
+    return { message: { ...message, showDisclaimer: isFlagged }, recipientUserId, senderWasBanned: !!sanction, sellerId: session.sellerId, participant };
   }
 
   async getMessages(chatSessionId: string, limit = 50, before?: Date) {
@@ -542,12 +483,15 @@ export class ChatService {
     const run = async (ids: string[], kinds: MessageKind[], readColumn: 'buyerLastReadAt' | 'storeLastReadAt') => {
       if (!ids.length) return;
       const col = Prisma.raw(`s."${readColumn}"`);
+      const senderComparison = Prisma.raw(readColumn === 'buyerLastReadAt' ? '<>' : '=');
       const rows = await this.prisma.$queryRaw<{ id: string; count: bigint | number }[]>`
         SELECT m."chatSessionId" AS id, COUNT(*) AS count
         FROM "Message" m
         JOIN "ChatSession" s ON s."id" = m."chatSessionId"
+        JOIN "BuyerProfile" b ON b."id" = s."buyerId"
         WHERE m."chatSessionId" IN (${Prisma.join(ids)})
-          AND m."kind"::text IN (${Prisma.join(kinds)})
+          AND (m."kind"::text IN (${Prisma.join(kinds)})
+            OR (m."kind" = 'LOCATION' AND m."senderId" ${senderComparison} b."userId"))
           AND m."createdAt" > COALESCE(${col}, to_timestamp(0))
         GROUP BY m."chatSessionId"`;
       for (const r of rows ?? []) result.set(r.id, Number(r.count));

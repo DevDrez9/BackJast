@@ -15,9 +15,10 @@ export class CreateOrderDto extends ReceptionWindowInput {
   @Max(1000)
   quantity: number;
 
-  @ApiProperty({ description: 'BuyerAddress.id (GET /users/me/addresses) donde se entrega el pedido' })
+  @ApiPropertyOptional({ description: 'BuyerAddress.id (GET /users/me/addresses) donde se entrega el pedido' })
+  @IsOptional()
   @IsUUID()
-  addressId: string;
+  addressId?: string;
 
   @ApiPropertyOptional({ example: 'M', description: 'Talla elegida. Obligatoria si el producto tiene tallas (claves de `measurements.sizes`)' })
   @IsOptional()

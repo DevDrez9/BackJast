@@ -69,18 +69,20 @@ export class HandoffService {
     if (!access) throw new ForbiddenException('No tienes permisos sobre esta orden');
     if (order.paymentStatus !== PaymentStatus.HELD_IN_ESCROW) throw new BadRequestException('La orden no está pagada o está en disputa');
 
+    if (!order.shipmentId || !order.shipment) throw new BadRequestException('La orden no tiene envío por la app');
+    const { shipmentId, shipment } = order;
     let version = order.labelVersion;
     if (reprint) {
       const updated = await this.prisma.orderTicket.update({ where: { id: orderId }, data: { labelVersion: { increment: 1 } }, select: { labelVersion: true } });
       version = updated.labelVersion;
     }
-    const code = encodeHandoff({ t: 'PKG', o: order.id, s: order.shipmentId, v: version });
-    const zone = order.shipment.dropoffZone;
+    const code = encodeHandoff({ t: 'PKG', o: order.id, s: shipmentId, v: version });
+    const zone = shipment.dropoffZone;
     const shortId = order.id.slice(0, 8).toUpperCase();
     const route =
-      order.shipment.deliveryType === DeliveryType.PRIORITY
+      shipment.deliveryType === DeliveryType.PRIORITY
         ? 'PRIORITARIO · directo al comprador'
-        : `Depósito ${order.shipment.originWarehouse?.code ?? ''}${order.shipment.isIntercity ? ` → ${order.shipment.destCity}` : ''}`;
+        : `Depósito ${shipment.originWarehouse?.code ?? ''}${shipment.isIntercity ? ` → ${shipment.destCity}` : ''}`;
     const labelSvg = await buildLabelSvg({
       code,
       zone,
@@ -89,7 +91,7 @@ export class HandoffService {
     });
     return {
       orderId: order.id,
-      shipmentId: order.shipmentId,
+      shipmentId,
       labelVersion: version,
       code,
       qrImageBase64: await qrPng(code),
@@ -103,7 +105,7 @@ export class HandoffService {
         product: order.product.title,
         quantity: order.quantity,
         size: order.size,
-        deliveryType: order.shipment.deliveryType,
+        deliveryType: shipment.deliveryType,
         route,
         zoneCode: zone?.code ?? null,
         zoneName: zone?.name ?? null,
@@ -121,16 +123,18 @@ export class HandoffService {
     });
     if (!order || order.deletedAt) throw new NotFoundException('Orden no encontrada');
     if (order.buyer.userId !== userId) throw new ForbiddenException('No tienes permisos');
-    if (order.shipment.status !== DeliveryStatus.IN_TRANSIT) {
+    if (!order.shipmentId || !order.shipment) throw new BadRequestException('La orden no tiene envío por la app');
+    const { shipmentId, shipment } = order;
+    if (shipment.status !== DeliveryStatus.IN_TRANSIT) {
       throw new BadRequestException('El QR de entrega se genera cuando tu pedido está en camino');
     }
     const jti = randomBytes(16).toString('base64url');
     const expiresAt = new Date(Date.now() + DELIVERY_QR_TTL_SECONDS * 1000);
     await this.prisma.handoffToken.create({
-      data: { jtiHash: hashJti(jti), type: 'DELIVERY', shipmentId: order.shipmentId, expiresAt, createdById: userId },
+      data: { jtiHash: hashJti(jti), type: 'DELIVERY', shipmentId, expiresAt, createdById: userId },
     });
-    const code = encodeHandoff({ t: 'DLV', s: order.shipmentId, j: jti, e: expiresAt.getTime() });
-    return { shipmentId: order.shipmentId, code, qrImageBase64: await qrPng(code), expiresAt };
+    const code = encodeHandoff({ t: 'DLV', s: shipmentId, j: jti, e: expiresAt.getTime() });
+    return { shipmentId, code, qrImageBase64: await qrPng(code), expiresAt };
   }
 
   /** Escaneo de un QR (repartidor u operador del depósito). */
@@ -173,7 +177,7 @@ export class HandoffService {
       where: { id: payload.o },
       include: { shipment: true, pickupStop: { include: { run: true } } },
     });
-    if (!order || order.shipmentId !== payload.s) throw new BadRequestException('Código QR inválido o alterado');
+    if (!order?.shipment || order.shipmentId !== payload.s) throw new BadRequestException('Código QR inválido o alterado');
     if (order.labelVersion !== payload.v) throw new BadRequestException('Esta etiqueta fue reemplazada: usa la etiqueta reimpresa');
 
     if (await this.warehouses.isOperator(userId)) {

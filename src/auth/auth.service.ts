@@ -1,4 +1,5 @@
-import { Injectable, UnauthorizedException, BadRequestException } from '@nestjs/common';
+import { isExpiredSuspension } from './jwt.strategy';
+import { Injectable, UnauthorizedException, BadRequestException, Inject, Optional } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
 import { StorageService } from '../storage/storage.service';
@@ -11,7 +12,6 @@ import { resolveDisplayName } from '../users/display-name.util';
 import * as speakeasy from 'speakeasy';
 import * as qrcode from 'qrcode';
 import { InjectQueue } from '@nestjs/bull';
-import { Inject, Optional } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { randomUUID } from 'crypto';
@@ -102,7 +102,7 @@ export class AuthService {
     // Contraseña correcta pero cuenta no activa (baneada, suspendida o
     // eliminada): no se emite token. Se valida DESPUÉS de la contraseña para
     // no revelar el estado de cuentas ajenas.
-    if (user.status !== 'ACTIVE' || user.deletedAt) {
+    if (user.deletedAt || (user.status !== 'ACTIVE' && !isExpiredSuspension(user))) {
       throw new UnauthorizedException('Tu cuenta está suspendida o fue eliminada. Contacta a soporte.');
     }
 

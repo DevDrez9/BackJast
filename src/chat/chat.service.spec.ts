@@ -21,7 +21,7 @@ describe('ChatService', () => {
       buyerProfile: { findUnique: jest.fn() },
       product: { findUnique: jest.fn() },
       message: { create: jest.fn(), findMany: jest.fn() },
-      user: { update: jest.fn() },
+      user: { update: jest.fn(), updateMany: jest.fn() },
       // Sin tienda/encargado por defecto: el usuario no es staff
       sellerProfile: { findUnique: jest.fn().mockResolvedValue(null) },
       storeStaff: { findUnique: jest.fn().mockResolvedValue(null) },
@@ -47,33 +47,23 @@ describe('ChatService', () => {
     prisma = module.get<PrismaService>(PrismaService);
   });
 
-  describe('isMessageFlagged', () => {
-    it('detecta palabras prohibidas escritas normalmente', () => {
-      expect(service.isMessageFlagged('eres un estupido')).toBe(true);
-    });
+  describe('filtro de contactos', () => {
+    it.each(['7123456', '7-1-2-3-4-5-6-7', '+591 7123.4567', 'wa.me/71234567', 'https://t.me/tienda', 'hola@example.com', 'escríbeme al', 'mi número'])(
+      'tapa %s y conserva el resto del mensaje',
+      (contact) => expect(service.filterContent('Contacto: ' + contact)).toBe('Contacto: •••'),
+    );
 
-    it('detecta palabras prohibidas con acentos distintos o separadas por espacios (evasión)', () => {
-      expect(service.isMessageFlagged('e s t u p i d o')).toBe(true);
-    });
+    it.each(['Av. 6 de Agosto #1234, zona 16 de Julio', 'Bs 1.200.500', '50 Bs, 2 unidades, talla 42', 'Bs 1.200.500 2 unidades', '21-11-2026 12:30', '21/11/2026', '2026.11.21'])(
+      'permite %s sin strike',
+      (message) => expect(service.isMessageFlagged(message)).toBe(false),
+    );
 
-    it('detecta enlaces http/www', () => {
-      expect(service.isMessageFlagged('mira esto http://ejemplo.com/producto')).toBe(true);
-    });
-
-    it('detecta wa.me escrito con separadores para evadir el regex', () => {
-      expect(service.isMessageFlagged('escríbeme al w a . m e slash 123')).toBe(true);
-    });
-
-    it('detecta 8 o más dígitos escritos como palabras', () => {
-      expect(service.isMessageFlagged('mi celular es siete uno dos tres cuatro cinco seis siete')).toBe(true);
-    });
-
-    it('detecta 8 o más dígitos aunque estén separados por puntos/guiones', () => {
-      expect(service.isMessageFlagged('7-1-2-3-4-5-6-7')).toBe(true);
-    });
-
-    it('no marca un mensaje normal', () => {
-      expect(service.isMessageFlagged('Hola, el producto todavía está disponible?')).toBe(false);
+    it('reactiva únicamente las suspensiones vencidas', async () => {
+      await service.reactivateExpiredSuspensions();
+      expect(prisma.user.updateMany).toHaveBeenCalledWith({
+        where: { status: 'SUSPENDED', suspendedUntil: { lte: expect.any(Date) } },
+        data: { status: 'ACTIVE', suspendedUntil: null },
+      });
     });
   });
 
@@ -263,24 +253,35 @@ describe('ChatService', () => {
       prisma.message.create.mockResolvedValue({ id: 'msg1', flaggedByFilter: true });
       prisma.chatSession.update.mockResolvedValue({});
 
-      const result = await service.saveMessage('session1', 'buyer-user', 'llamame al wa.me/59171234567');
+      const result = await service.saveMessage('session1', 'buyer-user', 'Te cuento: 71234567');
 
       expect(prisma.message.create).toHaveBeenCalledWith(expect.objectContaining({
-        data: expect.objectContaining({ flaggedByFilter: true }),
+        data: expect.objectContaining({ content: 'Te cuento: •••', flaggedByFilter: true }),
       }));
+      expect(result.message.showDisclaimer).toBe(true);
+      expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: 'buyer-user' }, data: { strikes: { increment: 1 } } });
       expect(result.senderWasBanned).toBe(false);
     });
 
-    it('banea al usuario cuando llega al tercer strike y lo informa en la respuesta', async () => {
+    it.each([
+      { strikes: 3, status: 'SUSPENDED', suspendedUntil: expect.any(Date) },
+      { strikes: 5, status: 'BANNED', suspendedUntil: null },
+    ])('cambia la cuenta a $status al llegar a $strikes strikes', async ({ strikes, status, suspendedUntil }) => {
       prisma.chatSession.findUnique.mockResolvedValue(session);
-      prisma.user.update.mockResolvedValueOnce({ strikes: 3, status: 'ACTIVE' }).mockResolvedValueOnce({ status: 'BANNED' });
+      prisma.user.update.mockResolvedValueOnce({ strikes, status: 'ACTIVE' });
       prisma.message.create.mockResolvedValue({ id: 'msg1', flaggedByFilter: true });
-      prisma.chatSession.update.mockResolvedValue({});
-
-      const result = await service.saveMessage('session1', 'buyer-user', 'mierda, escríbeme al wa.me/123');
-
-      expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: 'buyer-user' }, data: { status: 'BANNED' } });
+      const result = await service.saveMessage('session1', 'buyer-user', 'Escríbeme al wa.me/123');
+      expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: 'buyer-user' }, data: { status, suspendedUntil } });
       expect(result.senderWasBanned).toBe(true);
+    });
+
+    it('guarda un pin con coordenadas y genera el mismo mensaje que consume el gateway', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue(session);
+      prisma.message.create.mockImplementation(({ data }) => data);
+      const meta = { lat: -16.5, lng: -68.15, label: 'Plaza Mayor' };
+      const { message } = await service.saveMessage('session1', 'buyer-user', meta.label, meta);
+      expect(message).toMatchObject({ content: 'Plaza Mayor', kind: 'LOCATION', meta, showDisclaimer: false });
+      expect(prisma.user.update).not.toHaveBeenCalled();
     });
   });
 

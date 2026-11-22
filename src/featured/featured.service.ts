@@ -204,6 +204,7 @@ export class FeaturedService {
       intentId,
       amount,
       `Destacado de ${dto.target === 'STORE' ? 'tienda' : 'producto'} por ${dto.days} día(s)`,
+      'featured',
     );
 
     const { placement, intent } = await this.prisma.$transaction(async (tx) => {
@@ -240,6 +241,7 @@ export class FeaturedService {
       return { placement, intent };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
+    await this.paymentIntents.scheduleRelease?.(intentId, qr.qrExpiresAt);
     const { providerRef, ...paymentIntent } = intent ?? ({} as NonNullable<typeof intent>);
     return {
       placement: placement ? this.shapePlacement(placement) : placement,

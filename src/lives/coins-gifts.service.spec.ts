@@ -18,9 +18,9 @@ function prismaMock() {
     coinWallet: { findUnique: jest.fn().mockResolvedValue({ balance: 0 }) },
     coinPackage: { findFirst: jest.fn() },
     live: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
-    giftType: { findFirst: jest.fn() },
-    liveGift: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(), groupBy: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 2 }), aggregate: jest.fn() },
-    liveGiftPayout: { create: jest.fn(), update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
+    giftType: { findFirst: jest.fn(), update: jest.fn() },
+    liveGift: { findMany: jest.fn(), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(), groupBy: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 2 }), aggregate: jest.fn() },
+    liveGiftPayout: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
     appSetting: { findUnique: jest.fn().mockResolvedValue(null) },
     user: { findUnique: jest.fn().mockResolvedValue({ displayName: 'Ana', email: 'ana@x.bo', profilePictureUrl: null }) },
     $queryRaw: jest.fn(),
@@ -100,6 +100,20 @@ describe('GiftsService.send (regalo en un live)', () => {
     expect(client.pushEvent).toHaveBeenCalledWith('r1', 'gift.sent', expect.objectContaining({ quantity: 2, coinsTotal: 100 }));
   });
 
+  it('applies an edited percentage only to subsequent gifts', async () => {
+    prisma.$queryRaw.mockResolvedValue([{ balance: 400 }]);
+    await service.send('u1', 'l1', dto);
+    const giftType = await prisma.giftType.findFirst();
+    prisma.giftType.update.mockImplementation(({ data }) => {
+      const updated = { ...giftType, ...data };
+      prisma.giftType.findFirst.mockResolvedValue(updated);
+      return Promise.resolve(updated);
+    });
+    await service.update('g1', { platformPercentage: 50 });
+    await service.send('u1', 'l1', { ...dto, clientRequestId: 'tap-000002' });
+    expect(prisma.liveGift.create.mock.calls.map(([{ data }]) => data.sellerAmount.toNumber())).toEqual([7, 5]);
+  });
+
   it('sin saldo: no registra el regalo', async () => {
     prisma.$queryRaw.mockResolvedValue([]);
     await expect(service.send('u1', 'l1', dto)).rejects.toThrow(MSG_INSUFFICIENT_COINS);
@@ -149,18 +163,59 @@ describe('GiftPayoutsService (pago de regalos a la tienda)', () => {
     service = new GiftPayoutsService(prisma, payments, { createNotification: jest.fn() } as any);
   });
 
-  it('agrupa los regalos retenidos de la tienda y los paga con clave giftpayout-<id>', async () => {
-    prisma.liveGift.groupBy.mockResolvedValue([{ sellerId: 's1', _sum: { sellerAmount: D(70) } }, { sellerId: 's2', _sum: { sellerAmount: D(5) } }]);
-    prisma.liveGiftPayout.create.mockResolvedValue({ id: 'p1' });
-    prisma.liveGift.aggregate.mockResolvedValue({ _sum: { sellerAmount: D(70) } });
-    prisma.liveGiftPayout.update.mockResolvedValue({ id: 'p1', amount: D(70) });
-    prisma.liveGiftPayout.findUnique.mockResolvedValue({ id: 'p1', amount: D(70), status: 'PENDING', attempt: 1, seller: { userId: 'su', storeName: 'Tienda', accountNumber: null, bankCode: null } });
-    // sin cuenta bancaria: queda FAILED y se avisa
-    const r = await service.run(new Date('2026-11-23T13:00:00Z'));
-    expect(r.payouts).toBe(1); // s2 no llega al mínimo
-    expect(prisma.liveGift.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ sellerId: 's1', payoutId: null }), data: { payoutId: 'p1' } }));
-    expect(payments.createPayout).not.toHaveBeenCalled();
-    expect(prisma.liveGiftPayout.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'FAILED' }) }));
+  it.each([999.99, 1000])('applies the minimum to %s Bs after retention', async (balance) => {
+    prisma.$queryRaw.mockResolvedValue([{ id: 's1', accountNumber: 'bank' }]);
+    prisma.liveGift.findMany.mockResolvedValue([{ id: 'g1', sellerAmount: D(balance) }]);
+    prisma.liveGiftPayout.create.mockResolvedValue({ id: 'p1', amount: D(balance) });
+    const send = jest.spyOn(service, 'send').mockResolvedValue('PROCESSING');
+
+    if (balance < 1000) {
+      await expect(service.withdraw('su')).rejects.toThrow('Necesitas al menos 1.000 Bs para retirar');
+      expect(prisma.liveGiftPayout.create).not.toHaveBeenCalled();
+    } else {
+      await expect(service.withdraw('su')).resolves.toMatchObject({ id: 'p1', amount: D(1000), status: 'PROCESSING' });
+      expect(prisma.liveGift.updateMany).toHaveBeenCalledWith({ where: { id: { in: ['g1'] } }, data: { payoutId: 'p1' } });
+      expect(send).toHaveBeenCalledWith('p1');
+    }
+  });
+
+  it('serializes withdrawals against the active payout check', async () => {
+    let transaction = Promise.resolve();
+    prisma.$transaction.mockImplementation((callback: (tx: unknown) => Promise<unknown>) => {
+      const result = transaction.then(() => callback(prisma));
+      transaction = result.then(() => undefined, () => undefined);
+      return result;
+    });
+    prisma.$queryRaw.mockResolvedValue([{ id: 's1', accountNumber: 'bank' }]);
+    prisma.liveGift.findMany.mockResolvedValue([{ id: 'g1', sellerAmount: D(1000) }]);
+    prisma.liveGiftPayout.create.mockImplementation(() => {
+      const payout = { id: 'p1', amount: D(1000), status: 'PENDING' };
+      prisma.liveGiftPayout.findFirst.mockResolvedValue(payout);
+      return Promise.resolve(payout);
+    });
+    jest.spyOn(service, 'send').mockResolvedValue('PROCESSING');
+
+    const results = await Promise.allSettled([service.withdraw('su'), service.withdraw('su')]);
+    expect(results.map(({ status }) => status)).toEqual(['fulfilled', 'rejected']);
+    expect(prisma.liveGiftPayout.create).toHaveBeenCalledTimes(1);
+    expect(prisma.$queryRaw.mock.calls[0][0].join('')).toContain('FOR UPDATE');
+  });
+
+  it('requires a bank account before assigning gifts', async () => {
+    prisma.$queryRaw.mockResolvedValue([{ id: 's1', accountNumber: null }]);
+    await expect(service.withdraw('su')).rejects.toThrow('La tienda no tiene cuenta bancaria');
+    expect(prisma.liveGiftPayout.create).not.toHaveBeenCalled();
+  });
+
+  it('releases gifts when the gateway rejects a current payout', async () => {
+    prisma.liveGiftPayout.findUnique.mockResolvedValue({ id: 'p1', amount: D(1000), attempt: 1, seller: { userId: 'su' } });
+    await expect(service.handleWebhook('giftpayout-p1', false)).resolves.toBe(true);
+    expect(prisma.liveGift.updateMany).toHaveBeenCalledWith({ where: { payoutId: 'p1' }, data: { payoutId: null } });
+  });
+
+  it('has no weekly payout job', () => {
+    expect(service).not.toHaveProperty('weeklyJob');
+    expect(service).not.toHaveProperty('run');
   });
 
   it('webhook: acepta giftpayout-… y deja pasar los payout-… de ventas', async () => {

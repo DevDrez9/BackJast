@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ProductsController } from './products.controller';
 import { ProductsService } from './products.service';
+import { SearchHistoryService } from '../search/search-history.service';
 
 describe('ProductsController', () => {
   let controller: ProductsController;
@@ -10,6 +11,7 @@ describe('ProductsController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [ProductsController],
       providers: [
+        { provide: SearchHistoryService, useValue: { record: jest.fn() } },
         {
           provide: ProductsService,
           useValue: {

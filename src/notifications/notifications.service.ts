@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException, Logger, Optional } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { InjectQueue } from '@nestjs/bull';
 import type { Queue } from 'bull';
@@ -52,6 +53,30 @@ export class NotificationsService {
       select: { id: true },
     });
     return !recent;
+  }
+
+  async persistBatch(db: Prisma.TransactionClient, users: string[], title: string, message: string, link: string) {
+    for (let start = 0; start < users.length; start += 500) {
+      await db.notification.createMany({
+        data: users.slice(start, start + 500).map((userId) => ({ userId, title, message, type: 'SYSTEM', link })),
+      });
+    }
+  }
+
+  async pushBatch(users: string[], title: string, body: string, link: string) {
+    if (!this.pushQueue) return;
+    for (let start = 0; start < users.length; start += 500) {
+      await this.pushQueue.addBulk(users.slice(start, start + 500).map((userId) => ({
+        name: 'send-push',
+        data: { userId, title, body, type: 'SYSTEM', link },
+        opts: { attempts: 3, backoff: { type: 'exponential', delay: 3000 }, removeOnComplete: true },
+      }))).catch((error: unknown) => this.logger.error('No se pudo encolar el lote de push', error));
+    }
+  }
+
+  async createBatch(users: string[], title: string, message: string, link: string) {
+    await this.persistBatch(this.prisma, users, title, message, link);
+    await this.pushBatch(users, title, message, link);
   }
 
   async enqueuePush(userId: string, title: string, body: string, type: NotificationType, link?: string) {

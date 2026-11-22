@@ -1,5 +1,7 @@
+import { isDeliveryEnabled } from '../../config/delivery-enabled.guard';
+import { DeliveryCron } from '../../config/delivery-cron';
 import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { CronExpression } from '@nestjs/schedule';
 import { DeliveryStatus, DeliveryType, PaymentStatus, Prisma, Role, RunStatus, RunType, ShiftType, StopStatus, StopType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
@@ -64,12 +66,13 @@ export class RunCleanupService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
+    if (!isDeliveryEnabled()) return;
     if (process.env.NODE_ENV === 'test') return;
     const t = setTimeout(() => this.sweep().catch((err) => this.logger.error(`Mantenimiento de rutas al arrancar: ${(err as Error)?.message ?? err}`)), 30_000);
     (t as { unref?: () => void }).unref?.();
   }
 
-  @Cron(CronExpression.EVERY_10_MINUTES)
+  @DeliveryCron(CronExpression.EVERY_10_MINUTES)
   async sweep(now = new Date()) {
     if (this.running) return null;
     this.running = true;

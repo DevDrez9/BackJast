@@ -1,5 +1,6 @@
+import { DeliveryCron } from '../config/delivery-cron';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { CronExpression } from '@nestjs/schedule';
 import { CustodyEventType, DeliveryStatus, HandoffMethod, PaymentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -47,7 +48,7 @@ export class CarrierPickupService {
   }
 
   /** Cada hora: avisa a los 3 días y da por recogidos los que superaron el plazo. */
-  @Cron(CronExpression.EVERY_HOUR)
+  @DeliveryCron(CronExpression.EVERY_HOUR)
   async autoConfirm(now = new Date()) {
     const due = await this.prisma.shipment.findMany({
       where: {

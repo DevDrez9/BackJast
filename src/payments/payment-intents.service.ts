@@ -1,5 +1,8 @@
+import { InjectQueue } from '@nestjs/bull';
+import type { Queue } from 'bull';
+import { LiveStockEventsService } from '../lives/live-stock-events.service';
 import { ProductCacheService } from '../products/product-cache.service';
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { IntentStatus, PaymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaymentsService } from './payments.service';
@@ -26,16 +29,36 @@ export class PaymentIntentsService {
     private readonly prisma: PrismaService,
     private readonly paymentsService: PaymentsService,
     private readonly productCache: ProductCacheService,
+    @Optional() @InjectQueue('escrow') private readonly escrowQueue?: Queue,
+    @Optional() private readonly stockEvents?: LiveStockEventsService,
   ) {}
 
   /** Genera el QR en la pasarela usando el id del intent como transactionId. */
-  async generateQr(intentId: string, amount: Prisma.Decimal.Value, description: string) {
-    const qr = await this.paymentsService.generateQr(Number(money(amount).toFixed(2)), intentId, description);
+  async generateQr(intentId: string, amount: Prisma.Decimal.Value, description: string, purpose?: 'checkout' | 'featured' | 'subscription') {
+    // El servicio de monedas usa este descriptor fijo en su llamada existente.
+    const qrPurpose = purpose ?? (/^Recarga \d+ monedas$/.test(description) ? 'coins' : 'checkout');
+    const qr = await this.paymentsService.generateQr(Number(money(amount).toFixed(2)), intentId, description, qrPurpose);
+    if (qrPurpose === 'coins') await this.scheduleRelease(intentId, new Date(qr.expirationDate));
     return {
       qrCodeUrl: qr.qrImageBase64 as string,
       qrExpiresAt: new Date(qr.expirationDate),
       raw: qr,
     };
+  }
+
+  async scheduleRelease(intentId: string, qrExpiresAt: Date) {
+    try {
+      await this.escrowQueue?.add('releaseUnpaid', { intentId }, {
+        jobId: 'release-unpaid-' + intentId,
+        delay: Math.max(0, qrExpiresAt.getTime() + 5_000 - Date.now()),
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 1_000 },
+        removeOnComplete: true,
+        removeOnFail: true,
+      });
+    } catch (error) {
+      this.logger.warn('No se pudo programar el vencimiento del QR ' + intentId, error);
+    }
   }
 
   /**
@@ -47,11 +70,11 @@ export class PaymentIntentsService {
    * compra (QR vencido/cancelado) se devuelve completo por otro camino
    * (LatePaymentService → PaymentsService.createRefund).
    */
-  async refund(intentId: string, amount: Prisma.Decimal.Value, note: string, idempotencyKey: string) {
+  async refund(intentId: string, amount: Prisma.Decimal.Value, note: string, idempotencyKey: string, tx?: Prisma.TransactionClient) {
     const value = money(amount);
     if (value.lte(0)) throw new BadRequestException('El monto a reembolsar debe ser mayor a 0');
 
-    const reserved = await this.prisma.$executeRaw`
+    const reserved = await (tx ?? this.prisma).$executeRaw`
       UPDATE "PaymentIntent"
       SET "refundedAmount" = "refundedAmount" + ${value},
           "status" = (CASE WHEN "refundedAmount" + ${value} >= "totalAmount" - "serviceFeeAmount"
@@ -68,6 +91,7 @@ export class PaymentIntentsService {
     try {
       return await this.paymentsService.createRefund(intentId, Number(value.toFixed(2)), note, idempotencyKey);
     } catch (error) {
+      if (tx) throw error;
       await this.prisma.$executeRaw`
         UPDATE "PaymentIntent"
         SET "refundedAmount" = "refundedAmount" - ${value},
@@ -90,6 +114,7 @@ export class PaymentIntentsService {
    */
   async releaseUnpaid(intentId: string, reason: 'EXPIRED' | 'CANCELLED' = 'EXPIRED'): Promise<boolean> {
     const productIds: string[] = [];
+    const liveItems: { liveId: string; productId: string }[] = [];
     const releasedIntent = await this.prisma.$transaction(async (tx) => {
       const claim = await tx.paymentIntent.updateMany({
         where: { id: intentId, status: IntentStatus.AWAITING_PAYMENT },
@@ -99,7 +124,7 @@ export class PaymentIntentsService {
 
       const orders = await tx.orderTicket.findMany({
         where: { paymentIntentId: intentId, paymentStatus: PaymentStatus.AWAITING_QR },
-        select: { id: true, productId: true, quantity: true, offerId: true },
+        select: { id: true, productId: true, quantity: true, offerId: true, liveId: true },
       });
 
       for (const order of orders) {
@@ -116,6 +141,7 @@ export class PaymentIntentsService {
           },
         });
         productIds.push(order.productId);
+        if (order.liveId) liveItems.push({ liveId: order.liveId, productId: order.productId });
         if (order.offerId) await this.returnOfferUnits(tx, order.offerId, order.quantity);
       }
 
@@ -133,6 +159,7 @@ export class PaymentIntentsService {
       return true;
     });
     if (productIds.length) await this.productCache.invalidate(productIds);
+    if (liveItems.length) await this.stockEvents?.publish(liveItems);
     return releasedIntent;
   }
 

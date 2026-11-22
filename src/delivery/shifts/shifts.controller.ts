@@ -1,3 +1,4 @@
+import { DeliveryEnabledGuard } from '../../config/delivery-enabled.guard';
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiCreatedResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
@@ -23,7 +24,7 @@ const SHIFT_400 = [
 
 @ApiTags('Admin - Turnos de reparto')
 @Controller('admin/delivery/shifts')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(DeliveryEnabledGuard, JwtAuthGuard, RolesGuard)
 @Roles(Role.ADMIN)
 export class AdminShiftsController {
   constructor(private readonly shifts: ShiftsService) {}

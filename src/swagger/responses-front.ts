@@ -4,6 +4,7 @@ import {
   BolivianDepartment,
   DeliveryStatus,
   DeliveryType,
+  FulfillmentMode,
   FeaturedTarget,
   IntentStatus,
   PaymentPurpose,
@@ -17,7 +18,6 @@ import {
   OfferEntity,
   OrderTicketEntity,
   PaymentIntentEntity,
-  ProductEntity,
   ReviewEntity,
   ShipmentEntity,
   SupportTicketEntity,
@@ -97,15 +97,23 @@ export class DeliveryOptionDto {
   @ApiProperty({ type: String, nullable: true, example: '225', description: 'Total del QR con esta opción (null si no está disponible)' }) totalAmount: string | null;
 }
 
+class StoreServiceFeeDto {
+  @ApiProperty() sellerId: string;
+  @ApiProperty() storeName: string;
+  @ApiProperty({ example: '5000' }) itemsAmount: string;
+  @ApiProperty({ example: '2' }) serviceFeeAmount: string;
+}
+
 export class CheckoutQuoteResponseDto {
+  @ApiProperty({ enum: FulfillmentMode }) fulfillmentMode: FulfillmentMode;
   @ApiProperty({ example: 'BOB' }) currency: string;
-  @ApiProperty({ enum: DeliveryType, example: 'STANDARD', description: 'Tipo de delivery con el que salen los montos (STANDARD si el PRIORITY pedido no está disponible)' }) deliveryType: DeliveryType;
+  @ApiProperty({ enum: DeliveryType, nullable: true, example: 'STANDARD', description: 'Tipo de delivery con el que salen los montos (STANDARD si el PRIORITY pedido no está disponible)' }) deliveryType: DeliveryType | null;
   @ApiProperty({ type: String, nullable: true, example: null, description: 'Si se pidió PRIORITY y no aplica, el motivo (y canCheckout=false)' }) deliveryError: string | null;
   @ApiProperty({ type: () => [DeliveryOptionDto], description: 'Siempre [STANDARD, PRIORITY] con su total, para el selector del front' }) deliveryOptions: DeliveryOptionDto[];
   @ApiProperty({ type: String, example: '200', description: 'Suma de los productos cotizables' }) itemsAmount: string;
   @ApiProperty({ type: String, example: '50', description: 'Suma de los envíos' }) deliveryAmount: string;
-  @ApiProperty({ type: String, example: '2', description: 'Tarifa de servicio: 1 Bs por producto distinto (la cantidad y la talla no suman)' }) serviceFeeAmount: string;
-  @ApiProperty({ example: 1, description: 'Bs por producto (SERVICE_FEE_PER_PRODUCT)' }) serviceFeePerProduct: number;
+  @ApiProperty({ type: String, example: '2', description: 'Suma de las tarifas calculadas sobre el subtotal de cada tienda' }) serviceFeeAmount: string;
+  @ApiProperty({ type: [StoreServiceFeeDto] }) stores: StoreServiceFeeDto[];
   @ApiProperty({ type: String, example: '252', description: 'Lo que costaría el QR si se paga ahora (productos + envío + tarifa)' }) totalAmount: string;
   @ApiProperty({ type: () => DeliveryZoneViewEntity, nullable: true, description: 'Zona de la dirección de entrega' }) dropoffZone: DeliveryZoneViewEntity | null;
   @ApiProperty({ type: () => ReceptionWindowDto, nullable: true, description: 'Horario de recepción usado (el del checkout o el de la dirección; null = cualquier hora del reparto)' }) reception: ReceptionWindowDto | null;

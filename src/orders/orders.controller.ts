@@ -1,3 +1,4 @@
+import { HandoffReviewResponseDto, MarkNotDeliveredDto, NotDeliveredResponseDto, PendingHandoffQueryDto, PendingHandoffResponseDto, RejectReceiptDto } from './dto/handoff.dto';
 import { Controller, Post, Body, UseGuards, HttpCode, HttpStatus, Param, Get, Headers, UnauthorizedException, Query, Req, Patch } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import * as crypto from 'crypto';
@@ -7,7 +8,7 @@ import { CreateOrderDto, QuoteOrderDto } from './dto/create-order.dto';
 import { WebhookPaymentDto } from './dto/webhook-payment.dto';
 import { DisputeOrderDto } from './dto/dispute-order.dto';
 import { ListOrdersQueryDto, ListSalesQueryDto } from './dto/list-orders.dto';
-import { ApiTags, ApiOkResponse, ApiCreatedResponse, ApiBody, ApiHeader } from '@nestjs/swagger';
+import { ApiTags, ApiOkResponse, ApiCreatedResponse, ApiHeader } from '@nestjs/swagger';
 import {
   ApiEndpoint,
   OrderWithQrDto,
@@ -19,7 +20,6 @@ import {
   DeliveryCodeDto,
   OrderDetailDto,
   WebhookAckDto,
-  MessageResponseDto,
   OrderTicketEntity,
   DisputeResponseDto,
 } from '../swagger';
@@ -41,13 +41,8 @@ export class OrdersController {
   @ApiEndpoint({
     summary: 'Comprar ahora: crear orden + QR de pago (producto + envío)',
     description:
-      'Compra directa de un producto. Usa el mismo flujo que el carrito: se elige una dirección guardada (`addressId`), se calcula el envío ' +
-      '(costo fijo de delivery; si la tienda está en otra zona de reparto —La Paz y El Alto son la misma zona— se suma el recargo interciudad de envío + delivery) y se genera UN QR por el total ' +
-      '(vence en 15 min). La orden queda en paymentStatus=AWAITING_QR / deliveryStatus=AWAITING_STORE.\n\n' +
-      'Con `deliveryType=PRIORITY` se cobra la tarifa de delivery prioritario (solo envíos locales, ciudades con tarifa prioritaria) y el envío ' +
-      'sale primero para los repartidores.\n\n' +
-      'Después: el comprador paga → webhook → HELD_IN_ESCROW y se genera el PIN de entrega (`GET /orders/:id/delivery-code`). ' +
-      'La tienda marca el pedido listo, un repartidor lo recoge y lo entrega con el PIN; el pago al vendedor se libera 24 h después.',
+      'Compra directa con un QR. Con la entrega coordinada, omite addressId y deliveryType. Pagado el QR, la orden queda en AWAITING_HANDOFF y se abre el chat. ' +
+      'Con delivery por la app habilitado, proporciona una dirección y elige STANDARD o PRIORITY. El QR de compra vence por defecto en cinco minutos.',
     auth: ['BUYER'],
     validation: true,
     errors: {
@@ -161,6 +156,13 @@ export class OrdersController {
     return this.ordersService.getSalesSummary(user.userId);
   }
 
+  @Get('pending-handoff')
+  @UseGuards(JwtAuthGuard)
+  @ApiOkResponse({ type: PendingHandoffResponseDto })
+  getPendingHandoff(@CurrentUser() user: any, @Query() query: PendingHandoffQueryDto) {
+    return this.ordersService.getPendingHandoff(user.userId, query);
+  }
+
   @Get(':id')
   @UseGuards(JwtAuthGuard)
   @ApiEndpoint({
@@ -185,7 +187,7 @@ export class OrdersController {
     summary: '[Server-to-server] Webhook de la pasarela de pagos',
     description:
       '⚠️ NO lo usa el frontend. Lo llama la pasarela. Requiere header `X-Signature` = HMAC-SHA256 (base64) del body crudo con WEBHOOK_SECRET.\n\n' +
-      'Eventos: `QR_PAYMENT_COMPLETED` + status `EXITO` (orden → HELD_IN_ESCROW, chat → VENTA_CONCLUIDA; o activa un plan de suscripción), ' +
+      'Eventos: `QR_PAYMENT_COMPLETED` + status `EXITO` (orden → HELD_IN_ESCROW; con entrega coordinada pasa a AWAITING_HANDOFF y se abre el chat), ' +
       '`PAYOUT_ACCEPTED` (→ RELEASED_TO_SELLER), `PAYOUT_REJECTED` (→ vuelve a HELD_IN_ESCROW). Idempotente: duplicados o montos que no coinciden se ignoran con 200.',
     accessNote: 'header `X-Signature` (HMAC), sin JWT.',
     validation: true,
@@ -286,13 +288,49 @@ export class OrdersController {
     return this.ordersService.cancelUnpaidOrder(id, user.userId);
   }
 
+  @Post(':id/mark-delivered')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SELLER, Role.STORE_MANAGER)
+  @ApiOkResponse({ type: OrderTicketEntity })
+  markDelivered(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.ordersService.markDelivered(id, user.userId);
+  }
+
+  @Post(':id/reject-receipt')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.BUYER)
+  @ApiOkResponse({ type: DisputeResponseDto })
+  rejectReceipt(@Param('id') id: string, @CurrentUser() user: any, @Body() dto: RejectReceiptDto) {
+    return this.ordersService.rejectReceipt(id, user.userId, dto.reason);
+  }
+
+  @Post(':id/mark-not-delivered')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SELLER, Role.STORE_MANAGER)
+  @ApiOkResponse({ type: NotDeliveredResponseDto })
+  markNotDelivered(@Param('id') id: string, @CurrentUser() user: any, @Body() dto: MarkNotDeliveredDto) {
+    return this.ordersService.markNotDelivered(id, user.userId, dto.reason);
+  }
+
+  @Post(':id/request-review')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SELLER, Role.STORE_MANAGER)
+  @ApiOkResponse({ type: HandoffReviewResponseDto })
+  requestReview(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.ordersService.requestReview(id, user.userId);
+  }
+
   @Post(':id/confirm-receipt')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER)
   @ApiEndpoint({
     summary: 'Confirmar que recibí el pedido (comprador)',
     description:
-      'Solo cuando deliveryStatus=DELIVERED y el pago sigue HELD_IN_ESCROW. Adelanta confirmationDeadline para que el próximo cron ' +
+      'En entrega coordinada registra la confirmación del comprador y libera el pago si la tienda ya confirmó. En delivery por la app, adelanta confirmationDeadline para que el próximo cron ' +
       '(cada 10 min) inicie el payout al vendedor (si no, se libera solo 24 h después de la entrega). Después de liberado (RELEASED_TO_SELLER) el comprador puede dejar reseña.',
     auth: ['BUYER'],
     errors: {

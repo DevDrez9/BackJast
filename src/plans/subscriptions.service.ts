@@ -15,9 +15,8 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { RealtimeHub } from '../common/realtime/realtime-hub.service';
 import { emitPaymentConfirmed } from '../common/realtime/realtime-events';
 import { COMMISSION_SUB_STATUSES, resolveSellerTerms } from './commission.util';
-import { SUBSCRIPTION_GRACE_DAYS, monthlyEquivalent, periodEnd } from './period.util';
+import { SUBSCRIPTION_GRACE_DAYS, addMonths, monthlyEquivalent, periodEnd } from './period.util';
 import { LAUNCH_TRIAL_MONTHS, TRIAL_NOTE, grantLaunchTrial, trialOpen } from './launch-trial.util';
-import { addMonths } from './period.util';
 import { AssignPlanDto, ListSubscriptionsQueryDto, UpdateMySubscriptionDto } from './dto/plans.dto';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -225,7 +224,7 @@ export class SubscriptionsService {
   private async requestQr(amount: Prisma.Decimal.Value, description: string) {
     const id = randomUUID();
     const value = money(amount);
-    const qr = await this.paymentIntents.generateQr(id, value, description);
+    const qr = await this.paymentIntents.generateQr(id, value, description, 'subscription');
     return { id, value, qrCodeUrl: qr.qrCodeUrl, qrExpiresAt: qr.qrExpiresAt };
   }
 
@@ -234,7 +233,7 @@ export class SubscriptionsService {
     subscriptionId: string,
     qr: { id: string; value: Prisma.Decimal; qrCodeUrl: string; qrExpiresAt: Date },
   ) {
-    return this.prisma.paymentIntent.create({
+    const intent = await this.prisma.paymentIntent.create({
       data: {
         id: qr.id,
         purpose: PaymentPurpose.SUBSCRIPTION,
@@ -246,6 +245,8 @@ export class SubscriptionsService {
         qrExpiresAt: qr.qrExpiresAt,
       },
     });
+    await this.paymentIntents.scheduleRelease?.(qr.id, qr.qrExpiresAt);
+    return intent;
   }
 
   /** Opción vigente para renovar: la activa del mismo plan y período (el precio pudo cambiar). */

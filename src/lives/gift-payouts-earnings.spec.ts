@@ -1,9 +1,9 @@
 import { Prisma } from '@prisma/client';
 import { PAID_STATUSES } from '../orders/checkout.service';
-import { GiftPayoutsService, GIFT_PAYOUT_HOLD_HOURS, GIFT_PAYOUT_MIN_BS } from './gift-payouts.service';
+import { GiftPayoutsService, GIFT_PAYOUT_HOLD_HOURS } from './gift-payouts.service';
 
 describe('GiftPayoutsService earnings', () => {
-  const monday = new Date('2026-11-23T13:00:00.000Z');
+  const now = new Date('2026-11-20T13:00:00.000Z');
   const decimal = (value: number) => new Prisma.Decimal(value);
   const gift = (amount: number, eligibleAt: number) => ({
     sellerAmount: decimal(amount),
@@ -12,7 +12,7 @@ describe('GiftPayoutsService earnings', () => {
   });
   const prisma = {
     sellerProfile: { findUnique: jest.fn() },
-    liveGift: { findMany: jest.fn() },
+    liveGift: { findMany: jest.fn(), groupBy: jest.fn() },
     liveGiftPayout: { groupBy: jest.fn(), findMany: jest.fn() },
     orderTicket: { groupBy: jest.fn() },
     live: { findMany: jest.fn() },
@@ -21,9 +21,10 @@ describe('GiftPayoutsService earnings', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
-    jest.useFakeTimers({ now: new Date('2026-11-20T13:00:00.000Z') });
-    prisma.sellerProfile.findUnique.mockResolvedValue({ id: 'seller-1' });
+    jest.useFakeTimers({ now: now });
+    prisma.sellerProfile.findUnique.mockResolvedValue({ id: 'seller-1', accountNumber: 'bank' });
     prisma.liveGift.findMany.mockResolvedValue([]);
+    prisma.liveGift.groupBy.mockResolvedValue([]);
     prisma.liveGiftPayout.groupBy.mockResolvedValue([]);
     prisma.liveGiftPayout.findMany.mockResolvedValue([]);
     prisma.orderTicket.groupBy.mockResolvedValue([]);
@@ -31,31 +32,36 @@ describe('GiftPayoutsService earnings', () => {
 
   afterEach(() => jest.useRealTimers());
 
-  it.each([
-    [0, '2026-11-23T13:00:00.000Z'],
-    [1, '2026-11-30T13:00:00.000Z'],
-  ])('uses the first Monday when accumulated gifts qualify (offset %i ms)', async (offset, expected) => {
-    const half = GIFT_PAYOUT_MIN_BS / 2;
+  it.each([[0, 1000, true], [1, 500, false]])('applies the hold at offset %i ms', async (offset, available, canWithdraw) => {
     prisma.liveGift.findMany.mockResolvedValue([
-      gift(half, monday.getTime() - 86_400_000),
-      gift(half, monday.getTime() + offset),
+      gift(500, now.getTime() - 86_400_000),
+      gift(500, now.getTime() + offset),
     ]);
-
     const result = await service.earnings('user-1');
-
-    expect(result.nextPayoutAt).toBe(expected);
-    expect(result.pending).toEqual({ amount: decimal(GIFT_PAYOUT_MIN_BS), coins: 20, gifts: 2 });
-    expect(prisma.liveGift.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { sellerId: 'seller-1', payoutId: null },
-      orderBy: { createdAt: 'asc' },
-    }));
+    expect(result).toMatchObject({
+      available: decimal(available),
+      minimumBs: 1000,
+      canWithdraw,
+      missingBs: decimal(1000 - available),
+      pending: { amount: decimal(1000), coins: 20, gifts: 2 },
+    });
+    expect(result).not.toHaveProperty('nextPayoutAt');
   });
 
-  it('returns a null payout date below the minimum and zero sales with no paid orders', async () => {
-    prisma.liveGift.findMany.mockResolvedValue([gift(GIFT_PAYOUT_MIN_BS / 2, monday.getTime())]);
+  it('groups gross, platform and net gift earnings by live and limits payouts', async () => {
+    prisma.liveGift.groupBy.mockResolvedValue([
+      { liveId: 'live-1', _sum: { amount: decimal(2000), platformAmount: decimal(1000), sellerAmount: decimal(1000) } },
+    ]);
+    prisma.live.findMany.mockResolvedValue([{ id: 'live-1', title: 'Live de la tienda' }]);
+    prisma.liveGiftPayout.findMany.mockResolvedValue([
+      { id: 'p1', amount: decimal(1000), status: 'PAID', createdAt: now },
+    ]);
     expect(await service.earnings('user-1')).toMatchObject({
-      nextPayoutAt: null,
-      sales: { orders: 0, totalBs: decimal(0), byLive: [] },
+      byLive: [{ liveId: 'live-1', title: 'Live de la tienda', grossBs: decimal(2000), platformBs: decimal(1000), netBs: decimal(1000) }],
+      payouts: [{ id: 'p1', amount: decimal(1000), status: 'PAID', createdAt: now }],
+    });
+    expect(prisma.liveGiftPayout.findMany).toHaveBeenCalledWith({
+      where: { sellerId: 'seller-1' }, orderBy: { createdAt: 'desc' }, take: 20,
     });
   });
 

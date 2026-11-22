@@ -1,3 +1,4 @@
+import { DeliveryEnabledGuard } from '../../config/delivery-enabled.guard';
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiCreatedResponse, ApiOkResponse } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
@@ -13,6 +14,7 @@ import { MessageResponseDto } from '../../swagger/responses';
 
 @ApiTags('Zonas de reparto')
 @Controller('delivery-zones')
+@UseGuards(DeliveryEnabledGuard)
 export class DeliveryZonesController {
   constructor(private readonly zones: DeliveryZonesService) {}
 
@@ -33,7 +35,7 @@ export class DeliveryZonesController {
 
 @ApiTags('Admin · Zonas de reparto')
 @Controller('admin/delivery-zones')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(DeliveryEnabledGuard, JwtAuthGuard, RolesGuard)
 @Roles(Role.ADMIN)
 export class AdminDeliveryZonesController {
   constructor(private readonly zones: DeliveryZonesService) {}

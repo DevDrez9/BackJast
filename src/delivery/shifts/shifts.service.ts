@@ -1,5 +1,7 @@
+import { isDeliveryEnabled } from '../../config/delivery-enabled.guard';
+import { DeliveryCron } from '../../config/delivery-cron';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit, Optional } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { CronExpression } from '@nestjs/schedule';
 import { PaymentStatus, Prisma, RiderType, Role, RunStatus, RunType, ShiftType, StopType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
@@ -168,6 +170,7 @@ export class ShiftsService implements OnModuleInit {
    * y se recuperan los turnos de hoy que no se generaron.
    */
   async onModuleInit() {
+    if (!isDeliveryEnabled()) return;
     if (process.env.NODE_ENV === 'test') return;
     const beat = await this.redis?.getJson<{ ts: number }>(HEARTBEAT_KEY).catch(() => null);
     this.beatBeforeBoot = beat?.ts ?? null;
@@ -386,7 +389,7 @@ export class ShiftsService implements OnModuleInit {
   // ----------------------------------------------------- generación por turno
 
   /** Cada minuto: genera las rutas de los turnos de recojo / entrega que empiezan. */
-  @Cron(CronExpression.EVERY_MINUTE)
+  @DeliveryCron(CronExpression.EVERY_MINUTE)
   async shiftJob(now = new Date()) {
     await this.redis?.setJson(HEARTBEAT_KEY, { ts: now.getTime() }, 7 * 24 * 60 * 60).catch(() => false);
     const clock = boliviaClock(now);

@@ -213,8 +213,10 @@ export class DeliveryService {
       include: { shipment: true, product: { select: { title: true, seller: { select: { userId: true } } } } },
     });
     if (!order) throw new NotFoundException('Orden no encontrada');
-    if (order.shipment.pickupDeliveryId !== profile.id) throw new ForbiddenException('Este envío no está asignado a ti');
-    if (order.shipment.status !== DeliveryStatus.ASSIGNED) {
+    if (!order.shipmentId || !order.shipment) throw new BadRequestException('La orden no tiene envío por la app');
+    const { shipmentId, shipment } = order;
+    if (shipment.pickupDeliveryId !== profile.id) throw new ForbiddenException('Este envío no está asignado a ti');
+    if (shipment.status !== DeliveryStatus.ASSIGNED) {
       throw new BadRequestException('El envío no está en etapa de recojo');
     }
     if (order.paymentStatus !== PaymentStatus.HELD_IN_ESCROW) {
@@ -229,30 +231,30 @@ export class DeliveryService {
       });
       if (res.count === 0) throw new BadRequestException('La orden ya fue recogida o no está lista');
       await this.custody.record(
-        { type: CustodyEventType.STORE_PICKUP, shipmentId: order.shipmentId, orderId, actorUserId: userId, method, lat: coords.lat, lng: coords.lng },
+        { type: CustodyEventType.STORE_PICKUP, shipmentId, orderId, actorUserId: userId, method, lat: coords.lat, lng: coords.lng },
         tx,
       );
 
       const pending = await tx.orderTicket.count({
         where: {
-          shipmentId: order.shipmentId,
+          shipmentId,
           paymentStatus: PaymentStatus.HELD_IN_ESCROW,
           deliveryStatus: { not: DeliveryStatus.PICKED_UP },
         },
       });
       if (pending > 0) return false;
 
-      assertTransition(DeliveryStatus.ASSIGNED, DeliveryStatus.PICKED_UP, 'SYSTEM', order.shipment.isIntercity);
+      assertTransition(DeliveryStatus.ASSIGNED, DeliveryStatus.PICKED_UP, 'SYSTEM', shipment.isIntercity);
       const moved = await tx.shipment.updateMany({
-        where: { id: order.shipmentId, status: DeliveryStatus.ASSIGNED },
+        where: { id: shipmentId, status: DeliveryStatus.ASSIGNED },
         data: { status: DeliveryStatus.PICKED_UP, pickedUpAt: now },
       });
       return moved.count > 0;
     });
 
     await this.notify(order.product.seller.userId, 'Pedido recogido', `El repartidor recogió el pedido ${orderCode(order.id)}.`, `/orders/${order.id}`);
-    if (shipmentPicked) await this.runs.onPriorityPickedUp(order.shipmentId);
-    return this.actionResult(order.shipmentId, shipmentPicked ? 'Todas las órdenes recogidas. Ya puedes salir.' : 'Orden recogida', {
+    if (shipmentPicked) await this.runs.onPriorityPickedUp(shipmentId);
+    return this.actionResult(shipmentId, shipmentPicked ? 'Todas las órdenes recogidas. Ya puedes salir.' : 'Orden recogida', {
       shipmentPickedUp: shipmentPicked,
     });
   }

@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, DiscoveryModule } from '@nestjs/core';
+import { PublicConfigModule } from './config/public-config.module';
+import { DeliveryCronRegistrar } from './config/delivery-cron';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { PrismaModule } from './prisma/prisma.module';
@@ -86,6 +88,8 @@ import { LivesModule } from './lives/lives.module';
       },
     }),
     ScheduleModule.forRoot(),
+    DiscoveryModule,
+    PublicConfigModule,
     // Rate Limiting global (Anti-DDoS / Fuerza Bruta) con Redis
     ThrottlerModule.forRootAsync({
       useFactory: () => {
@@ -141,6 +145,7 @@ import { LivesModule } from './lives/lives.module';
   ],
   controllers: [AppController],
   providers: [
+    DeliveryCronRegistrar,
     AppService,
     // Activa el Throttler (Rate Limiting) en toda la aplicación
     {

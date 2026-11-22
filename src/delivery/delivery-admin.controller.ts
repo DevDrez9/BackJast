@@ -1,3 +1,4 @@
+import { DeliveryEnabledGuard } from '../config/delivery-enabled.guard';
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOkResponse, ApiCreatedResponse } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
@@ -32,7 +33,7 @@ import {
 
 @ApiTags('Admin - Delivery')
 @Controller('admin/delivery')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(DeliveryEnabledGuard, JwtAuthGuard, RolesGuard)
 @Roles(Role.ADMIN)
 export class DeliveryAdminController {
   constructor(

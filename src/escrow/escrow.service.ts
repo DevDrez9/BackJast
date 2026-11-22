@@ -32,7 +32,8 @@ export class EscrowService implements OnModuleInit {
     // Cada 10 min: con ESCROW_CONFIRMATION_HOURS=1 (staging) la liberación se ve sin esperar a la hora en punto
     await this.escrowQueue.removeRepeatable('releaseEscrowFunds', { cron: '0 * * * *' }).catch(() => undefined); // programación anterior
     await this.escrowQueue.add('releaseEscrowFunds', {}, { repeat: { cron: '*/10 * * * *' } });
-    await this.escrowQueue.add('cancelAbandonedOrders', {}, { repeat: { cron: '*/15 * * * *' } }); 
+    await this.escrowQueue.removeRepeatable('cancelAbandonedOrders', { cron: '*/15 * * * *' }).catch(() => undefined);
+    await this.escrowQueue.add('cancelAbandonedOrders', {}, { repeat: { cron: '*/5 * * * *' } });
     await this.escrowQueue.add('releaseStuckEscrows', {}, { repeat: { cron: '0 2 * * *' } }); // Run daily at 2AM
     await this.escrowQueue.add('reconcileOrphanedStock', {}, { repeat: { cron: '0 3 * * *' } }); // Run daily at 3AM
   }
@@ -102,6 +103,7 @@ export class EscrowService implements OnModuleInit {
     const candidates = await this.prisma.orderTicket.findMany({
       where: {
         paymentStatus: PaymentStatus.HELD_IN_ESCROW,
+        fulfillmentMode: { not: 'COORDINATED' },
         confirmationDeadline: null,
         createdAt: { lte: minDate }
       },
@@ -160,7 +162,7 @@ export class EscrowService implements OnModuleInit {
     }
   }
 
-  async releaseNow(orderId: string) {
+  async releaseNow(orderId: string, coordinated = false) {
     this.logger.log(`Liberación directa solicitada para orden ${orderId}`);
     const order = await this.prisma.orderTicket.findUnique({
       where: { id: orderId },
@@ -168,7 +170,9 @@ export class EscrowService implements OnModuleInit {
     });
 
     const claim = await this.prisma.orderTicket.updateMany({
-      where: { id: orderId, paymentStatus: { in: [PaymentStatus.HELD_IN_ESCROW, PaymentStatus.DISPUTED] } },
+      where: coordinated
+        ? { id: orderId, fulfillmentMode: 'COORDINATED', deliveryStatus: 'DELIVERED', paymentStatus: PaymentStatus.HELD_IN_ESCROW, payoutFailedAt: null }
+        : { id: orderId, paymentStatus: { in: [PaymentStatus.HELD_IN_ESCROW, PaymentStatus.DISPUTED] } },
       data: {
         paymentStatus: PaymentStatus.PROCESSING_PAYOUT,
         ...this.clearFailure(order?.payoutFailureCode),
@@ -176,10 +180,21 @@ export class EscrowService implements OnModuleInit {
     });
 
     if (claim.count === 0) {
+      if (coordinated) return;
       throw new Error(`No se pudo liberar el pago para la orden ${orderId} (estado inválido o modificado)`);
     }
 
-    await this.enqueuePayout(orderId);
+    try {
+      await this.enqueuePayout(orderId);
+    } catch (error) {
+      if (coordinated) {
+        await this.prisma.orderTicket.updateMany({
+          where: { id: orderId, paymentStatus: PaymentStatus.PROCESSING_PAYOUT },
+          data: { paymentStatus: PaymentStatus.HELD_IN_ESCROW },
+        });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -292,6 +307,7 @@ export class EscrowService implements OnModuleInit {
     const pendingReleases = await this.prisma.orderTicket.findMany({
       where: {
         paymentStatus: PaymentStatus.HELD_IN_ESCROW,
+        fulfillmentMode: { not: 'COORDINATED' },
         confirmationDeadline: { lte: now },
         payoutFailedAt: null, // los fallidos esperan cuenta nueva o reintento del admin
       },
@@ -396,6 +412,11 @@ export class EscrowService implements OnModuleInit {
       }
       throw error; // Lanzar para activar el backoff
     }
+  }
+
+  @Process('releaseUnpaid')
+  async releaseUnpaid(job: Job<{ intentId: string }>) {
+    await this.paymentIntents.releaseUnpaid(job.data.intentId);
   }
 
   @Process('cancelAbandonedOrders')

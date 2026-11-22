@@ -1,8 +1,9 @@
+import { SendLocationDto } from './dto/send-location.dto';
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ChatService } from './chat.service';
 import { ChatGateway } from './chat.gateway';
-import { ApiTags, ApiOkResponse, ApiCreatedResponse, ApiQuery } from '@nestjs/swagger';
+import { ApiTags, ApiOkResponse, ApiCreatedResponse } from '@nestjs/swagger';
 import {
   ApiEndpoint,
   ChatSessionEntity,
@@ -126,7 +127,7 @@ export class ChatController {
   @ApiEndpoint({
     summary: 'Enviar un mensaje por REST (respaldo del socket)',
     description:
-      'Mismo efecto que el evento Socket.IO `sendMessage`: filtro de contenido (strikes y baneo a los 3), métricas de respuesta, ' +
+      'Mismo efecto que el evento Socket.IO `sendMessage`: filtro de contenido (suspensión a los 3 strikes y baneo a los 5), métricas de respuesta, ' +
       'evento `newMessage` a la sala de la sesión (y `storeMessage` / `inboxMessage` a la bandeja del destinatario) y notificación si no está conectado. ' +
       'Usarlo solo cuando el socket está caído.',
     auth: true,
@@ -140,6 +141,14 @@ export class ChatController {
   @ApiCreatedResponse({ type: MessageEntity })
   async sendMessage(@Param('sessionId') sessionId: string, @CurrentUser() user: any, @Body() dto: SendMessageBodyDto) {
     const { message } = await this.chatGateway.deliverMessage(user.userId, sessionId, dto.content);
+    return message;
+  }
+
+  @Post(':sessionId/location')
+  @Throttle({ default: { limit: 20, ttl: 10000 } })
+  @ApiCreatedResponse({ type: MessageEntity })
+  async sendLocation(@Param('sessionId') sessionId: string, @CurrentUser() user: any, @Body() dto: SendLocationDto) {
+    const { message } = await this.chatGateway.deliverMessage(user.userId, sessionId, dto.label?.trim() || 'Ubicación compartida', dto);
     return message;
   }
 

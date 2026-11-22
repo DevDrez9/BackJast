@@ -171,6 +171,10 @@ export class ModerateLiveDto {
 // ------------------------------------------------------------------ listados
 
 export class ListLivesQueryDto {
+  @IsOptional()
+  @IsIn(['all', 'following'])
+  scope?: 'all' | 'following';
+
   @ApiPropertyOptional({ enum: ['LIVE', 'SCHEDULED', 'ENDED'], default: 'LIVE' })
   @IsOptional()
   @IsIn(['LIVE', 'SCHEDULED', 'ENDED'])
@@ -209,6 +213,10 @@ export class ListLivesQueryDto {
 }
 
 export class RecommendedLivesQueryDto {
+  @IsOptional()
+  @IsIn(['live', 'upcoming'])
+  section?: 'live' | 'upcoming';
+
   @ApiPropertyOptional({
     example: 'zapatillas nike,polera oversize',
     description: 'Búsquedas recientes del usuario separadas por coma (el front guarda las últimas). Se suman a sus favoritos y compras.',
@@ -306,7 +314,7 @@ export class UpsertGiftTypeDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(100)
-  platformPercentage: number;
+  platformPercentage?: number;
 
   @ApiPropertyOptional({ default: true })
   @IsOptional()
@@ -415,9 +423,24 @@ export class GiftPayoutsQueryDto {
   limit?: number;
 }
 
+export class RecommendationEventDto {
+  @IsUUID()
+  liveId: string;
+
+  @IsIn(['live', 'upcoming'])
+  section: 'live' | 'upcoming';
+
+  @IsString()
+  @MaxLength(120)
+  reason: string;
+
+  @IsIn(['impression', 'click'])
+  kind: 'impression' | 'click';
+}
+
 // ------------------------------------------------------------------ microservicio → back
 
-export const LIVE_EVENT_TYPES = ['stream.started', 'stream.ended', 'live.stats', 'recording.ready', 'comment.flagged'] as const;
+export const LIVE_EVENT_TYPES = ['stream.started', 'stream.ended', 'live.stats', 'recording.ready', 'comment.flagged', 'live.viewer.left'] as const;
 export type LiveEventType = (typeof LIVE_EVENT_TYPES)[number];
 
 export class LiveServiceEventDto {

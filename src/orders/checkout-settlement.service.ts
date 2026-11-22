@@ -35,6 +35,8 @@ type PaidOrder = {
   buyerId: string;
   productId: string;
   product: { sellerId: string; title: string; seller: { userId: string } };
+  fulfillmentMode?: string;
+  chatId?: string;
   shipment?: { deliveryType: DeliveryType } | null;
 };
 
@@ -101,7 +103,10 @@ export class CheckoutSettlementService {
         }
 
         await this.settleShipmentsAndLogs(tx, intentId, intent.shipments, intent.totalAmount, payment);
-        paidOrders = intent.orders;
+        paidOrders = [];
+        for (const order of intent.orders) {
+          paidOrders.push({ ...order, chatId: await this.openHandoff(tx, order) });
+        }
       });
     } catch (err: any) {
       if (err.message === 'ALREADY_PROCESSED') {
@@ -182,7 +187,10 @@ export class CheckoutSettlementService {
         if (moved.count !== intent.orders.length) throw new Error('ORDERS_CHANGED');
 
         await this.settleShipmentsAndLogs(tx, intentId, intent.shipments, intent.totalAmount, payment);
-        paidOrders = intent.orders;
+        paidOrders = [];
+        for (const order of intent.orders) {
+          paidOrders.push({ ...order, chatId: await this.openHandoff(tx, order) });
+        }
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (err: any) {
       if (err instanceof UnavailableError) {
@@ -198,6 +206,41 @@ export class CheckoutSettlementService {
     await this.afterPaid(paidOrders, buyerUserId, true);
     await emitPaymentConfirmed(this.prisma, this.realtime, intentId);
     return { ok: true, orders: paidOrders.length };
+  }
+
+  private async openHandoff(tx: Prisma.TransactionClient, order: PaidOrder) {
+    if (order.fulfillmentMode !== 'COORDINATED') return undefined;
+    await tx.orderTicket.update({
+      where: { id: order.id },
+      data: { deliveryStatus: 'AWAITING_HANDOFF', confirmationDeadline: null },
+    });
+    const key = { buyerId: order.buyerId, sellerId: order.product.sellerId, productId: order.productId };
+    const session = await tx.chatSession.upsert({
+      where: { buyerId_sellerId_productId: key },
+      create: { ...key, stage: 'POR_CONCRETAR', messageCount: 1 },
+      update: { stage: 'POR_CONCRETAR', messageCount: { increment: 1 } },
+    });
+    await tx.chatSession.updateMany({
+      where: {
+        id: session.id,
+        OR: [
+          { orderId: null },
+          { order: { paymentStatus: { in: ['REFUNDED', 'RELEASED_TO_SELLER'] } } },
+          { order: { fulfillmentMode: 'COORDINATED', deliveryStatus: 'DELIVERED' } },
+        ],
+      },
+      data: { orderId: order.id },
+    });
+    await tx.message.create({
+      data: {
+        chatSessionId: session.id,
+        senderId: order.product.seller.userId,
+        kind: 'SYSTEM',
+        content: 'Pago recibido. Coordinen aquí la entrega o el envío. El dinero se libera cuando los dos confirmen la entrega.',
+        meta: { orderId: order.id },
+      },
+    });
+    return session.id;
   }
 
   /** PIN por envío, logs de envío cobrado y del pago recibido. */
@@ -247,6 +290,13 @@ export class CheckoutSettlementService {
   /** Efectos secundarios (fuera de la transacción: nunca revierten un pago). */
   private async afterPaid(orders: PaidOrder[], buyerUserId: string | null, late: boolean) {
     for (const order of orders) {
+      if (order.chatId) {
+        const link = `/chat/${order.chatId}`;
+        const message = `El pedido de "${order.product.title}" fue pagado. Coordinen la entrega en el chat.`;
+        await this.notify(order.product.seller.userId, 'Pago recibido', message, 'ORDER', link);
+        if (buyerUserId) await this.notify(buyerUserId, 'Pago recibido', message, 'ORDER', link);
+        continue;
+      }
       try {
         await this.chatService.markSaleConcluded(order.buyerId, order.product.sellerId, order.productId);
       } catch (chatErr) {
@@ -263,7 +313,7 @@ export class CheckoutSettlementService {
         `/orders/${order.id}`,
       );
     }
-    if (buyerUserId) {
+    if (buyerUserId && orders.some((order) => !order.chatId)) {
       await this.notify(
         buyerUserId,
         'Pago exitoso',

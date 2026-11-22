@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
-import { AccountStatus, BolivianDepartment, BuyerTier, DeliveryStatus, DeliveryType, KycStatus, OfferDiscountType, PaymentStatus, ProductStatus, Role } from '@prisma/client';
+import { AccountStatus, BolivianDepartment, BuyerTier, DeliveryStatus, DeliveryType, FulfillmentMode, KycStatus, OfferDiscountType, PaymentStatus, ProductStatus, Role } from '@prisma/client';
 import {
   BuyerProfileEntity,
   CartItemEntity,
@@ -86,11 +86,6 @@ export class UserExportDto extends OmitType(UserRecordDto, ['passwordHash', 'two
 class SellerNameDto {
   @ApiProperty({ example: 'Tienda Don Pepe' }) storeName: string;
 }
-class SellerLocationDto extends SellerNameDto {
-  @ApiProperty({ type: String, nullable: true, example: null }) logoUrl: string | null;
-  @ApiProperty({ enum: BolivianDepartment, nullable: true, example: 'LA_PAZ' }) department: BolivianDepartment | null;
-  @ApiProperty({ type: String, nullable: true, example: 'La Paz' }) city: string | null;
-}
 
 /** Calificación pública de una tienda (reseñas visibles). */
 class SellerRatingFieldsDto {
@@ -159,6 +154,7 @@ export class ProductSearchResponseDto {
 }
 
 class ProductDetailSellerDto extends SellerRatingFieldsDto {
+  @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ example: UUID }) id: string;
   @ApiProperty({ example: 'Tienda Don Pepe' }) storeName: string;
   @ApiProperty({ type: String, nullable: true, example: null }) logoUrl: string | null;
@@ -272,6 +268,7 @@ export class CartDetailDto {
 }
 
 export class OrderWithQrDto {
+  @ApiProperty({ enum: FulfillmentMode }) fulfillmentMode: FulfillmentMode;
   @ApiProperty({ type: () => PaymentIntentEntity, description: 'Un solo QR para todo el checkout (productos + envíos)' }) paymentIntent: PaymentIntentEntity;
   @ApiProperty({ type: () => QrDataDto }) qrData: QrDataDto;
   @ApiProperty({ type: () => [ShipmentEntity], description: 'Un envío por zona de reparto de origen de las tiendas' }) shipments: ShipmentEntity[];
@@ -317,7 +314,7 @@ class ReviewMiniDto {
 
 export class PurchaseListItemDto extends OrderTicketEntity {
   @ApiProperty({ type: () => PurchaseProductDto }) product: PurchaseProductDto;
-  @ApiProperty({ type: () => ShipmentEntity, description: 'Con pickupRider / dropoffRider' }) shipment: ShipmentEntity;
+  @ApiProperty({ type: () => ShipmentEntity, nullable: true, description: 'Envío de plataforma con pickupRider / dropoffRider' }) shipment: ShipmentEntity | null;
   @ApiProperty({ type: () => IntentSummaryDto, description: 'Resumen del QR del checkout (para agrupar por compra)' }) paymentIntent: IntentSummaryDto;
   @ApiProperty({ type: () => ReviewMiniDto, nullable: true, description: 'Mi reseña de esta orden, si ya la dejé' }) review: ReviewMiniDto | null;
 }
@@ -407,7 +404,7 @@ class OrderBuyerDto {
 export class OrderDetailDto extends OrderTicketEntity {
   @ApiProperty({ type: () => OrderProductDto }) product: OrderProductDto;
   @ApiProperty({ type: () => OrderBuyerDto }) buyer: OrderBuyerDto;
-  @ApiProperty({ type: () => ShipmentEntity, description: 'Con pickupRider / dropoffRider ({ id, displayName, phone, vehicleType, licensePlate })' }) shipment: ShipmentEntity;
+  @ApiProperty({ type: () => ShipmentEntity, nullable: true, description: 'Envío de plataforma con pickupRider / dropoffRider ({ id, displayName, phone, vehicleType, licensePlate })' }) shipment: ShipmentEntity | null;
   @ApiProperty({ type: () => PaymentIntentEntity, description: 'qrCodeUrl solo para el comprador' }) paymentIntent: PaymentIntentEntity;
   @ApiProperty({ type: () => UserNameDto, nullable: true, description: 'Quién marcó la orden lista' }) readyBy: UserNameDto | null;
 }
@@ -732,7 +729,13 @@ export class StoreProfileDto extends StoreBaseDto {
   @ApiProperty({ type: String, nullable: true, example: null }) autoReplyTemplate: string | null;
 }
 
+export class StoreFollowStatusDto {
+  @ApiProperty({ example: true }) isFollowing: boolean;
+  @ApiProperty({ example: 123 }) followersCount: number;
+}
+
 export class PublicStoreDto extends StoreBaseDto {
+  @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ example: true, description: 'KYC aprobado (identidad verificada)' }) isVerified: boolean;
   @ApiProperty({ example: 4.6 }) averageRating: number;
   @ApiProperty({ example: 25 }) totalReviews: number;

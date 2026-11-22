@@ -41,3 +41,18 @@ describe('Final live stats', () => {
     expect(realtime.emitToStore).toHaveBeenCalledWith(live.sellerId, 'live.ended', { liveId: live.id });
   });
 });
+
+it('rejects a livePrice above the configured product maximum', async () => {
+  const prisma = {
+    sellerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'seller-1' }) },
+    live: { findUnique: jest.fn().mockResolvedValue({ sellerId: 'seller-1', status: LiveStatus.SCHEDULED }) },
+    product: { findMany: jest.fn().mockResolvedValue([{ id: 'product-1', price: 40000 }]) },
+    appSetting: { findUnique: jest.fn().mockResolvedValue(null) },
+    $transaction: jest.fn(),
+  };
+  const service = new LivesService(prisma as never, {} as never);
+  await expect(service.setCatalog('user-1', 'live-1', {
+    items: [{ productId: 'product-1', livePrice: 30000.01 }],
+  })).rejects.toThrow('El precio máximo por producto es 30.000 Bs');
+  expect(prisma.$transaction).not.toHaveBeenCalled();
+});

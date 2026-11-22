@@ -1,3 +1,4 @@
+import { DeliveryEnabledGuard } from '../config/delivery-enabled.guard';
 import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOkResponse, ApiCreatedResponse } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
@@ -15,7 +16,7 @@ const NOT_RIDER = ['No eres repartidor', 'Tu cuenta de repartidor aún no está 
 
 @ApiTags('Delivery (repartidores)')
 @Controller('delivery')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(DeliveryEnabledGuard, JwtAuthGuard, RolesGuard)
 @Roles(Role.DELIVERY)
 export class DeliveryController {
   constructor(

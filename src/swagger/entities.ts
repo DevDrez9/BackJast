@@ -6,6 +6,7 @@ import {
   ChatStage,
   DeliveryStatus,
   DeliveryType,
+  FulfillmentMode,
   IntentStatus,
   PaymentPurpose,
   KycStatus,
@@ -18,7 +19,6 @@ import {
   SupportEntityType,
   SupportTicketStatus,
   FeaturedTarget,
-  PlacementStatus,
   DevicePlatform,
   RiderType,
 } from '@prisma/client';
@@ -369,6 +369,11 @@ export class ShipmentEntity {
 }
 
 export class OrderTicketEntity {
+  @ApiProperty({ enum: FulfillmentMode }) fulfillmentMode: FulfillmentMode;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) sellerDeliveredAt: string | null;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) buyerConfirmedAt: string | null;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) sellerNotDeliveredAt: string | null;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) reviewRequestedAt: string | null;
   @ApiProperty({ example: UUID }) id: string;
   @ApiProperty(DECIMAL('200', 'Solo el producto: precio efectivo × cantidad. El envío está en shipment')) totalAmount: string;
   @ApiProperty({ example: 2 }) quantity: number;
@@ -385,11 +390,11 @@ export class OrderTicketEntity {
   @ApiProperty({ type: String, nullable: true, example: null, description: 'User.id de quien marcó la orden lista (dueño o encargado)' }) readyById: string | null;
   @ApiProperty({ type: String, format: 'date-time', nullable: true }) pickedUpAt: string | null;
   @ApiProperty({ example: UUID, description: 'QR con el que se paga (compartido por todo el checkout)' }) paymentIntentId: string;
-  @ApiProperty({ example: UUID }) shipmentId: string;
+  @ApiProperty({ type: String, nullable: true, example: UUID }) shipmentId: string | null;
   @ApiProperty({ example: UUID, description: 'BuyerProfile.id' }) buyerId: string;
   @ApiProperty({ example: UUID }) productId: string;
   @ApiProperty({ type: String, nullable: true, example: null, description: 'Oferta aplicada al precio (si había una activa al comprar)' }) offerId: string | null;
-  @ApiProperty(DECIMAL('1', 'Tarifa de servicio: 1 en la primera orden de cada producto del checkout, 0 en las demás')) serviceFeeAmount: string;
+  @ApiProperty(DECIMAL('2', 'Tarifa por tienda en la primera orden de esa tienda dentro del checkout')) serviceFeeAmount: string;
   @ApiProperty({ type: String, nullable: true, example: null, description: 'Depósito donde está el paquete (estándar)' }) warehouseId: string | null;
   @ApiProperty({ type: String, nullable: true, example: 'LPZ-SOP-1A2B3C', description: 'Estante en el depósito' }) shelfCode: string | null;
   @ApiProperty({ type: String, format: 'date-time', nullable: true, example: null }) receivedAtWarehouseAt: string | null;
@@ -451,13 +456,15 @@ export class ChatSessionEntity {
 
 export class MessageEntity {
   @ApiProperty({ example: UUID }) id: string;
-  @ApiProperty({ example: 'Hola, ¿sigue disponible?', description: 'Si flaggedByFilter=true el contenido real se reemplaza por "[MENSAJE OCULTO: Infracción de políticas de seguridad detectada]"' })
+  @ApiProperty({ example: 'Hola, ¿sigue disponible?', description: 'Los datos de contacto detectados se reemplazan por •••' })
   content: string;
   @ApiProperty({ example: false }) flaggedByFilter: boolean;
+  @ApiPropertyOptional({ example: true }) showDisclaimer?: boolean;
+  @ApiProperty({ type: Object, nullable: true }) meta: Record<string, unknown> | null;
   @ApiProperty({ example: DATE }) createdAt: string;
   @ApiProperty({ example: UUID }) chatSessionId: string;
   @ApiProperty({ type: String, nullable: true, example: UUID, description: 'User.id del remitente (null en AUTO_REPLY)' }) senderId: string | null;
-  @ApiProperty({ enum: ['BUYER', 'SELLER', 'STAFF', 'AUTO_REPLY', 'SYSTEM'], example: 'BUYER', description: 'AUTO_REPLY = respuesta automática (senderId null)' }) kind: string;
+  @ApiProperty({ enum: ['BUYER', 'SELLER', 'STAFF', 'AUTO_REPLY', 'SYSTEM', 'LOCATION'], example: 'BUYER', description: 'AUTO_REPLY = respuesta automática (senderId null)' }) kind: string;
   @ApiProperty({ type: Number, nullable: true, example: 95, description: 'Segundos que tardó la tienda en responder (solo respuestas que atendieron una cola del comprador)' }) responseTimeSec: number | null;
 }
 

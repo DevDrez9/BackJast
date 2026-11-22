@@ -10,6 +10,12 @@ import { ProductStatus } from '@prisma/client';
 import { CheckoutService } from '../orders/checkout.service';
 
 describe('CartService', () => {
+  const originalDelivery = process.env.DELIVERY_ENABLED;
+  beforeAll(() => { process.env.DELIVERY_ENABLED = 'true'; });
+  afterAll(() => {
+    if (originalDelivery === undefined) delete process.env.DELIVERY_ENABLED;
+    else process.env.DELIVERY_ENABLED = originalDelivery;
+  });
   let service: CartService;
   let prisma: any;
   let payments: any;

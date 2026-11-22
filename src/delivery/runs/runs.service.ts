@@ -326,6 +326,8 @@ export class RunsService {
       include: { pickupStop: { include: { run: true } }, shipment: true, product: { select: { title: true, sellerId: true } } },
     });
     if (!order) throw new NotFoundException('Orden no encontrada');
+    if (!order.shipmentId || !order.shipment) throw new BadRequestException('La orden no tiene envío por la app');
+    const { shipmentId } = order;
     const stop = order.pickupStop;
     if (!stop || stop.run.riderId !== profileId) throw new ForbiddenException('Este paquete no está en tu ruta de recojo');
     if (stop.run.status === RunStatus.ASSIGNED) {
@@ -343,7 +345,7 @@ export class RunsService {
       });
       if (!res.count) throw new BadRequestException('La orden ya fue recogida o no está lista');
       await this.custody.record(
-        { type: CustodyEventType.STORE_PICKUP, shipmentId: order.shipmentId, orderId, actorUserId, runId: stop.runId, method, lat: coords.lat, lng: coords.lng },
+        { type: CustodyEventType.STORE_PICKUP, shipmentId, orderId, actorUserId, runId: stop.runId, method, lat: coords.lat, lng: coords.lng },
         tx,
       );
       await tx.runStop.updateMany({ where: { id: stop.id, status: StopStatus.PENDING }, data: { status: StopStatus.ARRIVED, arrivedAt: now } });
@@ -360,7 +362,7 @@ export class RunsService {
         await this.notify(uid, 'Pedido recogido', `El repartidor recogió "${order.product.title}". Va al depósito.`, `/orders/${orderId}`);
       }
     }
-    await emitShipmentUpdated(this.prisma, this.realtime, order.shipmentId);
+    await emitShipmentUpdated(this.prisma, this.realtime, shipmentId);
     if (stopDone) await this.refreshEtas(stop.runId);
     return { runId: stop.runId, stopId: stop.id, stopDone, message: stopDone ? 'Todos los pedidos de esta tienda recogidos' : 'Pedido recogido' };
   }
@@ -372,9 +374,11 @@ export class RunsService {
   async loadPackage(profileId: string, actorUserId: string, orderId: string, method: HandoffMethod, coords: Coords = {}) {
     const order = await this.prisma.orderTicket.findUnique({ where: { id: orderId }, include: { shipment: true } });
     if (!order) throw new NotFoundException('Orden no encontrada');
+    if (!order.shipmentId || !order.shipment) throw new BadRequestException('La orden no tiene envío por la app');
+    const { shipmentId, shipment } = order;
     const stop = await this.prisma.runStop.findFirst({
       where: {
-        shipmentId: order.shipmentId,
+        shipmentId,
         type: StopType.BUYER_DROPOFF,
         status: { in: OPEN_STOP },
         run: { riderId: profileId, type: RunType.DELIVERY, status: { in: ACTIVE_RUN_STATUSES } },
@@ -382,7 +386,6 @@ export class RunsService {
       include: { run: true },
     });
     if (!stop) throw new ForbiddenException('Este paquete no está en tu ruta de entrega');
-    const shipment = order.shipment;
     const fromStatus = shipment.isIntercity ? DeliveryStatus.AT_DEST_CITY : DeliveryStatus.AT_WAREHOUSE;
     if (shipment.status !== fromStatus) throw new BadRequestException('El envío no está listo en el depósito');
     if (order.paymentStatus !== PaymentStatus.HELD_IN_ESCROW) throw new BadRequestException('La orden no está pagada o está en disputa');

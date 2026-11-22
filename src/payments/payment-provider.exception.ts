@@ -23,6 +23,7 @@ export class PaymentProviderException extends HttpException {
     public readonly operation: PaymentProviderOperation,
     public readonly providerMessage?: string,
     public readonly providerStatus?: number,
+    public readonly rejected = false,
   ) {
     super(
       {

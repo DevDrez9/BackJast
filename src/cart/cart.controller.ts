@@ -112,7 +112,7 @@ export class CartController {
     summary: 'Checkout del carrito: un solo QR con todo (productos + envío)',
     description:
       'Todo o nada: valida cada producto, agrupa los ítems por zona de reparto de la tienda (un envío por zona de origen; La Paz y El Alto son la misma zona), calcula el envío ' +
-      '(costo fijo de delivery + recargo interciudad si corresponde), reserva stock y genera UN QR por el total (vence en 15 min). ' +
+      '(costo fijo de delivery + recargo interciudad si corresponde), reserva stock y genera un QR por el total. Con entrega coordinada envía {} sin addressId ni deliveryType. El QR vence por defecto en cinco minutos. ' +
       'Con `deliveryType=PRIORITY` todos los envíos usan la tarifa prioritaria (solo envíos locales) y quedan con `shipments[].deliveryType=PRIORITY`. ' +
       'Si algo falla no se crea ninguna orden y el error dice qué producto revisar. Los ítems comprados se quitan del carrito.\n\n' +
       'El front muestra `qrData.qrImageBase64` (o `paymentIntent.qrCodeUrl`) y consulta `GET /orders/:id` hasta ver paymentStatus=HELD_IN_ESCROW. ' +

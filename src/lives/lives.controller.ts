@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiExcludeController, ApiTags } from '@nestjs/swagger';
-import { SkipThrottle } from '@nestjs/throttler';
+import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { Role } from '@prisma/client';
 import type { Request } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -9,6 +9,8 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { ApiEndpoint } from '../swagger';
+import { LiveProgrammingService } from './live-programming.service';
+import { CreateLiveScheduleDto, UpdateLiveScheduleDto } from './dto/live-schedule.dto';
 import { OptionalJwtAuthGuard } from './optional-jwt.guard';
 import { LivesService, MSG_ALREADY_LIVE, MSG_LIVE_NOT_ON_AIR, MSG_LIVE_PRICE_HIGHER, MSG_LIVE_PRODUCT_NOT_OWNED, MSG_PRODUCT_NOT_IN_CATALOG } from './lives.service';
 import { CoinsService, MSG_INSUFFICIENT_COINS } from './coins.service';
@@ -29,6 +31,7 @@ import {
   PinLiveProductDto,
   PurchaseCoinsDto,
   RecommendedLivesQueryDto,
+  RecommendationEventDto,
   SendGiftDto,
   SetLiveCatalogDto,
   UpdateCoinPackageDto,
@@ -48,16 +51,18 @@ export class LivesController {
     private readonly lives: LivesService,
     private readonly gifts: GiftsService,
     private readonly payouts: GiftPayoutsService,
+    private readonly programming: LiveProgrammingService,
   ) {}
 
   @Get()
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiEndpoint({
     summary: 'Lives EN VIVO, programados o terminados',
     description: 'Por defecto los EN VIVO (más vistos primero). `status=SCHEDULED` = próximos (fecha ascendente). `q` busca en título, tags, tienda y productos del catálogo.',
     validation: true,
   })
-  list(@Query() query: ListLivesQueryDto) {
-    return this.lives.list(query);
+  list(@Query() query: ListLivesQueryDto, @CurrentUser() user?: { userId: string }) {
+    return this.lives.list(query, { userId: user?.userId });
   }
 
   @Get('recommended')
@@ -65,12 +70,69 @@ export class LivesController {
   @ApiEndpoint({
     summary: 'Lives recomendados (parecidos a lo que busca)',
     description:
-      'Lives EN VIVO ordenados por coincidencia con `interests` (búsquedas recientes que guarda la app, separadas por coma) y, con sesión, con las categorías de sus favoritos y compras. ' +
-      'Sin coincidencias devuelve los más vistos (`matchedInterests: false`). Token opcional.',
+      '`section=live` ordena los lives en curso y `section=upcoming` los programados en las próximas 24 horas. ' +
+      'Con sesión se usan las señales del usuario. Para invitados se acepta `interests`. Cada ítem incluye `reason` y `matchedInterests`. ',
     validation: true,
   })
   recommended(@CurrentUser() user: any, @Query() query: RecommendedLivesQueryDto) {
     return this.lives.recommended(userIdOf(user), query);
+  }
+
+  @Post('recommended/events')
+  @HttpCode(200)
+  @UseGuards(OptionalJwtAuthGuard)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  recommendationEvent(@Body() dto: RecommendationEventDto, @CurrentUser() user?: { userId: string }) {
+    return this.lives.recordRecommendation(dto, user?.userId);
+  }
+
+  @Get('schedules')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SELLER)
+  schedules(@CurrentUser() user: { userId: string }) {
+    return this.programming.schedules(user.userId);
+  }
+
+  @Post('schedules')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SELLER)
+  createSchedule(@CurrentUser() user: { userId: string }, @Body() dto: CreateLiveScheduleDto) {
+    return this.programming.createSchedule(user.userId, dto);
+  }
+
+  @Patch('schedules/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SELLER)
+  updateSchedule(@CurrentUser() user: { userId: string }, @Param('id', uuid) id: string, @Body() dto: UpdateLiveScheduleDto) {
+    return this.programming.updateSchedule(user.userId, id, dto);
+  }
+
+  @Delete('schedules/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SELLER)
+  deleteSchedule(@CurrentUser() user: { userId: string }, @Param('id', uuid) id: string) {
+    return this.programming.updateSchedule(user.userId, id, {}, true);
+  }
+
+  @Post(':id/remind')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard)
+  remind(@CurrentUser() user: { userId: string }, @Param('id', uuid) id: string) {
+    return this.programming.remind(user.userId, id, true);
+  }
+
+  @Delete(':id/remind')
+  @UseGuards(JwtAuthGuard)
+  unremind(@CurrentUser() user: { userId: string }, @Param('id', uuid) id: string) {
+    return this.programming.remind(user.userId, id, false);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SELLER)
+  cancel(@CurrentUser() user: { userId: string }, @Param('id', uuid) id: string, @Body() dto: EndLiveDto) {
+    return this.lives.cancel(user.userId, id, dto);
   }
 
   @Get('gifts')
@@ -93,7 +155,7 @@ export class LivesController {
   @ApiEndpoint({
     summary: 'Ganancias de regalos y ventas pagadas de mis lives',
     description: '`pending` = regalos todavía no asignados a un depósito. `processing` / `paid` / `failed` = depósitos. ' +
-      '`nextPayoutAt` es la fecha ISO del próximo lunes a las 09:00 (Bolivia) en que los regalos pendientes cumplirán `holdHours` y sumarán al menos `minimumBs`, o null si el saldo actual no alcanza. ' +
+      '`available` es el saldo que cumplió la retención. `canWithdraw` indica si puede retirarse y `missingBs` cuánto falta para el mínimo. ' +
       '`sales` contiene `totalBs` (decimal como string), `orders` y `byLive` (filas con `liveId`, `title`, `orders` y `totalBs`).',
     auth: ['SELLER'],
   })
@@ -101,12 +163,20 @@ export class LivesController {
     return this.payouts.earnings(user.userId);
   }
 
+  @Post('me/earnings/withdraw')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SELLER)
+  @ApiEndpoint({ summary: 'Retirar todo el saldo disponible de regalos', auth: ['SELLER'] })
+  withdraw(@CurrentUser() user: { userId: string }) {
+    return this.payouts.withdraw(user.userId);
+  }
+
   @Post()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.SELLER)
   @ApiEndpoint({
     summary: 'Crear (programar) un live',
-    description: 'Todas las tiendas pueden hacer lives, sin plan ni límite. Queda SCHEDULED hasta POST /lives/:id/start.',
+    description: 'Requiere el mínimo de seguidores. Queda SCHEDULED hasta POST /lives/:id/start.',
     auth: ['SELLER'],
     validation: true,
     errors: { 400: [MSG_LIVE_PRODUCT_NOT_OWNED, 'La fecha programada ya pasó'], 403: 'Necesitas una tienda para hacer lives' },
@@ -274,9 +344,11 @@ export class LivesAdminController {
     private readonly gifts: GiftsService,
     private readonly coins: CoinsService,
     private readonly payouts: GiftPayoutsService,
+    private readonly programming: LiveProgrammingService,
   ) {}
 
   @Get()
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiEndpoint({ summary: 'Todos los lives (filtro opcional por status)', auth: ['ADMIN'], validation: true })
   list(@Query() query: ListLivesQueryDto) {
     return this.lives.list(query, { anyStatus: !query.status });
@@ -356,13 +428,6 @@ export class LivesAdminController {
   @ApiEndpoint({ summary: 'Pagos de regalos a tiendas y totales (plataforma / tiendas)', auth: ['ADMIN'], validation: true })
   giftPayouts(@Query() query: GiftPayoutsQueryDto) {
     return this.payouts.adminList(query);
-  }
-
-  @Post('gift-payouts/run')
-  @HttpCode(200)
-  @ApiEndpoint({ summary: 'Correr ahora el pago semanal de regalos', auth: ['ADMIN'] })
-  runPayouts() {
-    return this.payouts.run();
   }
 
   @Post('gift-payouts/:id/retry')

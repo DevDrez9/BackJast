@@ -39,6 +39,22 @@ describe('PaymentsService', () => {
     service = module.get<PaymentsService>(PaymentsService);
   });
 
+  it.each([['checkout', 5], ['coins', 10], ['featured', 10], ['subscription', 10]] as const)(
+    'aplica el TTL por defecto para %s en la pasarela',
+    async (purpose, expirationMinutes) => {
+      httpService.post.mockReturnValue(of({ data: { estado: 'EXITO', datos: {} } }));
+      await service.generateQr(100, 'intent', 'Pago', purpose);
+      expect(httpService.post).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ expirationMinutes }), expect.any(Object));
+    },
+  );
+
+  it('aplica el TTL de AppSetting cuando está configurado', async () => {
+    prismaService.appSetting = { findUnique: jest.fn().mockResolvedValue({ value: { featured: 23 } }) };
+    httpService.post.mockReturnValue(of({ data: { estado: 'EXITO', datos: {} } }));
+    await service.generateQr(100, 'intent', 'Pago', 'featured');
+    expect(httpService.post).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ expirationMinutes: 23 }), expect.any(Object));
+  });
+
   it('should generate QR successfully', async () => {
     httpService.post.mockReturnValue(of({ data: { estado: 'EXITO', datos: { qr: 'mock-qr' } } }));
     const result = await service.generateQr(100, 'txn-1', 'desc');
@@ -102,16 +118,16 @@ describe('PaymentsService · PAYMENT_PROVIDER=fake', () => {
 
   afterEach(() => jest.useRealTimers());
 
-  it('genera un QR PNG de prueba sin llamar a la pasarela y vence en 15 min', async () => {
+  it('genera un QR PNG de prueba sin llamar a la pasarela y vence en 5 min', async () => {
     const { service, httpService } = build({ PAYMENT_PROVIDER: 'fake' });
     const before = Date.now();
     const qr = await service.generateQr(266, 'intent-1', 'Pago');
     expect(httpService.post).not.toHaveBeenCalled();
     expect(qr.qrImageBase64).toMatch(/^data:image\/png;base64,/);
     const exp = new Date(qr.expirationDate).getTime();
-    expect(exp - before).toBeGreaterThanOrEqual(14 * 60_000);
-    expect(exp - before).toBeLessThanOrEqual(16 * 60_000);
-  });
+    expect(exp - before).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(exp - Date.now()).toBeLessThanOrEqual(5 * 60_000);
+  }, 20_000);
 
   it('el reembolso responde OK sin llamar a la pasarela', async () => {
     const { service, httpService } = build({ PAYMENT_PROVIDER: 'fake' });

@@ -1,3 +1,4 @@
+import { isExpiredSuspension } from './jwt.strategy';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PassportStrategy } from '@nestjs/passport';
 import { Injectable, UnauthorizedException } from '@nestjs/common';
@@ -23,7 +24,7 @@ export class Jwt2faStrategy extends PassportStrategy(Strategy, 'jwt-2fa') {
       where: { id: payload.sub }
     });
     
-    if (!user || user.status !== 'ACTIVE') {
+    if (!user || (user.status !== 'ACTIVE' && !isExpiredSuspension(user))) {
       throw new UnauthorizedException('Usuario bloqueado o inexistente');
     }
 

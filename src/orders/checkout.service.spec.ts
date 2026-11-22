@@ -1,10 +1,11 @@
+import { LiveStockEventsService } from '../lives/live-stock-events.service';
 import { ProductCacheService } from '../products/product-cache.service';
 import type { Cache } from 'cache-manager';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PaymentProviderException } from '../payments/payment-provider.exception';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { CheckoutService, MSG_PRIORITY_SINGLE_STORE, assignServiceFees } from './checkout.service';
+import { CheckoutService, MSG_PRIORITY_SINGLE_STORE } from './checkout.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaymentIntentsService } from '../payments/payment-intents.service';
 import { OffersService } from '../offers/offers.service';
@@ -19,7 +20,14 @@ import { zoneKey } from '../delivery/zones';
  * reserva stock de forma atómica y revierte todo si algo falla.
  */
 describe('CheckoutService', () => {
+  const originalDelivery = process.env.DELIVERY_ENABLED;
+  beforeAll(() => { process.env.DELIVERY_ENABLED = "true"; });
+  afterAll(() => {
+    if (originalDelivery === undefined) delete process.env.DELIVERY_ENABLED;
+    else process.env.DELIVERY_ENABLED = originalDelivery;
+  });
   let service: CheckoutService;
+  const liveRequest = jest.fn();
   let prisma: any;
   let intents: any;
   let offers: any;
@@ -101,7 +109,7 @@ describe('CheckoutService', () => {
           Promise.resolve({
             ...data,
             status: 'AWAITING_PAYMENT',
-            shipments: data.shipments.create,
+            shipments: data.shipments?.create ?? [],
             orders: data.orders.create,
           }),
         ),
@@ -109,13 +117,19 @@ describe('CheckoutService', () => {
     };
     prisma.$transaction = jest.fn().mockImplementation(async (cb: any) => cb(prisma));
 
-    intents = { generateQr: jest.fn().mockResolvedValue({ qrCodeUrl: 'data:qr', qrExpiresAt: new Date(), raw: { qrImageBase64: 'data:qr' } }) };
+    intents = { scheduleRelease: jest.fn(), generateQr: jest.fn().mockResolvedValue({ qrCodeUrl: 'data:qr', qrExpiresAt: new Date(), raw: { qrImageBase64: 'data:qr' } }) };
     offers = { getActiveOfferForProduct: jest.fn().mockResolvedValue(null), computeEffectivePrice: jest.fn(), applyOfferSale: jest.fn() };
     pricing = { quote: jest.fn().mockResolvedValue(quote(15)) };
 
+    liveRequest.mockReset();
+    const stockEvents = new LiveStockEventsService({
+      live: { findUnique: async () => ({ status: 'LIVE', roomId: 'room' }) },
+      product: { findUnique: async () => ({ stockAvailable: 0, stockReserved: 1 }) },
+    } as never, { configured: true, request: liveRequest } as never);
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CheckoutService,
+        { provide: LiveStockEventsService, useValue: stockEvents },
         { provide: ProductCacheService, useValue: new ProductCacheService({ del: deleteDetail } as unknown as Cache) },
         { provide: PrismaService, useValue: prisma },
         { provide: PaymentIntentsService, useValue: intents },
@@ -129,6 +143,44 @@ describe('CheckoutService', () => {
     service = module.get(CheckoutService);
   });
 
+  it.each([1, 2])('cotiza y compra sin dirección para %i tiendas', async (stores) => {
+    process.env.DELIVERY_ENABLED = 'false';
+    try {
+      const items = Array.from({ length: stores }, (_, i) => ({ productId: 'p' + i, quantity: 1 }));
+      prisma.product.findMany.mockResolvedValue(items.map(({ productId }, i) =>
+        product(productId, '100', seller('s' + i, 'La Paz', 'LA_PAZ', { pickupZoneId: null }))));
+      const quote = await service.quote('user1', items);
+      expect(quote).toMatchObject({ fulfillmentMode: 'COORDINATED', deliveryType: null, canCheckout: true, shipments: [] });
+      expect(quote.stores).toHaveLength(stores);
+      expect(quote.totalAmount.toString()).toBe(String(stores * 102));
+      const checkout = await service.checkout('user1', items);
+      expect(checkout).toMatchObject({ fulfillmentMode: 'COORDINATED', shipments: [] });
+      expect(checkout.orders).toHaveLength(stores);
+      for (const order of checkout.orders) {
+        expect(order).toMatchObject({ fulfillmentMode: 'COORDINATED', shipmentId: null });
+        expect(order.serviceFeeAmount.toString()).toBe('2');
+      }
+      expect(checkout.paymentIntent.deliveryAmount.toString()).toBe('0');
+      expect(prisma.buyerAddress.findUnique).not.toHaveBeenCalled();
+      expect(pricing.quote).not.toHaveBeenCalled();
+      expect(intents.scheduleRelease).toHaveBeenCalledWith(checkout.paymentIntent.id, expect.any(Date));
+    } finally {
+      process.env.DELIVERY_ENABLED = 'true';
+    }
+  });
+
+  it('publica la reserva en el live aunque microlive falle', async () => {
+    prisma.product.findMany.mockResolvedValue([product('p1', '100', seller('s1', 'La Paz'))]);
+    prisma.liveProduct = { findFirst: jest.fn().mockResolvedValue({ livePrice: 90, live: { status: 'LIVE', sellerId: 's1' } }) };
+    liveRequest.mockRejectedValueOnce(new Error('timeout'));
+    await expect(service.checkout('user1', [{ productId: 'p1', quantity: 1, liveId: 'live' }], 'addr1'))
+      .resolves.toMatchObject({ orders: [{ liveId: 'live' }] });
+    expect(liveRequest).toHaveBeenCalledWith('POST', '/v1/rooms/room/events', expect.objectContaining({
+      event: 'live.product.stock',
+      payload: { liveId: 'live', productId: 'p1', stockAvailable: 0, reserved: 1 },
+    }));
+  });
+
   it('un producto local: total = producto + costo fijo de delivery, un solo QR', async () => {
     prisma.product.findMany.mockResolvedValue([product('p1', '100', seller('s1', 'La Paz'))]);
 
@@ -137,11 +189,11 @@ describe('CheckoutService', () => {
     expect(deleteDetail).toHaveBeenCalledWith('/products/p1');
     expect(deleteDetail.mock.invocationCallOrder[0]).toBeGreaterThan(prisma.product.updateMany.mock.invocationCallOrder[0]);
     expect(intents.generateQr).toHaveBeenCalledTimes(1);
-    expect(intents.generateQr.mock.calls[0][1].toString()).toBe('216'); // 200 + 15 envío + 1 tarifa de servicio
+    expect(intents.generateQr.mock.calls[0][1].toString()).toBe('217'); // 200 + 15 envío + 1 tarifa de servicio
     expect(res.paymentIntent.itemsAmount.toString()).toBe('200');
     expect(res.paymentIntent.deliveryAmount.toString()).toBe('15');
     expect(res.orders).toHaveLength(1);
-    expect(res.paymentIntent.serviceFeeAmount.toString()).toBe('1');
+    expect(res.paymentIntent.serviceFeeAmount.toString()).toBe('2');
     expect(res.orders[0].totalAmount.toString()).toBe('200'); // la orden NO incluye el envío ni la tarifa
     expect(res.shipments).toHaveLength(1);
   });
@@ -157,7 +209,7 @@ describe('CheckoutService', () => {
     expect(pricing.quote).toHaveBeenCalledTimes(1);
     expect(res.shipments).toHaveLength(1);
     expect(res.orders.every((o: any) => o.shipmentId === res.shipments[0].id)).toBe(true);
-    expect(res.paymentIntent.totalAmount.toString()).toBe('167'); // 150 + 15 + 2 productos × 1
+    expect(res.paymentIntent.totalAmount.toString()).toBe('169'); // 150 + 15 + 2 productos × 1
   });
 
   it('La Paz y El Alto son la misma zona: un solo envío, con la tarifa más alta de sus ciudades', async () => {
@@ -173,7 +225,7 @@ describe('CheckoutService', () => {
     expect(res.shipments[0].originZone).toBe('LA_PAZ:la paz el alto');
     expect(res.shipments[0].destZone).toBe('LA_PAZ:la paz el alto');
     expect(res.paymentIntent.deliveryAmount.toString()).toBe('18');
-    expect(res.paymentIntent.totalAmount.toString()).toBe('170');
+    expect(res.paymentIntent.totalAmount.toString()).toBe('172');
   });
 
   it('guarda la oferta aplicada en la orden (para devolver el cupo si el QR vence)', async () => {
@@ -203,7 +255,7 @@ describe('CheckoutService', () => {
     expect(inter.originCity).toBe('Cochabamba');
     expect(inter.intercityFee.toString()).toBe('35');
     expect(res.paymentIntent.deliveryAmount.toString()).toBe('65');
-    expect(res.paymentIntent.totalAmount.toString()).toBe('247');
+    expect(res.paymentIntent.totalAmount.toString()).toBe('249');
   });
 
   it('aplica la oferta activa al precio de la orden y registra la venta de la oferta en la transacción', async () => {
@@ -346,7 +398,7 @@ describe('CheckoutService', () => {
     pricing.quote.mockResolvedValue(quote(12.5));
     const res: any = await service.checkout('user1', [{ productId: 'p1', quantity: 3 }], 'addr1');
     expect(res.paymentIntent.itemsAmount.toString()).toBe('99.99');
-    expect(res.paymentIntent.totalAmount.toString()).toBe('113.49');
+    expect(res.paymentIntent.totalAmount.toString()).toBe('114.49');
   });
 
   describe('tallas (stock único por producto)', () => {
@@ -393,7 +445,7 @@ describe('CheckoutService', () => {
     it('congela en la orden el % de comisión del plan de la tienda', async () => {
       prisma.product.findMany.mockResolvedValue([sized()]);
       const res: any = await service.checkout('user1', [{ productId: 'p1', quantity: 1, size: 'S' }], 'addr1');
-      expect(res.orders[0].commissionPercentage.toString()).toBe('5');
+      expect(res.orders[0].commissionPercentage.toString()).toBe('0');
     });
   });
 
@@ -407,8 +459,8 @@ describe('CheckoutService', () => {
       expect(prisma.paymentIntent.create).not.toHaveBeenCalled();
       expect(res.itemsAmount.toString()).toBe('200');
       expect(res.deliveryAmount.toString()).toBe('15');
-      expect(res.serviceFeeAmount.toString()).toBe('1');
-      expect(res.totalAmount.toString()).toBe('216');
+      expect(res.serviceFeeAmount.toString()).toBe('2');
+      expect(res.totalAmount.toString()).toBe('217');
       expect(res.shipments).toHaveLength(1);
       expect(res.shipments[0]).toEqual(expect.objectContaining({ originCity: 'La Paz', destCity: 'La Paz', isIntercity: false, sellerIds: ['s1'] }));
       expect(res.errors).toEqual([]);
@@ -440,7 +492,7 @@ describe('CheckoutService', () => {
       expect(res.items.map((i: any) => i.productId)).toEqual(['p1']);
       expect(res.errors.map((e: any) => e.productId).sort()).toEqual(['nope', 'p2', 'p3']);
       expect(res.errors.find((e: any) => e.productId === 'p2').message).toContain('ubicación de recojo');
-      expect(res.totalAmount.toString()).toBe('116'); // solo p1: 100 + 15 + 1
+      expect(res.totalAmount.toString()).toBe('117'); // solo p1: 100 + 15 + 2
       expect(res.canCheckout).toBe(false);
     });
 
@@ -453,7 +505,7 @@ describe('CheckoutService', () => {
       const res: any = await service.quote('user1', [{ productId: 'p1', quantity: 1 }, { productId: 'p2', quantity: 1 }], 'addr1');
       expect(res.errors).toEqual([{ productId: 'p2', size: null, message: 'No hay envíos disponibles entre estas ciudades' }]);
       expect(res.shipments).toHaveLength(1);
-      expect(res.totalAmount.toString()).toBe('116');
+      expect(res.totalAmount.toString()).toBe('117');
     });
 
     it('la dirección debe ser del comprador', async () => {
@@ -482,7 +534,7 @@ describe('CheckoutService', () => {
       const res: any = await service.checkout('user1', [{ productId: 'p1', quantity: 1 }], 'addr1');
       expect(pricing.quote.mock.calls[0][2]).toBe('STANDARD');
       expect(res.shipments[0].deliveryType).toBe('STANDARD');
-      expect(intents.generateQr.mock.calls[0][1].toString()).toBe('116');
+      expect(intents.generateQr.mock.calls[0][1].toString()).toBe('117');
     });
 
     it('PRIORITY: el QR cobra productos + tarifa prioritaria y el envío queda marcado', async () => {
@@ -491,11 +543,11 @@ describe('CheckoutService', () => {
 
       expect(pricing.quote.mock.calls[0][2]).toBe('PRIORITY');
       expect(intents.generateQr).toHaveBeenCalledTimes(1);
-      expect(intents.generateQr.mock.calls[0][1].toString()).toBe('226');
+      expect(intents.generateQr.mock.calls[0][1].toString()).toBe('227');
       expect(intents.generateQr.mock.calls[0][2]).toContain('envío prioritario');
       expect(res.paymentIntent.itemsAmount.toString()).toBe('200');
       expect(res.paymentIntent.deliveryAmount.toString()).toBe('25');
-      expect(res.paymentIntent.totalAmount.toString()).toBe('226');
+      expect(res.paymentIntent.totalAmount.toString()).toBe('227');
       expect(res.shipments).toHaveLength(1);
       expect(res.shipments[0].deliveryType).toBe('PRIORITY');
       expect(res.shipments[0].deliveryFee.toString()).toBe('25');
@@ -577,13 +629,13 @@ describe('CheckoutService', () => {
       const res: any = await service.quote('user1', [{ productId: 'p1', quantity: 1 }], 'addr1');
       expect(res.deliveryType).toBe('STANDARD');
       expect(res.deliveryError).toBeNull();
-      expect(res.totalAmount.toString()).toBe('116');
+      expect(res.totalAmount.toString()).toBe('117');
       const [std, prio] = res.deliveryOptions;
       expect(std).toEqual(expect.objectContaining({ type: 'STANDARD', available: true, reason: null }));
       expect(std.deliveryAmount.toString()).toBe('15');
       expect(prio).toEqual(expect.objectContaining({ type: 'PRIORITY', available: true, reason: null }));
       expect(prio.deliveryAmount.toString()).toBe('25');
-      expect(prio.totalAmount.toString()).toBe('126');
+      expect(prio.totalAmount.toString()).toBe('127');
       expect(res.canCheckout).toBe(true);
     });
 
@@ -605,7 +657,7 @@ describe('CheckoutService', () => {
       expect(res.errors).toEqual([]);
       expect(res.deliveryType).toBe('STANDARD');
       expect(res.deliveryError).toContain('solo está disponible para envíos dentro de la misma ciudad');
-      expect(res.totalAmount.toString()).toBe('151'); // 100 + 15 + 35 interciudad + 1 tarifa
+      expect(res.totalAmount.toString()).toBe('152'); // 100 + 15 + 35 interciudad + 2 tarifa
       expect(res.deliveryOptions[1]).toEqual(
         expect.objectContaining({ type: 'PRIORITY', available: false, deliveryAmount: null, totalAmount: null }),
       );
@@ -656,27 +708,40 @@ describe('CheckoutService', () => {
     });
   });
 
-  describe('tarifa de servicio (+1 Bs por producto)', () => {
-    it('3 unidades del mismo producto pagan 1 Bs', async () => {
+  it('rechaza los parámetros de envío si delivery está apagado', async () => {
+    process.env.DELIVERY_ENABLED = 'false';
+    try {
+      const message = 'El envío por la app no está disponible; coordina la entrega con el vendedor';
+      await expect(service.quote('user1', [], 'addr1')).rejects.toThrow(message);
+      await expect(service.quote('user1', [], undefined, 'STANDARD')).rejects.toThrow(message);
+      await expect(service.checkout('user1', [], undefined, undefined, { receptionFrom: '15:00' })).rejects.toThrow(message);
+      expect(prisma.buyerAddress.findUnique).not.toHaveBeenCalled();
+    } finally {
+      process.env.DELIVERY_ENABLED = 'true';
+    }
+  });
+
+  describe('tarifa de servicio por tienda', () => {
+    it('3 unidades del mismo producto pagan 2 Bs', async () => {
       prisma.product.findMany.mockResolvedValue([product('p1', '10', seller('s1', 'La Paz'))]);
       const res: any = await service.checkout('user1', [{ productId: 'p1', quantity: 3 }], 'addr1');
-      expect(res.paymentIntent.serviceFeeAmount.toString()).toBe('1');
-      expect(intents.generateQr.mock.calls[0][1].toString()).toBe('46'); // 30 + 15 + 1
-      expect(res.orders[0].serviceFeeAmount.toString()).toBe('1');
+      expect(res.paymentIntent.serviceFeeAmount.toString()).toBe('2');
+      expect(intents.generateQr.mock.calls[0][1].toString()).toBe('47'); // 30 + 15 + 2
+      expect(res.orders[0].serviceFeeAmount.toString()).toBe('2');
     });
 
-    it('dos tallas del mismo producto pagan 1 Bs (la tarifa va en la primera orden)', async () => {
+    it('dos tallas del mismo producto pagan 2 Bs (la tarifa va en la primera orden)', async () => {
       prisma.product.findMany.mockResolvedValue([
         product('p1', '100', seller('s1', 'La Paz'), { measurements: { unit: 'cm', sizes: { S: { largo: 68 }, M: { largo: 70 } } } }),
       ]);
       const res: any = await service.checkout('user1', [{ productId: 'p1', quantity: 1, size: 'S' }, { productId: 'p1', quantity: 1, size: 'M' }], 'addr1');
       expect(res.orders).toHaveLength(2);
-      expect(res.orders.map((o: any) => o.serviceFeeAmount.toString())).toEqual(['1', '0']);
-      expect(res.paymentIntent.serviceFeeAmount.toString()).toBe('1');
-      expect(res.paymentIntent.totalAmount.toString()).toBe('216');
+      expect(res.orders.map((o: any) => o.serviceFeeAmount.toString())).toEqual(['2', '0']);
+      expect(res.paymentIntent.serviceFeeAmount.toString()).toBe('2');
+      expect(res.paymentIntent.totalAmount.toString()).toBe('217');
     });
 
-    it('productos distintos de tiendas distintas: 1 Bs cada uno, una sola vez en el QR', async () => {
+    it('productos de tiendas distintas: 2 Bs por tienda, una sola vez en el QR', async () => {
       prisma.product.findMany.mockResolvedValue([
         product('p1', '10', seller('s1', 'La Paz')),
         product('p2', '20', seller('s2', 'La Paz')),
@@ -684,8 +749,8 @@ describe('CheckoutService', () => {
       ]);
       pricing.quote.mockImplementation(async (o: any) => (o.department === 'COCHABAMBA' ? quote(50, true, 35) : quote(15)));
       const res: any = await service.checkout('user1', [{ productId: 'p1', quantity: 2 }, { productId: 'p2', quantity: 1 }, { productId: 'p3', quantity: 1 }], 'addr1');
-      expect(res.paymentIntent.serviceFeeAmount.toString()).toBe('3');
-      expect(res.paymentIntent.totalAmount.toString()).toBe('138'); // 70 + 65 + 3
+      expect(res.paymentIntent.serviceFeeAmount.toString()).toBe('6');
+      expect(res.paymentIntent.totalAmount.toString()).toBe('141'); // 70 + 65 + 6
       expect(intents.generateQr).toHaveBeenCalledTimes(1);
       // el monto del escrow de cada orden no incluye la tarifa
       expect(res.orders.find((o: any) => o.productId === 'p1').totalAmount.toString()).toBe('20');
@@ -697,21 +762,12 @@ describe('CheckoutService', () => {
       const q: any = await service.quote('user1', items, 'addr1');
       const c: any = await service.checkout('user1', items, 'addr1');
       expect(q.serviceFeeAmount.toString()).toBe('2');
-      expect(q.serviceFeePerProduct.toString()).toBe('1');
-      expect(q.items.map((i: any) => i.serviceFee.toString())).toEqual(['1', '1']);
+      expect(q.stores.map((store) => store.sellerId)).toEqual(['s1']);
+      expect(q.items.map((i: any) => i.serviceFee.toString())).toEqual(['2', '0']);
       expect(q.totalAmount.toString()).toBe(c.paymentIntent.totalAmount.toString());
       expect(q.deliveryOptions[0].totalAmount.toString()).toBe('62'); // 45 + 15 + 2
     });
 
-    it('assignServiceFees: la cantidad y la talla no suman', () => {
-      const lines = [
-        { product: { id: 'a' }, serviceFee: new Prisma.Decimal(0) },
-        { product: { id: 'a' }, serviceFee: new Prisma.Decimal(0) },
-        { product: { id: 'b' }, serviceFee: new Prisma.Decimal(0) },
-      ];
-      assignServiceFees(lines);
-      expect(lines.map((l) => l.serviceFee.toString())).toEqual(['1', '0', '1']);
-    });
   });
 
   describe('planes: comisión congelada en la orden', () => {
@@ -726,7 +782,7 @@ describe('CheckoutService', () => {
         plan: { id: 'pro', code: 'PRO', name: 'Pro', salesLimitPerPeriod: null, activeProductsLimit: null },
       });
       const res: any = await service.checkout('user1', [{ productId: 'p1', quantity: 1 }], 'addr1');
-      expect(res.orders[0].commissionPercentage.toString()).toBe('2.5');
+      expect(res.orders[0].commissionPercentage.toString()).toBe('0');
     });
 
     it('plan sin límite de ventas (null) no cuenta ventas', async () => {
