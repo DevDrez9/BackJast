@@ -1,3 +1,5 @@
+import { activeChatStage, findActiveChat } from './active-chat';
+import { activeSaleOffer, saleOfferInclude, saleOfferView } from './sale-offer.view';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -13,7 +15,7 @@ import { buildAutoReplyText } from './auto-reply';
 import { resolveDisplayName } from '../users/display-name.util';
 
 /** Tipos de mensaje que cuentan como "no leído" para cada lado. */
-const UNREAD_FOR_BUYER: MessageKind[] = [MessageKind.SELLER, MessageKind.STAFF, MessageKind.AUTO_REPLY, MessageKind.SYSTEM];
+const UNREAD_FOR_BUYER: MessageKind[] = [MessageKind.SELLER, MessageKind.STAFF, MessageKind.AUTO_REPLY, MessageKind.SYSTEM, MessageKind.SALE_OFFER];
 const UNREAD_FOR_STORE: MessageKind[] = [MessageKind.BUYER];
 
 const CHAT_AMOUNT = /\b(?:(?:Bs|BOB)\.?\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:Bs|BOB|bolivianos?)\b)/;
@@ -88,26 +90,20 @@ export class ChatService {
     return content.replace(/<[^>]*>/g, '').trim().slice(0, 2000);
   }
 
-  /**
-   * Obtiene (o crea de forma atómica) la sesión de chat para un
-   * comprador+vendedor+producto. Usa upsert para que dos solicitudes
-   * concurrentes no choquen contra la restricción única
-   * (buyerId, sellerId, productId).
-   */
   async getOrCreateSession(buyerId: string, sellerId: string, productId: string) {
-    return this.prisma.chatSession.upsert({
-      where: {
-        buyerId_sellerId_productId: {
-          buyerId, sellerId, productId,
-        },
-      },
-      update: {},
-      create: {
-        buyerId,
-        sellerId,
-        productId,
-      },
+    const key = { buyerId, sellerId, productId };
+    return this.withActiveChatRetry(async (tx) => {
+      return await findActiveChat(tx, key) ?? tx.chatSession.create({ data: key });
     });
+  }
+
+  private async withActiveChatRetry<T>(operation: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    try {
+      return await this.prisma.$transaction(operation);
+    } catch (error) {
+      if (error.code !== 'P2002') throw error;
+      return this.prisma.$transaction(operation);
+    }
   }
 
   /**
@@ -139,31 +135,17 @@ export class ChatService {
     }
 
     const key = { buyerId: buyerProfile.id, sellerId: product.sellerId, productId: product.id };
-    const existing = await this.prisma.chatSession.findUnique({ where: { buyerId_sellerId_productId: key } });
-    if (existing) return { ...existing, isNew: false, autoReply: null };
+    const greeting = this.filterContent(this.sanitizeContent(product.chatGreeting ?? ''));
+    return this.withActiveChatRetry(async (tx) => {
+      const existing = await findActiveChat(tx, key);
+      if (existing) return { ...existing, isNew: false, autoReply: null };
 
-    let session;
-    try {
-      session = await this.prisma.chatSession.create({ data: key });
-    } catch (error: any) {
-      // Dos solicitudes simultáneas: la otra ya la creó
-      if (error.code === 'P2002') {
-        const again = await this.prisma.chatSession.findUnique({ where: { buyerId_sellerId_productId: key } });
-        return { ...again!, isNew: false, autoReply: null };
-      }
-      throw error;
-    }
-
-    // Respuesta automática con los detalles del producto (solo en sesiones nuevas)
-    let autoReply: Awaited<ReturnType<ChatService['createAutoReply']>> = null;
-    if (product.seller.autoReplyEnabled) {
-      try {
-        autoReply = await this.createAutoReply(session.id, product.id, buyerProfile.id);
-      } catch (err) {
-        this.logger.error(`No se pudo generar la respuesta automática de la sesión ${session.id}`, err as any);
-      }
-    }
-    return { ...session, isNew: true, autoReply };
+      const session = await tx.chatSession.create({ data: key });
+      const autoReply = greeting
+        ? await tx.message.create({ data: { chatSessionId: session.id, senderId: null, kind: MessageKind.AUTO_REPLY, content: greeting } })
+        : product.seller.autoReplyEnabled ? await this.createAutoReply(session.id, product.id, buyerProfile.id, tx) : null;
+      return { ...session, isNew: true, autoReply };
+    });
   }
 
   /**
@@ -179,6 +161,7 @@ export class ChatService {
       select: {
         id: true,
         paymentStatus: true,
+        sourceSaleOfferId: true,
         productId: true,
         product: { select: { sellerId: true } },
         buyer: { select: { id: true, userId: true, deletedAt: true } },
@@ -191,35 +174,29 @@ export class ChatService {
     if (order.buyer.deletedAt) throw new BadRequestException('El comprador ya no está disponible');
 
     const key = { buyerId: order.buyer.id, sellerId: order.product.sellerId, productId: order.productId };
-    const existing =
-      (await this.prisma.chatSession.findUnique({ where: { orderId: order.id } })) ??
-      (await this.prisma.chatSession.findUnique({ where: { buyerId_sellerId_productId: key } }));
-    if (existing) {
-      if (!existing.orderId) {
-        await this.prisma.chatSession
-          .updateMany({ where: { id: existing.id, orderId: null }, data: { orderId: order.id } })
-          .catch(() => undefined); // la orden ya está vinculada a otra sesión: se deja como estaba
+    const { session, isNew } = await this.withActiveChatRetry(async (tx) => {
+      const linked = await tx.chatSession.findUnique({ where: { orderId: order.id } });
+      if (linked) return { session: linked, isNew: false };
+      if (order.sourceSaleOfferId) throw new BadRequestException(MSG_ORDER_NOT_PAID);
+      const existing = await findActiveChat(tx, key);
+      if (existing && !existing.orderId && order.paymentStatus === PaymentStatus.HELD_IN_ESCROW) {
+        const claimed = await tx.chatSession.updateMany({
+          where: { id: existing.id, orderId: null, stage: activeChatStage, saleOffers: { none: { status: { in: ['PENDING', 'PAYING'] } } } },
+          data: { orderId: order.id },
+        });
+        if (claimed.count) return { session: { ...existing, orderId: order.id }, isNew: false };
       }
-      const fresh = await this.prisma.chatSession.findUnique({ where: { id: existing.id } });
-      return { ...(fresh ?? existing), isNew: false, autoReply: null };
-    }
 
-    let session;
-    try {
-      session = await this.prisma.chatSession.create({
-        data: { ...key, orderId: order.id, stage: ChatStage.VENTA_CONCLUIDA },
+      const session = await tx.chatSession.create({
+        data: { ...key, orderId: order.id, stage: order.paymentStatus === 'DISPUTED' ? 'CERRADO_DISPUTA' : 'VENTA_CONCLUIDA' },
       });
-    } catch (error: any) {
-      if (error.code === 'P2002') {
-        const again = await this.prisma.chatSession.findUnique({ where: { buyerId_sellerId_productId: key } });
-        return { ...again!, isNew: false, autoReply: null };
-      }
-      throw error;
+      return { session, isNew: true };
+    });
+    if (isNew) {
+      this.realtime?.emitToUser(order.buyer.userId, 'newChatSession', session);
+      this.realtime?.emitToStore(session.sellerId, 'newChatSession', session);
     }
-    // El comprador (y el resto de la tienda) ven la conversación nueva sin refrescar
-    this.realtime?.emitToUser(order.buyer.userId, 'newChatSession', session);
-    this.realtime?.emitToStore(session.sellerId, 'newChatSession', session);
-    return { ...session, isNew: true, autoReply: null };
+    return { ...session, isNew, autoReply: null };
   }
 
   /**
@@ -227,7 +204,7 @@ export class ChatService {
    * costo estimado del envío a la dirección por defecto del comprador. No
    * cuenta para messageCount ni para las métricas de los encargados.
    */
-  async createAutoReply(chatSessionId: string, productId: string, buyerProfileId: string) {
+  async createAutoReply(chatSessionId: string, productId: string, buyerProfileId: string, tx: Prisma.TransactionClient = this.prisma) {
     const product = await this.prisma.product.findUnique({
       where: { id: productId },
       include: {
@@ -269,30 +246,20 @@ export class ChatService {
     }
 
     const content = this.sanitizeContent(buildAutoReplyText({ product, offer: product.offers[0] ?? null, delivery }));
-    return this.prisma.message.create({
+    return tx.message.create({
       data: { chatSessionId, senderId: null, kind: MessageKind.AUTO_REPLY, content },
     });
   }
 
-  /**
-   * Vincula una sesión de chat existente (o la crea) a una orden concreta.
-   * Nota: el schema modela una sesión de chat por (comprador, vendedor,
-   * producto) y permite un único orderId por sesión. Si ese mismo trío ya
-   * había concretado una compra anterior, la sesión conserva el enlace a la
-   * primera orden y no se sobreescribe, para no perder la trazabilidad de esa
-   * orden. Si esto es un problema en la práctica (recompras frecuentes),
-   * requeriría un cambio de modelo (p. ej. permitir varias ChatSession por
-   * trío, o mover el enlace a nivel de Message).
-   */
+  /** Vincula una orden directa al chat activo si todavía está libre. */
   async linkOrderToSession(buyerId: string, sellerId: string, productId: string, orderId: string) {
     const session = await this.getOrCreateSession(buyerId, sellerId, productId);
-    if (session.orderId) {
-      return session;
-    }
-    return this.prisma.chatSession.update({
-      where: { id: session.id },
+    if (session.orderId) return session;
+    const linked = await this.prisma.chatSession.updateMany({
+      where: { id: session.id, orderId: null, stage: activeChatStage, saleOffers: { none: { status: { in: ['PENDING', 'PAYING'] } } } },
       data: { orderId },
     });
+    return linked.count ? { ...session, orderId } : session;
   }
 
   /**
@@ -374,7 +341,7 @@ export class ChatService {
         },
       });
 
-      if (updatedSession?.stage === 'CONSULTA_NUEVA' && updatedSession.messageCount >= 5) {
+      if (updatedSession?.stage === 'CONSULTA_NUEVA' && participant !== 'BUYER') {
         await tx.chatSession.updateMany({ where: { id: chatSessionId, stage: 'CONSULTA_NUEVA' }, data: { stage: 'POR_CONCRETAR' } });
       }
 
@@ -423,7 +390,21 @@ export class ChatService {
       orderBy: { createdAt: 'desc' },
       take,
     });
-    return messages.reverse(); // devolver en orden cronológico ascendente
+    const ids = messages.flatMap((message) => {
+      const meta = message.meta;
+      return message.kind === 'SALE_OFFER' && meta && typeof meta === 'object' && 'offerId' in meta && typeof meta.offerId === 'string'
+        ? [meta.offerId] : [];
+    });
+    const offers = ids.length ? await this.prisma.saleOffer.findMany({
+      where: { id: { in: ids }, chatSessionId }, include: saleOfferInclude,
+    }) : [];
+    const byId = new Map(offers.map((offer) => [offer.id, saleOfferView(offer)]));
+    return messages.reverse().map((message) => {
+      const meta = message.meta;
+      const offer = message.kind === 'SALE_OFFER' && meta && typeof meta === 'object' && 'offerId' in meta
+        ? byId.get(String(meta.offerId)) : undefined;
+      return offer ? { ...message, offer } : message;
+    });
   }
 
   /**
@@ -449,6 +430,7 @@ export class ChatService {
         buyer: { select: { userId: true, user: { select: { email: true, displayName: true, profilePictureUrl: true } } } },
         seller: { select: { id: true, storeName: true, logoUrl: true } },
         assignedStaff: { select: { id: true, email: true, displayName: true } },
+        saleOffers: activeSaleOffer(),
         messages: { orderBy: { createdAt: 'desc' }, take: 1, select: { content: true, kind: true, createdAt: true, senderId: true } },
       },
       orderBy: { updatedAt: 'desc' },
@@ -459,7 +441,7 @@ export class ChatService {
     const asStore = sessions.filter((s) => s.buyer.userId !== userId);
     const unread = await this.countUnread(asBuyer.map((s) => s.id), asStore.map((s) => s.id));
 
-    return sessions.map(({ messages, buyer, assignedStaff, ...s }) => ({
+    return sessions.map(({ messages, buyer, assignedStaff, saleOffers, ...s }) => ({
       ...s,
       buyer: {
         user: { displayName: resolveDisplayName(buyer.user), profilePictureUrl: buyer.user.profilePictureUrl },
@@ -467,6 +449,7 @@ export class ChatService {
       assignedStaff: assignedStaff
         ? { id: assignedStaff.id, email: assignedStaff.email, displayName: resolveDisplayName(assignedStaff) }
         : null,
+      ...(saleOffers?.[0] ? { activeOffer: saleOfferView(saleOffers[0]) } : {}),
       lastMessage: messages[0] ?? null,
       unreadCount: unread.get(s.id) ?? 0,
       myRole: buyer.userId === userId ? 'buyer' : 'seller',
@@ -551,25 +534,20 @@ export class ChatService {
     return counts;
   }
 
-  /**
-   * Marca la conversación como VENTA_CONCLUIDA cuando el comprador paga
-   * (la orden pasa a HELD_IN_ESCROW). Se busca por el trío
-   * (comprador, vendedor, producto) y no por orderId, porque una sesión solo
-   * guarda el enlace a su primera orden (ver linkOrderToSession) y una
-   * recompra no quedaría reflejada.
-   *
-   * Solo avanza desde CONSULTA_NUEVA / POR_CONCRETAR: nunca pisa una sesión
-   * en CERRADO_DISPUTA ni reescribe una ya concluida.
-   */
-  async markSaleConcluded(buyerId: string, sellerId: string, productId: string) {
-    return this.prisma.chatSession.updateMany({
-      where: {
-        buyerId,
-        sellerId,
-        productId,
-        stage: { in: [ChatStage.CONSULTA_NUEVA, ChatStage.POR_CONCRETAR] },
-      },
-      data: { stage: ChatStage.VENTA_CONCLUIDA },
+  /** Cierra el chat que corresponde a un pago con entrega logística. */
+  async markSaleConcluded(buyerId: string, sellerId: string, productId: string, orderId?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const session = await findActiveChat(tx, { buyerId, sellerId, productId });
+      if (!session || (session.orderId && session.orderId !== orderId)) return { count: 0 };
+      return tx.chatSession.updateMany({
+        where: {
+          id: session.id,
+          stage: activeChatStage,
+          orderId: session.orderId ?? null,
+          saleOffers: { none: { status: { in: ['PENDING', 'PAYING'] } } },
+        },
+        data: { stage: ChatStage.VENTA_CONCLUIDA },
+      });
     });
   }
 
@@ -590,6 +568,14 @@ export class ChatService {
     }
 
     return session;
+  }
+
+  async getSessionDetail(chatSessionId: string, userId: string) {
+    const session = await this.getSessionForUser(chatSessionId, userId);
+    const active = activeSaleOffer();
+    const offer = await this.prisma.saleOffer.findFirst({ include: active.include, orderBy: active.orderBy, where: { ...active.where, chatSessionId } });
+    const { buyer, seller, ...details } = session;
+    return { ...details, ...(offer ? { activeOffer: saleOfferView(offer) } : {}) };
   }
 
   async getSessionMessages(chatSessionId: string, userId: string, limit?: number, before?: Date) {

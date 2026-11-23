@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ChatService } from './chat.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -10,14 +11,15 @@ describe('ChatService', () => {
   beforeEach(async () => {
     const prismaMock: any = {
       chatSession: {
-        upsert: jest.fn(),
+        findFirst: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
         findMany: jest.fn(),
         findUnique: jest.fn(),
-        updateMany: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         groupBy: jest.fn(),
       },
+      supportTicket: { findFirst: jest.fn().mockResolvedValue(null) },
       buyerProfile: { findUnique: jest.fn() },
       product: { findUnique: jest.fn() },
       message: { create: jest.fn(), findMany: jest.fn() },
@@ -68,17 +70,13 @@ describe('ChatService', () => {
   });
 
   describe('getOrCreateSession', () => {
-    it('usa upsert (atómico) en vez de findUnique + create', async () => {
-      prisma.chatSession.upsert.mockResolvedValue({ id: 'session1' });
-
-      const result = await service.getOrCreateSession('buyer1', 'seller1', 'prod1');
-
-      expect(prisma.chatSession.upsert).toHaveBeenCalledWith({
-        where: { buyerId_sellerId_productId: { buyerId: 'buyer1', sellerId: 'seller1', productId: 'prod1' } },
-        update: {},
-        create: { buyerId: 'buyer1', sellerId: 'seller1', productId: 'prod1' },
+    it('recupera el chat activo creado concurrentemente', async () => {
+      prisma.chatSession.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'session1' });
+      prisma.chatSession.create.mockRejectedValue({ code: 'P2002' });
+      await expect(service.getOrCreateSession('buyer1', 'seller1', 'prod1')).resolves.toEqual({ id: 'session1' });
+      expect(prisma.chatSession.findFirst).toHaveBeenCalledWith({
+        where: { buyerId: 'buyer1', sellerId: 'seller1', productId: 'prod1', stage: { in: ['CONSULTA_NUEVA', 'POR_CONCRETAR'] } },
       });
-      expect(result).toEqual({ id: 'session1' });
     });
   });
 
@@ -108,12 +106,75 @@ describe('ChatService', () => {
       expect(prisma.chatSession.create).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['RELEASED_TO_SELLER', 'PAID', false, 'VENTA_CONCLUIDA'],
+      ['DISPUTED', 'PAID', false, 'CERRADO_DISPUTA'],
+      ['REFUNDED', 'REFUNDED', false, 'VENTA_CONCLUIDA'],
+      ['AWAITING_QR', 'EXPIRED', false, 'VENTA_CONCLUIDA'],
+      ['REFUNDED', 'CANCELLED', false, 'VENTA_CONCLUIDA'],
+      ['REFUNDED', 'EXPIRED', true, null],
+      ['AWAITING_QR', 'AWAITING_PAYMENT', false, null],
+      ['HELD_IN_ESCROW', 'PAID', false, null],
+    ])('trata el chat vinculado a %s con QR %s y tarjeta pendiente %s', async (paymentStatus, intentStatus, hasOffer, stage) => {
+      prisma.buyerProfile.findUnique.mockResolvedValue({ id: 'buyer1' });
+      prisma.product.findUnique.mockResolvedValue({
+        id: 'prod1', sellerId: 'seller1', chatGreeting: 'Hola, bienvenido.',
+        seller: { userId: 'seller-user' },
+      });
+      prisma.chatSession.findFirst.mockResolvedValue({ id: 'anterior', orderId: 'orden' });
+      prisma.chatSession.updateMany.mockImplementation(async ({ where }) => ({
+        count: Number(where.OR ? where.OR.some(({ order, saleOffers }) => {
+          const status = order.paymentStatus;
+          if (typeof status === 'string' ? status !== paymentStatus : !status.in.includes(paymentStatus)) return false;
+          if (order.paymentIntent?.isNot?.status.in.includes(intentStatus)) return false;
+          if (order.paymentIntent?.status && !order.paymentIntent.status.in.includes(intentStatus)) return false;
+          return !saleOffers || !hasOffer;
+        }) : where.order.paymentStatus === paymentStatus),
+      }));
+      prisma.chatSession.create.mockResolvedValue({ id: 'nuevo' });
+      prisma.message.create.mockImplementation(({ data }) => data);
+
+      const result = await service.createSessionForBuyer('buyer-user', 'prod1');
+      if (stage) {
+        expect(result).toMatchObject({
+          id: 'nuevo', isNew: true, autoReply: { content: 'Hola, bienvenido.', chatSessionId: 'nuevo' },
+        });
+        expect(prisma.chatSession.updateMany).toHaveBeenLastCalledWith({
+          where: expect.objectContaining({ id: 'anterior', orderId: 'orden' }), data: { stage },
+        });
+        expect(prisma.chatSession.updateMany.mock.invocationCallOrder.at(-1)).toBeLessThan(prisma.chatSession.create.mock.invocationCallOrder[0]);
+      } else {
+        expect(result).toEqual({ id: 'anterior', orderId: 'orden', isNew: false, autoReply: null });
+        expect(prisma.chatSession.create).not.toHaveBeenCalled();
+        expect(prisma.message.create).not.toHaveBeenCalled();
+      }
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('cierra una orden con disputa resuelta aunque el desembolso siga en proceso', async () => {
+      prisma.buyerProfile.findUnique.mockResolvedValue({ id: 'buyer1' });
+      prisma.product.findUnique.mockResolvedValue({ id: 'prod1', sellerId: 'seller1', seller: { userId: 'seller-user' } });
+      prisma.chatSession.findFirst.mockResolvedValue({ id: 'anterior', orderId: 'orden' });
+      prisma.supportTicket.findFirst.mockResolvedValue({ id: 'resuelto' });
+      prisma.chatSession.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+      prisma.chatSession.create.mockResolvedValue({ id: 'nuevo' });
+
+      await expect(service.createSessionForBuyer('buyer-user', 'prod1')).resolves.toMatchObject({ id: 'nuevo', isNew: true });
+      expect(prisma.supportTicket.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ entityType: 'ORDER', relatedEntityId: 'orden', status: 'RESOLVED' }),
+      }));
+      expect(prisma.chatSession.updateMany).toHaveBeenLastCalledWith({
+        where: expect.objectContaining({ orderId: 'orden', order: { paymentStatus: { in: expect.arrayContaining(['PROCESSING_PAYOUT']) } } }),
+        data: { stage: 'VENTA_CONCLUIDA' },
+      });
+    });
+
     it('crea la sesión para un comprador legítimo', async () => {
       prisma.buyerProfile.findUnique.mockResolvedValue({ id: 'buyer1', userId: 'user1' });
       prisma.product.findUnique.mockResolvedValue({
         id: 'prod1', sellerId: 'seller1', seller: { userId: 'otherUser' },
       });
-      prisma.chatSession.findUnique.mockResolvedValue(null);
+      prisma.chatSession.findFirst.mockResolvedValue(null);
       prisma.chatSession.create.mockResolvedValue({ id: 'session1' });
 
       const result = await service.createSessionForBuyer('user1', 'prod1');
@@ -127,7 +188,7 @@ describe('ChatService', () => {
       prisma.product.findUnique.mockResolvedValue({
         id: 'prod1', sellerId: 'seller1', seller: { userId: 'otherUser', autoReplyEnabled: true },
       });
-      prisma.chatSession.findUnique.mockResolvedValue({ id: 'session1' });
+      prisma.chatSession.findFirst.mockResolvedValue({ id: 'session1' });
 
       const result = await service.createSessionForBuyer('user1', 'prod1');
 
@@ -146,7 +207,7 @@ describe('ChatService', () => {
           seller: { storeName: 'Moda X', department: 'LA_PAZ', city: 'La Paz', autoReplyTemplate: null },
           offers: [{ discountType: 'PERCENTAGE', discountValue: 20 }],
         });
-      prisma.chatSession.findUnique.mockResolvedValue(null);
+      prisma.chatSession.findFirst.mockResolvedValue(null);
       prisma.chatSession.create.mockResolvedValue({ id: 'session1', sellerId: 'seller1' });
       prisma.message.create.mockImplementation(({ data }: any) => Promise.resolve({ id: 'm1', ...data }));
 
@@ -163,26 +224,63 @@ describe('ChatService', () => {
     });
   });
 
+  describe('saludo del producto', () => {
+    it.each(['VENTA_CONCLUIDA', 'CERRADO_DISPUTA'])('abre otro chat cuando el anterior está en %s', async (stage) => {
+      prisma.buyerProfile.findUnique.mockResolvedValue({ id: 'buyer1' });
+      prisma.product.findUnique.mockResolvedValue({
+        id: 'prod1', sellerId: 'seller1', chatGreeting: '¡Hola! Coordina la entrega aquí.',
+        seller: { userId: 'seller-user', autoReplyEnabled: true },
+      });
+      prisma.chatSession.findFirst.mockImplementation(({ where }) =>
+        where.stage.in.includes(stage) ? { id: 'anterior' } : null,
+      );
+      prisma.chatSession.create.mockResolvedValue({ id: 'nuevo' });
+      prisma.message.create.mockImplementation(({ data }) => data);
+      await expect(service.createSessionForBuyer('buyer-user', 'prod1')).resolves.toMatchObject({
+        id: 'nuevo', isNew: true, autoReply: {
+          chatSessionId: 'nuevo', senderId: null, kind: 'AUTO_REPLY', content: '¡Hola! Coordina la entrega aquí.',
+        },
+      });
+      expect(prisma.product.findUnique).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('adjunta la tarjeta con su estado actual a cada mensaje SALE_OFFER', async () => {
+    prisma.message.findMany.mockResolvedValue([{ id: 'message', kind: 'SALE_OFFER', meta: { offerId: 'offer' } }]);
+    prisma.saleOffer = { findMany: jest.fn().mockResolvedValue([{
+      id: 'offer', product: { id: 'prod1', title: 'Polera', imageUrls: [] }, quantity: 1,
+      unitPrice: new Prisma.Decimal(100), serviceFeeAmount: new Prisma.Decimal(2), totalAmount: new Prisma.Decimal(102), status: 'PAID',
+    }]) };
+    await expect(service.getMessages('session1')).resolves.toMatchObject([
+      { id: 'message', offer: { id: 'offer', status: 'PAID', totalAmount: '102.00' } },
+    ]);
+    expect(prisma.saleOffer.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: { in: ['offer'] }, chatSessionId: 'session1' },
+    }));
+  });
+
   describe('linkOrderToSession', () => {
     it('setea el orderId si la sesión todavía no tiene uno', async () => {
-      prisma.chatSession.upsert.mockResolvedValue({ id: 'session1', orderId: null });
-      prisma.chatSession.update.mockResolvedValue({ id: 'session1', orderId: 'order1' });
+      prisma.chatSession.findFirst.mockResolvedValue({ id: 'session1', orderId: null });
+      prisma.chatSession.updateMany.mockResolvedValue({ count: 1 });
 
       const result = await service.linkOrderToSession('buyer1', 'seller1', 'prod1', 'order1');
 
-      expect(prisma.chatSession.update).toHaveBeenCalledWith({
-        where: { id: 'session1' },
+      expect(prisma.chatSession.updateMany).toHaveBeenCalledWith({
+        where: expect.objectContaining({ id: 'session1', orderId: null }),
         data: { orderId: 'order1' },
       });
       expect(result.orderId).toBe('order1');
     });
 
     it('no sobreescribe el orderId si la sesión ya estaba vinculada a otra orden', async () => {
-      prisma.chatSession.upsert.mockResolvedValue({ id: 'session1', orderId: 'order-anterior' });
+      prisma.chatSession.findFirst.mockResolvedValue({ id: 'session1', orderId: 'order-anterior' });
 
       const result = await service.linkOrderToSession('buyer1', 'seller1', 'prod1', 'order-nuevo');
 
-      expect(prisma.chatSession.update).not.toHaveBeenCalled();
+      expect(prisma.chatSession.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ orderId: 'order-nuevo' }) }),
+      );
       expect(result.orderId).toBe('order-anterior');
     });
   });
@@ -437,14 +535,15 @@ describe('ChatService', () => {
     it('pasa a VENTA_CONCLUIDA solo desde CONSULTA_NUEVA o POR_CONCRETAR, buscando por el trío', async () => {
       prisma.chatSession.updateMany.mockResolvedValue({ count: 1 });
 
+      prisma.chatSession.findFirst.mockResolvedValue({ id: 'session1', orderId: null });
       await service.markSaleConcluded('buyer1', 'seller1', 'prod1');
 
       expect(prisma.chatSession.updateMany).toHaveBeenCalledWith({
         where: {
-          buyerId: 'buyer1',
-          sellerId: 'seller1',
-          productId: 'prod1',
+          id: 'session1',
+          orderId: null,
           stage: { in: ['CONSULTA_NUEVA', 'POR_CONCRETAR'] },
+          saleOffers: { none: { status: { in: ['PENDING', 'PAYING'] } } },
         },
         data: { stage: 'VENTA_CONCLUIDA' },
       });

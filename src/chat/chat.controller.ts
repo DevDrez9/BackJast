@@ -1,3 +1,6 @@
+import { SaleOffersService } from './sale-offers.service';
+import { CreateSaleOfferDto, SaleOfferDto } from './dto/sale-offer.dto';
+import { OpenChatSessionDto, PaySaleOfferDto } from '../swagger/responses';
 import { SendLocationDto } from './dto/send-location.dto';
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
@@ -27,14 +30,15 @@ export class ChatController {
   constructor(
     private readonly chatService: ChatService,
     private readonly chatGateway: ChatGateway,
+    private readonly saleOffers: SaleOffersService,
   ) {}
 
   @Post('sessions')
   @ApiEndpoint({
     summary: 'Abrir (o recuperar) un chat: comprador por producto, o tienda por orden',
     description:
-      '**Comprador** `{ productId }`: idempotente, hay una sola sesión por (comprador, vendedor, producto); si ya existe la devuelve (`isNew=false`). ' +
-      'Si es nueva y la tienda tiene la respuesta automática activa, `autoReply` trae el mensaje automático con precio, stock, ' +
+      '**Comprador** `{ productId }`: idempotente, reutiliza la sesión activa del comprador, vendedor y producto (`isNew=false`). ' +
+      'Si es nueva, `autoReply` trae el saludo del producto o la respuesta automática habilitada de la tienda con precio, stock, ' +
       'tallas/medidas y costo de envío estimado. La tienda recibe el evento WS `newChatSession`.\n\n' +
       '**Tienda** `{ orderId }` (dueño o encargado de la tienda de esa orden, orden ya pagada): abre o recupera la misma sesión con el comprador ' +
       'de la orden (sin respuesta automática) y la vincula a la orden. Si es nueva, el comprador recibe el evento WS `newChatSession`. ' +
@@ -55,7 +59,7 @@ export class ChatController {
       404: ['Producto no encontrado', 'Orden no encontrada'],
     },
   })
-  @ApiCreatedResponse({ type: ChatSessionEntity })
+  @ApiCreatedResponse({ type: OpenChatSessionDto })
   async createSession(@CurrentUser() user: any, @Body() dto: CreateChatSessionDto) {
     if (dto.orderId && !dto.productId) {
       return this.chatService.createSessionForStoreOrder(user.userId, dto.orderId);
@@ -71,7 +75,7 @@ export class ChatController {
     description:
       'Ordenadas por actividad (updatedAt desc). Filtros opcionales: `role=buyer|seller` y `stage`. Los encargados de tienda ' +
       '(STORE_MANAGER) ven todas las conversaciones de su tienda con `role=seller`; `assignedStaff` indica quién la atiende. ' +
-      'Pestañas del vendedor: CONSULTA_NUEVA = "Nuevo chat", POR_CONCRETAR = "En negociación" (automático al 5º mensaje), ' +
+      'Pestañas del vendedor: CONSULTA_NUEVA = "Nuevo chat", POR_CONCRETAR = "En negociación" (al responder la tienda o emitir una tarjeta), ' +
       'VENTA_CONCLUIDA = "Venta concretada" (automático al pagarse una orden). No hay evento WS de cambio de etapa: refrescar la lista.\n\n' +
       'Cada conversación trae `lastMessage` (o null), `unreadCount` (mensajes del otro lado posteriores a mi última lectura), `myRole` ' +
       'y el nombre visible del comprador (`buyer.user.displayName`). Marcar como leída con `POST /chat/sessions/:id/read`.',
@@ -105,6 +109,37 @@ export class ChatController {
   @ApiOkResponse({ type: ChatUnreadSummaryDto })
   getUnread(@CurrentUser() user: any, @Query() query: ChatSessionCountsQueryDto) {
     return this.chatService.getUnreadSummary(user.userId, query.role);
+  }
+
+  @Get('sessions/:sessionId')
+  @ApiOkResponse({ type: ChatSessionEntity })
+  getSession(@Param('sessionId') sessionId: string, @CurrentUser() user: { userId: string }) {
+    return this.chatService.getSessionDetail(sessionId, user.userId);
+  }
+
+  @Post('sessions/:sessionId/offers')
+  @ApiCreatedResponse({ type: SaleOfferDto })
+  createOffer(@Param('sessionId') sessionId: string, @CurrentUser() user: { userId: string }, @Body() dto: CreateSaleOfferDto) {
+    return this.saleOffers.create(sessionId, user.userId, dto);
+  }
+
+  @Get('sessions/:sessionId/offers')
+  @ApiOkResponse({ type: [SaleOfferDto] })
+  listOffers(@Param('sessionId') sessionId: string, @CurrentUser() user: { userId: string }) {
+    return this.saleOffers.list(sessionId, user.userId);
+  }
+
+  @Post('offers/:offerId/cancel')
+  @HttpCode(HttpStatus.OK)
+  @ApiOkResponse({ type: SaleOfferDto })
+  cancelOffer(@Param('offerId') offerId: string, @CurrentUser() user: { userId: string }) {
+    return this.saleOffers.cancel(offerId, user.userId);
+  }
+
+  @Post('offers/:offerId/pay')
+  @ApiCreatedResponse({ type: PaySaleOfferDto })
+  payOffer(@Param('offerId') offerId: string, @CurrentUser() user: { userId: string }) {
+    return this.saleOffers.pay(offerId, user.userId);
   }
 
   @Post('sessions/:sessionId/read')

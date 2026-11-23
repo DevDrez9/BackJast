@@ -58,7 +58,6 @@ const ORDER_BUYER_SELECT = {
 } satisfies Prisma.BuyerProfileSelect;
 
 /** Envío sin el PIN cifrado. */
-const SHIPMENT_PUBLIC_OMIT = { deliveryCodeEnc: true } as const;
 const SHIPMENT_RIDERS_INCLUDE_LOCAL = {
   dropoffZone: { select: ZONE_VIEW_SELECT },
   pickupDelivery: { select: RIDER_CONTACT_SELECT },
@@ -574,7 +573,7 @@ export class OrdersService {
   private async coordinatedOrder(orderId: string, userId: string, role: 'buyer' | 'seller') {
     const order = await this.prisma.orderTicket.findUnique({
       where: { id: orderId, deletedAt: null },
-      include: { buyer: { select: { userId: true } }, product: { select: { sellerId: true, seller: { select: { userId: true } } } } },
+      include: { buyer: { select: { userId: true } }, product: { select: { sellerId: true, seller: { select: { userId: true } } } }, saleOffer: { select: { variantId: true } } },
     });
     if (!order) throw new NotFoundException('Orden no encontrada');
     if (role === 'buyer' ? order.buyer.userId !== userId : !(await getStoreAccess(this.prisma, userId, order.product.sellerId))?.canPrepareOrders) {
@@ -645,7 +644,10 @@ export class OrdersService {
         throw new BadRequestException('La orden no se puede marcar como no entregada');
       }
       await tx.product.update({ where: { id: order.productId }, data: { stockAvailable: { increment: order.quantity } } });
-      await finishHandoffChat(tx, order, 'CERRADO_DISPUTA');
+      if (order.saleOffer?.variantId) {
+        await tx.productVariant.update({ where: { id: order.saleOffer.variantId }, data: { stockAvailable: { increment: order.quantity } } });
+      }
+      await finishHandoffChat(tx, order, 'VENTA_CONCLUIDA');
       await this.supportService.closeHandoffReview(tx, orderId, order.buyer.userId);
       const refundKey = 'not-delivered-' + orderId;
       await tx.paymentLog.create({
@@ -693,7 +695,7 @@ export class OrdersService {
     ]);
     const chats = orders.length ? await this.prisma.chatSession.findMany({
       where: { OR: orders.map((o) => ({ buyerId: o.buyerId, sellerId: o.product.sellerId, productId: o.productId })) },
-      select: { id: true, buyerId: true, sellerId: true, productId: true },
+      select: { id: true, orderId: true, buyerId: true, sellerId: true, productId: true },
     }) : [];
     return {
       page, limit: take, total,
@@ -701,7 +703,8 @@ export class OrdersService {
         ...order,
         product,
         counterpart: query.role === 'buyer' ? seller : buyer.user,
-        chatId: chats.find((c) => c.buyerId === buyerId && c.sellerId === seller.id && c.productId === productId)?.id ?? null,
+        chatId: chats.find((c) => c.orderId === order.id)?.id
+          ?? chats.find((c) => c.buyerId === buyerId && c.sellerId === seller.id && c.productId === productId)?.id ?? null,
         missing: order.sellerDeliveredAt ? 'BUYER' : order.buyerConfirmedAt ? 'SELLER' : 'BOTH',
         canRequestReview: !!store?.canPrepareOrders && !!order.sellerDeliveredAt && !order.buyerConfirmedAt && !order.reviewRequestedAt
           && Date.now() - order.sellerDeliveredAt.getTime() > HANDOFF_REVIEW_DELAY_MS,

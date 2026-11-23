@@ -12,7 +12,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
  */
 export const GLOBAL_OMIT = {
   product: { costPrice: true },
-  orderTicket: { unitCost: true, costAmount: true },
+  orderTicket: { unitCost: true, costAmount: true, sourceSaleOfferId: true },
 } as const;
 
 @Injectable()
@@ -30,32 +30,32 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     this.extendedClient = this.$extends({
       query: {
         $allModels: {
-          async delete({ model, args, query }) {
+          async delete({ args }) {
             // Reemplaza el DELETE real por un UPDATE a deletedAt
             return (this as any).update({
               ...args,
               data: { deletedAt: new Date() },
             });
           },
-          async deleteMany({ model, args, query }) {
+          async deleteMany({ args }) {
             return (this as any).updateMany({
               ...args,
               data: { deletedAt: new Date() },
             });
           },
-          async findMany({ model, args, query }) {
+          async findMany({ args, query }) {
             args.where = { deletedAt: null, ...args.where };
             return query(args);
           },
-          async findUnique({ model, args, query }) {
+          async findUnique({ args, query }) {
             args.where = { deletedAt: null, ...args.where };
             return query(args);
           },
-          async findFirst({ model, args, query }) {
+          async findFirst({ args, query }) {
             args.where = { deletedAt: null, ...args.where };
             return query(args);
           },
-          async update({ model, args, query }) {
+          async update({ args, query }) {
             // Interceptor para AuditLogs (ejemplo simplificado)
             // En un caso real necesitarás inyectar el ID del usuario actual (Request Scoped o AsyncLocalStorage)
             const result = await query(args);

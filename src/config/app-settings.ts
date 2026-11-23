@@ -1,6 +1,8 @@
 import { PrismaService } from '../prisma/prisma.service';
 
 export const settingKeys = {
+  marketplaceDirectBuy: 'orders.marketplaceDirectBuy',
+  saleOfferTtlHours: 'chat.saleOfferTtlHours',
   liveMinFollowers: 'lives.minFollowers',
   maxProductPrice: 'products.maxPrice',
   serviceFeeTiers: 'orders.serviceFeeTiers',

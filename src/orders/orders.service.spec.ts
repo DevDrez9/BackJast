@@ -120,6 +120,16 @@ describe('OrdersService (QR único + escrow)', () => {
   });
 
   describe('createOrder', () => {
+    it('bloquea comprar y cotizar sin liveId cuando el marketplace va por chat', async () => {
+      const common = new CheckoutService(prisma, intents, {} as never, {} as never, notifications, chat, {} as never);
+      checkout.checkout.mockImplementation(common.checkout.bind(common));
+      checkout.quote = common.quote.bind(common);
+      const dto = { productId: 'p1', quantity: 1 };
+      for (const action of [service.createOrder.bind(service), service.quoteOrder.bind(service)]) {
+        await expect(action('user1', dto)).rejects.toMatchObject({ status: 400, response: { code: 'MARKETPLACE_CHAT_ONLY' } });
+      }
+    });
+
     it('la compra directa usa el mismo checkout del carrito (un QR, producto + envío)', async () => {
       await service.createOrder('user1', { productId: 'p1', quantity: 2, addressId: 'addr1' });
       expect(checkout.checkout).toHaveBeenCalledWith('user1', [{ productId: 'p1', quantity: 2 }], 'addr1', undefined, {});
@@ -436,8 +446,8 @@ describe('OrdersService (QR único + escrow)', () => {
 
     it('marca los chats como venta concluida y notifica a cada tienda y al comprador', async () => {
       await service.handleWebhook(webhook());
-      expect(chat.markSaleConcluded).toHaveBeenCalledWith('b1', 's1', 'p1');
-      expect(chat.markSaleConcluded).toHaveBeenCalledWith('b1', 's2', 'p2');
+      expect(chat.markSaleConcluded).toHaveBeenCalledWith('b1', 's1', 'p1', 'o1');
+      expect(chat.markSaleConcluded).toHaveBeenCalledWith('b1', 's2', 'p2', 'o2');
       const users = notifications.createNotification.mock.calls.map((c: any) => c[0]);
       expect(users).toEqual(expect.arrayContaining(['sellerUser1', 'sellerUser2', 'buyerUser']));
     });

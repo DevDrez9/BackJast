@@ -76,6 +76,7 @@ describe('CheckoutService', () => {
     deleteDetail.mockReset().mockResolvedValue(true);
     sellers.clear();
     prisma = {
+      appSetting: { findUnique: jest.fn().mockImplementation(async ({ where }) => where.key === 'orders.marketplaceDirectBuy' ? { value: true } : null) },
       buyerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'b1', deletedAt: null }) },
       buyerAddress: { findUnique: jest.fn().mockResolvedValue(address) },
       product: { findMany: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
@@ -143,6 +144,42 @@ describe('CheckoutService', () => {
     service = module.get(CheckoutService);
   });
 
+  it('rechaza cotizar o comprar marketplace por defecto', async () => {
+    prisma.appSetting.findUnique.mockResolvedValue(null);
+    const items = [{ productId: 'p1', quantity: 1 }];
+    for (const checkout of [service.checkout.bind(service), service.quote.bind(service)]) {
+      await expect(checkout('user1', items)).rejects.toMatchObject({
+        status: 400, response: {
+          code: 'MARKETPLACE_CHAT_ONLY', message: 'Las compras del marketplace se coordinan por chat con la tienda',
+        },
+      });
+    }
+    expect(prisma.product.findMany).not.toHaveBeenCalled();
+  });
+
+  it('compra una tarjeta coordinada con precio y tarifa congelados y vincula su chat', async () => {
+    prisma.appSetting.findUnique.mockResolvedValue(null);
+    prisma.product.findMany.mockResolvedValue([product('p1', '400', seller('s1', 'La Paz'))]);
+    prisma.productVariant = { updateMany: jest.fn().mockResolvedValue({ count: 1 }) };
+    prisma.chatSession = { updateMany: jest.fn().mockResolvedValue({ count: 1 }) };
+    prisma.saleOffer = { updateMany: jest.fn().mockResolvedValue({ count: 1 }) };
+    const qrExpiresAt = new Date(Date.now() + 5 * 60000);
+    intents.generateQr.mockResolvedValue({ qrCodeUrl: 'qr', qrExpiresAt, raw: {} });
+    const result = await service.checkoutSaleOffer('user1', {
+      id: 'offer', chatSessionId: 'chat', productId: 'p1', variantId: 'v1',
+      quantity: 2, unitPrice: new Prisma.Decimal(250), serviceFeeAmount: new Prisma.Decimal(2),
+    } as never, '42');
+    const [order] = result.orders;
+    expect(order).toMatchObject({ fulfillmentMode: 'COORDINATED', commissionPercentage: 0, size: '42', shipmentId: null });
+    expect(order.totalAmount.toFixed(2)).toBe('500.00');
+    expect(result.paymentIntent.totalAmount.toFixed(2)).toBe('502.00');
+    expect(result.paymentIntent.qrExpiresAt).toBe(qrExpiresAt);
+    expect(prisma.chatSession.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { orderId: order.id } }));
+    expect(prisma.saleOffer.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'PAYING', orderId: order.id } }));
+    expect(prisma.productVariant.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'v1', productId: 'p1', stockAvailable: { gte: 2 } } }));
+    expect(offers.getActiveOfferForProduct).not.toHaveBeenCalled();
+  });
+
   it.each([1, 2])('cotiza y compra sin dirección para %i tiendas', async (stores) => {
     process.env.DELIVERY_ENABLED = 'false';
     try {
@@ -169,7 +206,8 @@ describe('CheckoutService', () => {
     }
   });
 
-  it('publica la reserva en el live aunque microlive falle', async () => {
+  it('compra desde un live con el marketplace apagado y publica la reserva aunque microlive falle', async () => {
+    prisma.appSetting.findUnique.mockResolvedValue(null);
     prisma.product.findMany.mockResolvedValue([product('p1', '100', seller('s1', 'La Paz'))]);
     prisma.liveProduct = { findFirst: jest.fn().mockResolvedValue({ livePrice: 90, live: { status: 'LIVE', sellerId: 's1' } }) };
     liveRequest.mockRejectedValueOnce(new Error('timeout'));
@@ -698,7 +736,7 @@ describe('CheckoutService', () => {
       prisma.product.findMany.mockResolvedValue([product('p1', '100', seller('s1', 'La Paz'))]);
       await service.checkout('user1', [{ productId: 'p1', quantity: 1 }], 'addr1');
       expect(prisma.product.findMany.mock.calls[0][0].omit).toEqual({ costPrice: false });
-      expect(prisma.paymentIntent.create.mock.calls[0][0].include.orders).toEqual({ omit: { unitCost: true, costAmount: true } });
+      expect(prisma.paymentIntent.create.mock.calls[0][0].include.orders).toEqual({ omit: { unitCost: true, costAmount: true, sourceSaleOfferId: true } });
     });
 
     it('la cotización no expone el costo', async () => {

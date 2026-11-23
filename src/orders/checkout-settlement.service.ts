@@ -1,3 +1,4 @@
+import { activeChatStage, findActiveChat } from '../chat/active-chat';
 import { ProductCacheService } from '../products/product-cache.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { DeliveryType, IntentStatus, PaymentStatus, Prisma, ProductStatus } from '@prisma/client';
@@ -36,6 +37,7 @@ type PaidOrder = {
   productId: string;
   product: { sellerId: string; title: string; seller: { userId: string } };
   fulfillmentMode?: string;
+  sourceSaleOfferId?: string | null;
   chatId?: string;
   shipment?: { deliveryType: DeliveryType } | null;
 };
@@ -83,7 +85,7 @@ export class CheckoutSettlementService {
           include: {
             buyer: { select: { userId: true } },
             shipments: true,
-            orders: { where: { paymentStatus: PaymentStatus.AWAITING_QR }, include: { product: ORDER_PRODUCT_SELECT, shipment: ORDER_SHIPMENT_SELECT } },
+            orders: { where: { paymentStatus: PaymentStatus.AWAITING_QR }, omit: { sourceSaleOfferId: false }, include: { product: ORDER_PRODUCT_SELECT, shipment: ORDER_SHIPMENT_SELECT } },
           },
         });
         if (!intent) throw new Error('INTENT_NOT_FOUND');
@@ -148,13 +150,14 @@ export class CheckoutSettlementService {
             buyer: { select: { userId: true } },
             shipments: true,
             // Al vencer el QR las órdenes pasaron a REFUNDED sin cobro (releaseUnpaid)
-            orders: { where: { paymentStatus: PaymentStatus.REFUNDED }, include: { product: ORDER_PRODUCT_SELECT, shipment: ORDER_SHIPMENT_SELECT } },
+            orders: { where: { paymentStatus: PaymentStatus.REFUNDED }, omit: { sourceSaleOfferId: false }, include: { product: ORDER_PRODUCT_SELECT, shipment: ORDER_SHIPMENT_SELECT } },
           },
         });
         if (!intent || intent.orders.length === 0) throw new Error('NOT_EXPIRED');
         buyerUserId = intent.buyer?.userId ?? null;
 
         for (const order of intent.orders) {
+          if (order.sourceSaleOfferId) throw new UnavailableError(order.product.title);
           // Venta directa: el pago ya entró, no hace falta reservar
           const sold = await tx.product.updateMany({
             where: {
@@ -214,33 +217,62 @@ export class CheckoutSettlementService {
       where: { id: order.id },
       data: { deliveryStatus: 'AWAITING_HANDOFF', confirmationDeadline: null },
     });
-    const key = { buyerId: order.buyerId, sellerId: order.product.sellerId, productId: order.productId };
-    const session = await tx.chatSession.upsert({
-      where: { buyerId_sellerId_productId: key },
-      create: { ...key, stage: 'POR_CONCRETAR', messageCount: 1 },
-      update: { stage: 'POR_CONCRETAR', messageCount: { increment: 1 } },
+    const linked = order.sourceSaleOfferId ? null : await tx.chatSession.findUnique({
+      where: { orderId: order.id }, select: { id: true },
     });
-    await tx.chatSession.updateMany({
-      where: {
-        id: session.id,
-        OR: [
-          { orderId: null },
-          { order: { paymentStatus: { in: ['REFUNDED', 'RELEASED_TO_SELLER'] } } },
-          { order: { fulfillmentMode: 'COORDINATED', deliveryStatus: 'DELIVERED' } },
-        ],
-      },
-      data: { orderId: order.id },
-    });
+    let sessionId: string;
+    if (order.sourceSaleOfferId) {
+      const session = await tx.chatSession.update({
+        where: { orderId: order.id },
+        data: { stage: 'VENTA_CONCLUIDA', messageCount: { increment: 1 } },
+      });
+      const offer = await tx.saleOffer.update({
+        where: { orderId: order.id, status: 'PAYING' },
+        data: { status: 'PAID' },
+      });
+      if (offer.variantId) {
+        await tx.productVariant.update({
+          where: { id: offer.variantId },
+          data: { stockReserved: { decrement: offer.quantity } },
+        });
+      }
+      sessionId = session.id;
+    } else if (linked) {
+      await tx.chatSession.update({ where: { id: linked.id }, data: { messageCount: { increment: 1 } } });
+      sessionId = linked.id;
+    } else {
+      const key = { buyerId: order.buyerId, sellerId: order.product.sellerId, productId: order.productId };
+      let session = await findActiveChat(tx, key);
+      if (!session) {
+        await tx.chatSession.createMany({ data: { ...key, stage: 'POR_CONCRETAR' }, skipDuplicates: true });
+        session = await findActiveChat(tx, key);
+      }
+      const locked = session && await tx.chatSession.updateMany({
+        where: {
+          id: session.id, stage: activeChatStage, OR: [{ orderId: null }, { orderId: order.id }],
+          saleOffers: { none: { status: { in: ['PENDING', 'PAYING'] } } },
+        },
+        data: { orderId: order.id, stage: 'POR_CONCRETAR', messageCount: { increment: 1 } },
+      });
+      if (session && locked?.count) {
+        sessionId = session.id;
+      } else {
+        const dedicated = await tx.chatSession.create({
+          data: { ...key, stage: 'VENTA_CONCLUIDA', orderId: order.id, messageCount: 1 },
+        });
+        sessionId = dedicated.id;
+      }
+    }
     await tx.message.create({
       data: {
-        chatSessionId: session.id,
+        chatSessionId: sessionId,
         senderId: order.product.seller.userId,
         kind: 'SYSTEM',
         content: 'Pago recibido. Coordinen aquí la entrega o el envío. El dinero se libera cuando los dos confirmen la entrega.',
         meta: { orderId: order.id },
       },
     });
-    return session.id;
+    return sessionId;
   }
 
   /** PIN por envío, logs de envío cobrado y del pago recibido. */
@@ -298,7 +330,7 @@ export class CheckoutSettlementService {
         continue;
       }
       try {
-        await this.chatService.markSaleConcluded(order.buyerId, order.product.sellerId, order.productId);
+        await this.chatService.markSaleConcluded(order.buyerId, order.product.sellerId, order.productId, order.id);
       } catch (chatErr) {
         this.logger.error(`No se pudo marcar como VENTA_CONCLUIDA el chat de la orden ${order.id}`, chatErr as any);
       }

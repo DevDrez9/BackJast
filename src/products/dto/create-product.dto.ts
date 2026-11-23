@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import { CreateProductVariantDto } from './product-variant.dto';
-import { IsNotEmpty, IsString, IsEnum, IsNumber, Min, IsArray, IsOptional, IsUrl, ArrayMaxSize, IsObject, ValidateNested } from 'class-validator';
+import { MaxLength, IsNotEmpty, IsString, IsEnum, IsNumber, Min, IsArray, IsOptional, IsUrl, ArrayMaxSize, IsObject, ValidateNested } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { BolivianDepartment } from '@prisma/client';
 import { CanonicalCity } from '../../common/decorators/canonical-city.decorator';
@@ -23,6 +23,12 @@ export class CreateProductDto {
   @IsString()
   @IsNotEmpty()
   description: string;
+
+  @ApiPropertyOptional({ nullable: true, maxLength: 500, type: String })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  chatGreeting?: string | null;
 
   @ApiProperty({ example: 5500.50 })
   @IsNumber()

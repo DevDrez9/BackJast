@@ -25,14 +25,14 @@ describe('public config and delivery switch', () => {
     const findUnique = jest.fn().mockResolvedValue(null);
     const controller = new PublicConfigController({ appSetting: { findUnique } } as never);
     expect(await controller.getConfig()).toMatchObject({
-      deliveryEnabled: false, liveMinFollowers: 50, maxProductPrice: 30000,
+      deliveryEnabled: false, marketplaceDirectBuy: false, liveMinFollowers: 50, maxProductPrice: 30000,
       giftPayoutMinBs: 1000, qrTtlMinutes: { checkout: 5, coins: 10, featured: 10, subscription: 10 },
       serviceFeeTiers: expect.arrayContaining([{ upTo: null, fee: 50 }]),
     });
     process.env.DELIVERY_ENABLED = 'true';
     findUnique.mockImplementation(({ where }: { where: { key: string } }) =>
-      Promise.resolve(where.key === 'products.maxPrice' ? { value: 20000 } : null),
+      Promise.resolve(({ 'products.maxPrice': { value: 20000 }, 'orders.marketplaceDirectBuy': { value: true } })[where.key] ?? null),
     );
-    expect(await controller.getConfig()).toMatchObject({ deliveryEnabled: true, maxProductPrice: 20000 });
+    expect(await controller.getConfig()).toMatchObject({ deliveryEnabled: true, maxProductPrice: 20000, marketplaceDirectBuy: true });
   });
 });

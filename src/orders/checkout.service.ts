@@ -1,3 +1,6 @@
+import { SaleOffer } from '@prisma/client';
+import { readSetting, settingKeys } from '../config/app-settings';
+import { activeChatStage } from '../chat/active-chat';
 import { LiveStockEventsService } from '../lives/live-stock-events.service';
 import { isDeliveryEnabled } from '../config/delivery-enabled.guard';
 import { assignStoreServiceFees, readServiceFeeTiers } from './service-fee.util';
@@ -141,6 +144,15 @@ export function assertDeliveryInput(addressId?: string, deliveryType?: DeliveryT
   }
 }
 
+export async function assertMarketplaceDirectBuy(prisma: PrismaService, items: { liveId?: string | null }[]) {
+  if (items.some((item) => !item.liveId) && await readSetting(prisma, settingKeys.marketplaceDirectBuy) !== true) {
+    throw new BadRequestException({
+      message: 'Las compras del marketplace se coordinan por chat con la tienda',
+      code: 'MARKETPLACE_CHAT_ONLY',
+    });
+  }
+}
+
 @Injectable()
 export class CheckoutService {
   private readonly logger = new Logger(CheckoutService.name);
@@ -164,8 +176,24 @@ export class CheckoutService {
     deliveryType?: DeliveryType,
     options: CheckoutOptions = {},
   ) {
+    await assertMarketplaceDirectBuy(this.prisma, rawItems);
+    return this.createCheckout(userId, rawItems, addressId, deliveryType, options);
+  }
+
+  checkoutSaleOffer(userId: string, offer: SaleOffer, size: string | null) {
+    return this.createCheckout(userId, [{ productId: offer.productId, quantity: offer.quantity, size }], undefined, undefined, {}, offer);
+  }
+
+  private async createCheckout(
+    userId: string,
+    rawItems: CheckoutItemInput[],
+    addressId?: string,
+    deliveryType?: DeliveryType,
+    options: CheckoutOptions = {},
+    saleOffer?: SaleOffer,
+  ) {
     assertDeliveryInput(addressId, deliveryType, options);
-    const platformDelivery = isDeliveryEnabled();
+    const platformDelivery = !saleOffer && isDeliveryEnabled();
     const fulfillmentMode: FulfillmentMode = platformDelivery ? FulfillmentMode.PLATFORM_DELIVERY : FulfillmentMode.COORDINATED;
     if (platformDelivery && !addressId) throw new BadRequestException(MSG_ADDRESS_NOT_FOUND);
     if (platformDelivery) deliveryType ??= DeliveryType.STANDARD;
@@ -175,10 +203,18 @@ export class CheckoutService {
     const products = await this.loadProducts(rawItems);
 
     // ---------- validaciones por producto y tienda (estricto: el primer error corta)
-    const priced = await this.mergeLines(rawItems.map((raw) => this.validateLine(products, raw, userId)));
-    for (const item of priced) await this.priceItem(item);
+    const priced = await this.mergeLines(rawItems.map((raw) => this.validateLine(products, raw, userId, !!saleOffer)));
     this.assertStockByProduct(priced);
-    assignStoreServiceFees(priced, await readServiceFeeTiers(this.prisma));
+    if (saleOffer) {
+      const [item] = priced;
+      item.unitPrice = saleOffer.unitPrice;
+      item.lineTotal = money(item.unitPrice.mul(item.quantity));
+      item.costAmount = item.unitCost ? money(item.unitCost.mul(item.quantity)) : null;
+      item.serviceFee = saleOffer.serviceFeeAmount;
+    } else {
+      for (const item of priced) await this.priceItem(item);
+      assignStoreServiceFees(priced, await readServiceFeeTiers(this.prisma));
+    }
 
     const terms = await this.loadTerms(priced);
     const limitErrors = await this.salesLimitErrors(priced, terms);
@@ -208,35 +244,42 @@ export class CheckoutService {
       }
     };
 
-    try {
-      for (const item of priced) {
-        const res = await this.prisma.product.updateMany({
-          where: { id: item.product.id, stockAvailable: { gte: item.quantity }, deletedAt: null },
-          data: { stockAvailable: { decrement: item.quantity }, stockReserved: { increment: item.quantity } },
-        });
-        if (res.count === 0) {
-          throw new BadRequestException(`Stock agotado o modificado concurrentemente para "${item.product.title}"`);
-        }
-        reserved.push(item);
+    const reserve = async (tx: Prisma.TransactionClient, item: PricedItem) => {
+      const res = await tx.product.updateMany({
+        where: { id: item.product.id, status: 'ACTIVE', stockAvailable: { gte: item.quantity }, deletedAt: null },
+        data: { stockAvailable: { decrement: item.quantity }, stockReserved: { increment: item.quantity } },
+      });
+      if (res.count === 0) {
+        throw new BadRequestException(`Stock agotado o modificado concurrentemente para "${item.product.title}"`);
       }
-    } catch (error) {
-      await rollback();
-      throw error;
+    };
+
+    if (!saleOffer) {
+      try {
+        for (const item of priced) {
+          await reserve(this.prisma, item);
+          reserved.push(item);
+        }
+      } catch (error) {
+        await rollback();
+        throw error;
+      }
+      await this.productCache.invalidate(reserved.map((item) => item.product.id));
     }
-    await this.productCache.invalidate(reserved.map((item) => item.product.id));
 
     if (liveItems.length) void this.stockEvents?.publish(liveItems);
 
     // ---------- QR único + persistencia
     const intentId = randomUUID();
     let qr: Awaited<ReturnType<PaymentIntentsService['generateQr']>>;
-    let intent: Prisma.PaymentIntentGetPayload<{ include: { shipments: true; orders: { omit: { unitCost: true; costAmount: true } } } }>;
+    let intent: Prisma.PaymentIntentGetPayload<{ include: { shipments: true; orders: { omit: { unitCost: true; costAmount: true; sourceSaleOfferId: true } } } }>;
     try {
       const description = priced.length === 1 ? 'Pago por ' + priced[0].product.title : 'Pago de ' + priced.length + ' productos';
       const deliveryDescription = deliveryType === DeliveryType.PRIORITY ? 'envío prioritario' : 'envío';
       qr = await this.paymentIntents.generateQr(intentId, totalAmount, platformDelivery ? description + ' + ' + deliveryDescription : description);
 
       intent = await this.prisma.$transaction(async (tx) => {
+        if (saleOffer) await reserve(tx, priced[0]);
         for (const item of priced) {
           if (item.offerId) {
             const offer = await tx.offer.findUnique({ where: { id: item.offerId } });
@@ -244,7 +287,7 @@ export class CheckoutService {
           }
         }
 
-        return tx.paymentIntent.create({
+        const created = await tx.paymentIntent.create({
           data: {
             id: intentId,
             purpose: PaymentPurpose.CHECKOUT,
@@ -290,6 +333,7 @@ export class CheckoutService {
                 productId: item.product.id,
                 quantity: item.quantity,
                 size: item.size,
+                ...(saleOffer ? { sourceSaleOfferId: saleOffer.id } : {}),
                 commissionPercentage: 0,
                 fulfillmentMode,
                 serviceFeeAmount: item.serviceFee,
@@ -305,8 +349,29 @@ export class CheckoutService {
             },
           },
           // El costo (capital) es privado de la tienda: no va en la respuesta al comprador
-          include: { shipments: true, orders: { omit: { unitCost: true, costAmount: true } } },
+          include: { shipments: true, orders: { omit: { unitCost: true, costAmount: true, sourceSaleOfferId: true } } },
         });
+        if (saleOffer) {
+          const orderId = created.orders[0].id;
+          const linked = await tx.chatSession.updateMany({
+            where: { id: saleOffer.chatSessionId, orderId: null, stage: activeChatStage },
+            data: { orderId },
+          });
+          if (!linked.count) throw new BadRequestException('El chat ya tiene una orden vinculada o está cerrado');
+          const claimed = await tx.saleOffer.updateMany({
+            where: { id: saleOffer.id, buyerId: buyer.id, status: 'PENDING', expiresAt: { gt: new Date() } },
+            data: { status: 'PAYING', orderId },
+          });
+          if (!claimed.count) throw new BadRequestException('La tarjeta ya no está disponible');
+          if (saleOffer.variantId) {
+            const stock = await tx.productVariant.updateMany({
+              where: { id: saleOffer.variantId, productId: saleOffer.productId, stockAvailable: { gte: saleOffer.quantity } },
+              data: { stockAvailable: { decrement: saleOffer.quantity }, stockReserved: { increment: saleOffer.quantity } },
+            });
+            if (!stock.count) throw new BadRequestException('Stock insuficiente para la variante');
+          }
+        }
+        return created;
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
       this.logger.error('Fallo en checkout, se libera el stock reservado', error as any);
@@ -319,6 +384,7 @@ export class CheckoutService {
     }
 
     await this.paymentIntents.scheduleRelease?.(intent.id, qr.qrExpiresAt);
+    if (saleOffer) await this.productCache.invalidate([saleOffer.productId]);
 
     // ---------- efectos secundarios (nunca revierten el checkout)
     try {
@@ -366,6 +432,7 @@ export class CheckoutService {
     deliveryType?: DeliveryType,
     options: CheckoutOptions = {},
   ) {
+    await assertMarketplaceDirectBuy(this.prisma, rawItems);
     assertDeliveryInput(addressId, deliveryType, options);
     const platformDelivery = isDeliveryEnabled();
     const fulfillmentMode: FulfillmentMode = platformDelivery ? FulfillmentMode.PLATFORM_DELIVERY : FulfillmentMode.COORDINATED;
@@ -579,17 +646,17 @@ export class CheckoutService {
   }
 
   /** Valida un ítem (producto, tienda, recojo, talla) sin precio todavía. */
-  private validateLine(products: ProductWithSeller[], raw: CheckoutItemInput, userId: string): PricedItem {
+  private validateLine(products: ProductWithSeller[], raw: CheckoutItemInput, userId: string, fromSaleOffer = false): PricedItem {
     const product = products.find((p) => p.id === raw.productId);
     if (!product || product.deletedAt) throw new NotFoundException('Producto no encontrado');
     if (product.status !== ProductStatus.ACTIVE) throw new BadRequestException(`"${product.title}" no está disponible para compra`);
     const seller = product.seller;
     if (seller.deletedAt) throw new BadRequestException(`La tienda de "${product.title}" ya no está disponible`);
     if (seller.userId === userId) throw new BadRequestException(MSG_OWN_PRODUCT);
-    if (isDeliveryEnabled() && !hasPickupLocation(seller)) {
+    if (!fromSaleOffer && isDeliveryEnabled() && !hasPickupLocation(seller)) {
       throw new BadRequestException(pickupMissingMessage(seller.storeName));
     }
-    const size = resolveSize(product, raw.size);
+    const size = fromSaleOffer ? raw.size ?? null : resolveSize(product, raw.size);
     if (product.stockAvailable < raw.quantity) throw new BadRequestException(`Stock insuficiente para "${product.title}"`);
     return {
       product,

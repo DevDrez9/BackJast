@@ -79,7 +79,7 @@ export class CartController {
   @ApiEndpoint({
     summary: 'Cotizar el carrito (productos + envío) antes de generar el QR',
     description:
-      'Misma lógica de precios y envíos que `POST /cart/checkout` pero sin reservar stock ni generar QR. No falla por producto: ' +
+      'Para ítems del marketplace, requiere orders.marketplaceDirectBuy; devuelve MARKETPLACE_CHAT_ONLY si está apagado. Misma lógica de precios y envíos que `POST /cart/checkout` pero sin reservar stock ni generar QR. No falla por producto: ' +
       'lo que no se puede comprar (sin stock, tienda sin recojo, sin tarifa de envío, talla inválida, límite de ventas) va en `errors` ' +
       'y el resto se cotiza igual. `canCheckout=true` cuando no hay errores. Un envío por zona de reparto de origen.\n\n' +
       '**Delivery prioritario:** `deliveryOptions` trae siempre las dos opciones (`STANDARD` y `PRIORITY`) con su `deliveryAmount` y `totalAmount` ' +
@@ -111,7 +111,7 @@ export class CartController {
   @ApiEndpoint({
     summary: 'Checkout del carrito: un solo QR con todo (productos + envío)',
     description:
-      'Todo o nada: valida cada producto, agrupa los ítems por zona de reparto de la tienda (un envío por zona de origen; La Paz y El Alto son la misma zona), calcula el envío ' +
+      'Para ítems del marketplace, requiere orders.marketplaceDirectBuy; devuelve MARKETPLACE_CHAT_ONLY si está apagado. Todo o nada: valida cada producto, agrupa los ítems por zona de reparto de la tienda (un envío por zona de origen; La Paz y El Alto son la misma zona), calcula el envío ' +
       '(costo fijo de delivery + recargo interciudad si corresponde), reserva stock y genera un QR por el total. Con entrega coordinada envía {} sin addressId ni deliveryType. El QR vence por defecto en cinco minutos. ' +
       'Con `deliveryType=PRIORITY` todos los envíos usan la tarifa prioritaria (solo envíos locales) y quedan con `shipments[].deliveryType=PRIORITY`. ' +
       'Si algo falla no se crea ninguna orden y el error dice qué producto revisar. Los ítems comprados se quitan del carrito.\n\n' +

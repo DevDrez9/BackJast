@@ -589,6 +589,7 @@ model ProductVariant {
   stockAvailable Int
   stockReserved  Int      @default(0)
   price          Decimal? @db.Decimal(10, 2) // Opcional si la variante tiene precio distinto
+  saleOffers     SaleOffer[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -598,6 +599,7 @@ model Product {
   id             String   @id @default(uuid())
   title          String
   description    String
+  chatGreeting   String?  @db.VarChar(500)
   price          Decimal  @db.Decimal(10, 2)
   // Valor de compra / capital por unidad. PRIVADO: solo lo ve el dueño de la
   // tienda (omit global en PrismaService; nunca va a Meilisearch). null = sin cargar.
@@ -633,6 +635,7 @@ model Product {
 
   orders             OrderTicket[]
   chatSessions       ChatSession[]
+  saleOffers         SaleOffer[]
   cartItems          CartItem[]
   offers             Offer[]
   featuredPlacements FeaturedPlacement[]
@@ -866,6 +869,8 @@ model OrderTicket {
   quantity    Int     @default(1)
   // Talla elegida (clave de product.measurements.sizes). null = producto sin tallas.
   size        String?
+  sourceSaleOfferId String?
+  saleOffer SaleOffer?
   // % de comisión del plan de la tienda al momento de la compra (lo usa el payout)
   commissionPercentage Decimal? @db.Decimal(5, 2)
   // Valor de compra (capital) copiado del producto al hacer el checkout. PRIVADO
@@ -988,11 +993,45 @@ model ChatSession {
   order   OrderTicket? @relation(fields: [orderId], references: [id])
 
   messages Message[]
+  saleOffers SaleOffer[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([buyerId, sellerId, productId])
+  @@index([buyerId, sellerId, productId])
+}
+
+enum SaleOfferStatus {
+  PENDING
+  PAYING
+  PAID
+  CANCELLED
+  EXPIRED
+}
+
+model SaleOffer {
+  id String @id @default(uuid())
+  chatSessionId String
+  chatSession ChatSession @relation(fields: [chatSessionId], references: [id])
+  productId String
+  product Product @relation(fields: [productId], references: [id])
+  variantId String?
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  sellerId String
+  buyerId String
+  quantity Int
+  unitPrice Decimal @db.Decimal(10, 2)
+  serviceFeeAmount Decimal @db.Decimal(10, 2)
+  totalAmount Decimal @db.Decimal(10, 2)
+  status SaleOfferStatus @default(PENDING)
+  expiresAt DateTime
+  orderId String? @unique
+  order OrderTicket? @relation(fields: [orderId], references: [id])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([chatSessionId])
+  @@index([status, expiresAt])
 }
 
 enum MessageKind {
@@ -1002,6 +1041,7 @@ enum MessageKind {
   AUTO_REPLY
   SYSTEM
   LOCATION
+  SALE_OFFER
 }
 
 model Message {

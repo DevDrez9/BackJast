@@ -20,11 +20,13 @@ describe('ChatService — la tienda abre el chat desde una orden', () => {
       sellerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 's1', userId: 'owner', deletedAt: null }) },
       storeStaff: { findUnique: jest.fn().mockResolvedValue(null) },
       chatSession: {
+        findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'c1', ...data })),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
+    prisma.$transaction = jest.fn((callback) => callback(prisma));
     realtime = { emitToUser: jest.fn(), emitToStore: jest.fn() };
     service = new ChatService(prisma, undefined, realtime);
   });
@@ -59,13 +61,10 @@ describe('ChatService — la tienda abre el chat desde una orden', () => {
   });
 
   it('si ya existe la conversación (comprador + tienda + producto) la devuelve y la vincula a la orden', async () => {
-    prisma.chatSession.findUnique
-      .mockResolvedValueOnce(null) // por orderId
-      .mockResolvedValueOnce({ id: 'c0', orderId: null }) // por trío
-      .mockResolvedValueOnce({ id: 'c0', orderId: 'o1' }); // releída
+    prisma.chatSession.findFirst.mockResolvedValue({ id: 'c0', orderId: null });
     const res: any = await service.createSessionForStoreOrder('owner', 'o1');
     expect(prisma.chatSession.create).not.toHaveBeenCalled();
-    expect(prisma.chatSession.updateMany).toHaveBeenCalledWith({ where: { id: 'c0', orderId: null }, data: { orderId: 'o1' } });
+    expect(prisma.chatSession.updateMany).toHaveBeenCalledWith({ where: expect.objectContaining({ id: 'c0', orderId: null }), data: { orderId: 'o1' } });
     expect(res).toMatchObject({ id: 'c0', orderId: 'o1', isNew: false });
     expect(realtime.emitToUser).not.toHaveBeenCalled();
   });

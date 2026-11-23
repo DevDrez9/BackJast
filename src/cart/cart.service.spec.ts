@@ -104,6 +104,18 @@ describe('CartService', () => {
       ],
     };
 
+    it('bloquea la cotización y el checkout de un carrito de marketplace con el interruptor apagado', async () => {
+      prisma.buyerProfile.findUnique.mockResolvedValue({ id: 'buyer1' });
+      prisma.cart.findUnique.mockResolvedValue(cart);
+      const common = new CheckoutService(prisma, {} as never, offers, {} as never, notifications, chat, {} as never);
+      checkout.checkout.mockImplementation(common.checkout.bind(common));
+      checkout.quote = common.quote.bind(common);
+      for (const action of [service.checkout.bind(service), service.quote.bind(service)]) {
+        await expect(action('user1', undefined)).rejects.toMatchObject({ status: 400, response: { code: 'MARKETPLACE_CHAT_ONLY' } });
+      }
+      expect(prisma.cartItem.deleteMany).not.toHaveBeenCalled();
+    });
+
     it('rechaza un carrito vacío sin llamar al checkout', async () => {
       prisma.buyerProfile.findUnique.mockResolvedValue({ id: 'buyer1' });
       prisma.cart.findUnique.mockResolvedValue({ id: 'cart1', items: [] });

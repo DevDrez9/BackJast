@@ -1,4 +1,6 @@
-import { Module } from '@nestjs/common';
+import { OrdersModule } from '../orders/orders.module';
+import { SaleOffersService } from './sale-offers.service';
+import { Module, forwardRef } from '@nestjs/common';
 import { ChatService } from './chat.service';
 import { ChatGateway } from './chat.gateway';
 import { ChatController } from './chat.controller';
@@ -18,9 +20,10 @@ import { DeliveryModule } from '../delivery/delivery.module';
     }),
     NotificationsModule,
     DeliveryModule,
+    forwardRef(() => OrdersModule),
   ],
   controllers: [ChatController],
-  providers: [ChatGateway, ChatService],
+  providers: [ChatGateway, ChatService, SaleOffersService],
   exports: [ChatService, ChatGateway],
 })
 export class ChatModule {}

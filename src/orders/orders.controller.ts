@@ -41,7 +41,7 @@ export class OrdersController {
   @ApiEndpoint({
     summary: 'Comprar ahora: crear orden + QR de pago (producto + envío)',
     description:
-      'Compra directa con un QR. Con la entrega coordinada, omite addressId y deliveryType. Pagado el QR, la orden queda en AWAITING_HANDOFF y se abre el chat. ' +
+      'Sin liveId, requiere orders.marketplaceDirectBuy; devuelve MARKETPLACE_CHAT_ONLY si está apagado. Compra directa con un QR. Con la entrega coordinada, omite addressId y deliveryType. Pagado el QR, la orden queda en AWAITING_HANDOFF y se abre el chat. ' +
       'Con delivery por la app habilitado, proporciona una dirección y elige STANDARD o PRIORITY. El QR de compra vence por defecto en cinco minutos.',
     auth: ['BUYER'],
     validation: true,
@@ -85,7 +85,7 @@ export class OrdersController {
   @ApiEndpoint({
     summary: 'Cotizar "comprar ahora" (producto + envío) antes de generar el QR',
     description:
-      'Mismo cálculo que `POST /orders` sin reservar stock ni generar QR. Si el producto no se puede comprar (sin stock, tienda sin recojo, ' +
+      'Sin liveId, requiere orders.marketplaceDirectBuy; devuelve MARKETPLACE_CHAT_ONLY si está apagado. Mismo cálculo que `POST /orders` sin reservar stock ni generar QR. Si el producto no se puede comprar (sin stock, tienda sin recojo, ' +
       'sin tarifa de envío, talla inválida…) el motivo va en `errors` y `canCheckout=false`. ' +
       '`deliveryOptions` trae el total con delivery normal y con prioritario (o `available=false` + `reason`); ' +
       'con `deliveryType=PRIORITY` no disponible, `deliveryError` explica el motivo y `canCheckout=false`.',

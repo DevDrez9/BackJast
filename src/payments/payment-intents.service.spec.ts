@@ -24,6 +24,7 @@ describe('PaymentIntentsService', () => {
       $executeRaw: jest.fn().mockResolvedValue(1),
       paymentIntent: { updateMany: jest.fn() },
       orderTicket: { findMany: jest.fn(), updateMany: jest.fn() },
+      chatSession: { updateMany: jest.fn() },
       product: { update: jest.fn() },
       featuredPlacement: { updateMany: jest.fn() },
       sellerSubscription: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
@@ -139,6 +140,29 @@ describe('PaymentIntentsService', () => {
       });
     });
 
+    it.each(['PENDING', 'EXPIRED'])('devuelve el stock y deja la tarjeta en %s', async (status) => {
+      prisma.paymentIntent.updateMany.mockResolvedValue({ count: 1 });
+      prisma.orderTicket.findMany.mockResolvedValue([{ id: 'o1', productId: 'p1', quantity: 2, sourceSaleOfferId: 'offer' }]);
+      prisma.orderTicket.updateMany.mockResolvedValue({ count: 1 });
+      prisma.chatSession = { updateMany: jest.fn() };
+      prisma.productVariant = { update: jest.fn() };
+      prisma.message = { create: jest.fn() };
+      prisma.saleOffer = {
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'offer', chatSessionId: 'chat', variantId: 'variant',
+          expiresAt: new Date(Date.now() + (status === 'PENDING' ? 10000 : -10000)),
+        }),
+        update: jest.fn(),
+      };
+      await expect(service.releaseUnpaid('pi1')).resolves.toBe(true);
+      expect(prisma.chatSession.updateMany).toHaveBeenCalledWith({ where: { orderId: 'o1' }, data: { orderId: null, ...(status === 'EXPIRED' ? { stage: 'VENTA_CONCLUIDA' } : {}) } });
+      expect(prisma.saleOffer.update).toHaveBeenCalledWith({ where: { id: 'offer' }, data: { orderId: null, status } });
+      expect(prisma.productVariant.update).toHaveBeenCalledWith({
+        where: { id: 'variant' }, data: { stockAvailable: { increment: 2 }, stockReserved: { decrement: 2 } },
+      });
+      expect(prisma.message.create).toHaveBeenCalledTimes(status === 'EXPIRED' ? 1 : 0);
+    });
+
     it('es idempotente: si el intent ya no esperaba pago no toca órdenes ni stock', async () => {
       prisma.paymentIntent.updateMany.mockResolvedValue({ count: 0 });
       await expect(service.releaseUnpaid('pi1')).resolves.toBe(false);
@@ -221,6 +245,7 @@ describe('Stock de ventas en un live al vencer el QR', () => {
         findMany: jest.fn().mockResolvedValue([{ id: 'order', liveId: 'live', productId: 'product', quantity: 1 }]),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      chatSession: { updateMany: jest.fn() },
       product: { update: jest.fn() },
       featuredPlacement: { updateMany: jest.fn() },
       sellerSubscription: { updateMany: jest.fn() },
@@ -230,6 +255,10 @@ describe('Stock de ventas en un live al vencer el QR', () => {
       prisma as never, {} as never, { invalidate: jest.fn() } as never, undefined, { publish } as never,
     );
     await expect(service.releaseUnpaid('intent')).resolves.toBe(true);
+    expect(tx.chatSession.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ orderId: 'order' }),
+      data: { stage: 'VENTA_CONCLUIDA' },
+    });
     expect(tx.product.update.mock.invocationCallOrder[0]).toBeLessThan(publish.mock.invocationCallOrder[0]);
     expect(publish).toHaveBeenCalledWith([{ liveId: 'live', productId: 'product' }]);
   });

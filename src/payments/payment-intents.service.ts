@@ -1,3 +1,5 @@
+import { activeChatStage } from '../chat/active-chat';
+import { activeSaleOffer } from '../chat/sale-offer.view';
 import { InjectQueue } from '@nestjs/bull';
 import type { Queue } from 'bull';
 import { LiveStockEventsService } from '../lives/live-stock-events.service';
@@ -124,7 +126,7 @@ export class PaymentIntentsService {
 
       const orders = await tx.orderTicket.findMany({
         where: { paymentIntentId: intentId, paymentStatus: PaymentStatus.AWAITING_QR },
-        select: { id: true, productId: true, quantity: true, offerId: true, liveId: true },
+        select: { id: true, productId: true, quantity: true, offerId: true, liveId: true, sourceSaleOfferId: true },
       });
 
       for (const order of orders) {
@@ -140,6 +142,32 @@ export class PaymentIntentsService {
             stockAvailable: { increment: order.quantity },
           },
         });
+        if (order.sourceSaleOfferId) {
+          const saleOffer = await tx.saleOffer.findUniqueOrThrow({ where: { orderId: order.id } });
+          const status = saleOffer.expiresAt > new Date() ? 'PENDING' : 'EXPIRED';
+          await tx.saleOffer.update({ where: { id: saleOffer.id }, data: { orderId: null, status } });
+          await tx.chatSession.updateMany({
+            where: { orderId: order.id },
+            data: { orderId: null, ...(status === 'EXPIRED' ? { stage: 'VENTA_CONCLUIDA' } : {}) },
+          });
+          if (saleOffer.variantId) {
+            await tx.productVariant.update({
+              where: { id: saleOffer.variantId },
+              data: { stockAvailable: { increment: order.quantity }, stockReserved: { decrement: order.quantity } },
+            });
+          }
+          if (status === 'EXPIRED') {
+            await tx.message.create({
+              data: { chatSessionId: saleOffer.chatSessionId, kind: 'SYSTEM', content: 'La tarjeta de venta venció', meta: { offerId: saleOffer.id } },
+            });
+          }
+        }
+        if (!order.sourceSaleOfferId) {
+          await tx.chatSession.updateMany({
+            where: { orderId: order.id, stage: activeChatStage, saleOffers: { none: activeSaleOffer().where } },
+            data: { stage: 'VENTA_CONCLUIDA' },
+          });
+        }
         productIds.push(order.productId);
         if (order.liveId) liveItems.push({ liveId: order.liveId, productId: order.productId });
         if (order.offerId) await this.returnOfferUnits(tx, order.offerId, order.quantity);

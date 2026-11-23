@@ -1,3 +1,4 @@
+import { SaleOfferDto } from '../chat/dto/sale-offer.dto';
 import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import {
   AccountStatus,
@@ -263,6 +264,7 @@ export class ProductEntity {
   @ApiProperty({ example: UUID }) id: string;
   @ApiProperty({ example: 'Samsung Galaxy S23' }) title: string;
   @ApiProperty({ example: 'Teléfono nuevo de 256GB' }) description: string;
+  @ApiProperty({ nullable: true, maxLength: 500, type: String }) chatGreeting: string | null;
   @ApiProperty(DECIMAL('5500.5', 'Precio base en Bs (Decimal como string). Si hay oferta activa, el precio final se calcula con offers[0]')) price: string;
   @ApiProperty({ example: 10 }) stockAvailable: number;
   @ApiProperty({ example: 0, description: 'Unidades apartadas por órdenes esperando pago (AWAITING_QR)' }) stockReserved: number;
@@ -438,6 +440,7 @@ export class CartItemEntity {
 // ───────────────────────────── Chat ─────────────────────────────
 
 export class ChatSessionEntity {
+  @ApiPropertyOptional({ type: SaleOfferDto }) activeOffer?: SaleOfferDto;
   @ApiProperty({ example: UUID }) id: string;
   @ApiProperty({ enum: ChatStage, example: 'CONSULTA_NUEVA' }) stage: ChatStage;
   @ApiProperty({ example: 0 }) messageCount: number;
@@ -455,6 +458,7 @@ export class ChatSessionEntity {
 }
 
 export class MessageEntity {
+  @ApiPropertyOptional({ type: SaleOfferDto }) offer?: SaleOfferDto;
   @ApiProperty({ example: UUID }) id: string;
   @ApiProperty({ example: 'Hola, ¿sigue disponible?', description: 'Los datos de contacto detectados se reemplazan por •••' })
   content: string;
@@ -464,7 +468,7 @@ export class MessageEntity {
   @ApiProperty({ example: DATE }) createdAt: string;
   @ApiProperty({ example: UUID }) chatSessionId: string;
   @ApiProperty({ type: String, nullable: true, example: UUID, description: 'User.id del remitente (null en AUTO_REPLY)' }) senderId: string | null;
-  @ApiProperty({ enum: ['BUYER', 'SELLER', 'STAFF', 'AUTO_REPLY', 'SYSTEM', 'LOCATION'], example: 'BUYER', description: 'AUTO_REPLY = respuesta automática (senderId null)' }) kind: string;
+  @ApiProperty({ enum: ['BUYER', 'SELLER', 'STAFF', 'AUTO_REPLY', 'SYSTEM', 'LOCATION', 'SALE_OFFER'], example: 'BUYER', description: 'AUTO_REPLY = respuesta automática (senderId null)' }) kind: string;
   @ApiProperty({ type: Number, nullable: true, example: 95, description: 'Segundos que tardó la tienda en responder (solo respuestas que atendieron una cola del comprador)' }) responseTimeSec: number | null;
 }
 

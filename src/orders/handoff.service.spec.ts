@@ -96,6 +96,7 @@ describe('Estados de entrega coordinada', () => {
     expect(paymentIntents.refund).toHaveBeenCalledWith('intent', order.totalAmount, expect.any(String), 'not-delivered-order', tx);
     expect(tx.product.update).toHaveBeenCalledWith({ where: { id: 'product' }, data: { stockAvailable: { increment: 2 } } });
     expect(order).toMatchObject({ sellerNotDeliveredAt: expect.any(Date), sellerNotDeliveredReason: 'No se acordó el envío' });
+    expect(tx.chatSession.updateMany).toHaveBeenCalledWith({ where: { orderId: 'order' }, data: { stage: 'VENTA_CONCLUIDA' } });
     expect(notifications.createNotification).toHaveBeenCalledTimes(2);
   });
 

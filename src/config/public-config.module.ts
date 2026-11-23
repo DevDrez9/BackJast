@@ -1,3 +1,4 @@
+import { ApiOkResponse } from '@nestjs/swagger';
 import { Public } from '../common/decorators/public.decorator';
 import { Controller, Get, Module } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -11,16 +12,38 @@ export class PublicConfigController {
 
   @Public()
   @Get()
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      properties: {
+        marketplaceDirectBuy: { type: 'boolean', default: false },
+        deliveryEnabled: { type: 'boolean' },
+        liveMinFollowers: { type: 'number' },
+        maxProductPrice: { type: 'number' },
+        giftPayoutMinBs: { type: 'number' },
+        serviceFeeTiers: {
+          type: 'array',
+          items: { type: 'object', properties: { upTo: { type: 'number', nullable: true }, fee: { type: 'number' } } },
+        },
+        qrTtlMinutes: {
+          type: 'object',
+          properties: { checkout: { type: 'number' }, coins: { type: 'number' }, featured: { type: 'number' }, subscription: { type: 'number' } },
+        },
+      },
+    },
+  })
   async getConfig() {
-    const [followers, price, tiers, ttl, payout] = await Promise.all([
+    const [followers, price, tiers, ttl, payout, directBuy] = await Promise.all([
       readSetting(this.prisma, settingKeys.liveMinFollowers),
       readSetting(this.prisma, settingKeys.maxProductPrice),
       readServiceFeeTiers(this.prisma),
       readSetting(this.prisma, settingKeys.qrTtlMinutes),
       readSetting(this.prisma, settingKeys.giftPayoutMinBs),
+      readSetting(this.prisma, settingKeys.marketplaceDirectBuy),
     ]);
     const configuredTtl = ttl && typeof ttl === 'object' && !Array.isArray(ttl) ? ttl : {};
     return {
+      marketplaceDirectBuy: directBuy === true,
       deliveryEnabled: isDeliveryEnabled(),
       liveMinFollowers: positiveNumber(followers, 50),
       maxProductPrice: positiveNumber(price, 30000),

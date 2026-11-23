@@ -392,7 +392,10 @@ export class SupportService {
         throw new BadRequestException(MSG_GENERAL_ONLY_DISMISS);
       }
       if (ticket.entityType === 'ORDER' && resolutionAction) {
-        const order = await this.prisma.orderTicket.findUnique({ where: { id: ticket.relatedEntityId } });
+        const order = await this.prisma.orderTicket.findUnique({
+          where: { id: ticket.relatedEntityId },
+          include: { saleOffer: { select: { variantId: true } } },
+        });
         if (order) {
           if (order.fulfillmentMode === 'COORDINATED' && ticket.reason === HANDOFF_REVIEW_REASON && resolutionAction !== 'DISMISS') {
             const buyer = await this.prisma.buyerProfile.findUnique({ where: { id: order.buyerId }, select: { userId: true } });
@@ -413,11 +416,15 @@ export class SupportService {
                 where: { id: order.id },
                 data: { paymentStatus: 'REFUNDED' }
               }),
+              ...(order.fulfillmentMode === 'COORDINATED' ? [finishHandoffChat(this.prisma, order, 'VENTA_CONCLUIDA')] : []),
               // El stock reservado ya se descontó al confirmar el pago: solo vuelve al disponible.
               this.prisma.product.update({
                 where: { id: order.productId },
                 data: {
                   stockAvailable: { increment: order.quantity },
+                  ...(order.saleOffer?.variantId ? { variants: { update: {
+                    where: { id: order.saleOffer.variantId }, data: { stockAvailable: { increment: order.quantity } },
+                  } } } : {}),
                 }
               }),
               this.prisma.paymentLog.create({
@@ -469,6 +476,9 @@ export class SupportService {
             await this.escrowService.releaseNow(order.id);
           } else if (resolutionAction === 'RELEASE_TO_SELLER') {
             await this.escrowService.releaseNow(order.id);
+          }
+          if (order.fulfillmentMode === 'COORDINATED' && (resolutionAction === 'PARTIAL_REFUND' || resolutionAction === 'RELEASE_TO_SELLER')) {
+            await finishHandoffChat(this.prisma, order, 'VENTA_CONCLUIDA');
           }
         }
       } else if (ticket.entityType === 'REVIEW' && resolutionAction === 'REMOVE_REVIEW') {

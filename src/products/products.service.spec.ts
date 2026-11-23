@@ -1,3 +1,5 @@
+import { validate } from 'class-validator';
+import { UpdateProductDto } from './dto/update-product.dto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Prisma } from '@prisma/client';
 import { ProductsService } from './products.service';
@@ -103,17 +105,18 @@ describe('ProductsService', () => {
       await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow(BadRequestException);
     });
 
-    it('should create product successfully', async () => {
+    it('guarda chatGreeting al crear y devuelve el dato', async () => {
       jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ 
         id: 'seller-id', kycStatus: 'APPROVED', accountNumber: '123', 
         plan: { activeProductsLimit: 5, options: [{ billingPeriod: 'NONE', isActive: true, commissionPercentage: 5 }] } 
       } as any);
       jest.spyOn(prismaService.product, 'count').mockResolvedValue(4);
-      jest.spyOn(prismaService.product, 'create').mockResolvedValue({ id: 'prod-id', price: new Prisma.Decimal(100), costPrice: null } as any);
-      const res: any = await service.createProduct('user-id', baseLocation as CreateProductDto);
-      expect(res).toEqual(expect.objectContaining({ id: 'prod-id', costPrice: null, unitProfit: null }));
+      jest.spyOn(prismaService.product, 'create').mockResolvedValue({ id: 'prod-id', price: new Prisma.Decimal(100), costPrice: null, chatGreeting: 'Hola' } as any);
+      const res: any = await service.createProduct('user-id', { ...baseLocation, chatGreeting: 'Hola' } as CreateProductDto);
+      expect(res).toEqual(expect.objectContaining({ id: 'prod-id', chatGreeting: 'Hola', costPrice: null, unitProfit: null }));
       // Se publica al crearse (ACTIVE): fija publishedAt para el orden del catálogo
       const data = (prismaService.product.create as jest.Mock).mock.calls[0][0].data;
+      expect(data.chatGreeting).toBe('Hola');
       expect(data.publishedAt).toBeInstanceOf(Date);
     });
 
@@ -227,7 +230,7 @@ describe('ProductsService', () => {
 
     it('privacidad: el costo está oculto por defecto en TODAS las consultas (omit global)', () => {
       expect(GLOBAL_OMIT.product).toEqual({ costPrice: true });
-      expect(GLOBAL_OMIT.orderTicket).toEqual({ unitCost: true, costAmount: true });
+      expect(GLOBAL_OMIT.orderTicket).toEqual({ unitCost: true, costAmount: true, sourceSaleOfferId: true });
     });
 
     it('privacidad: el catálogo público no pide el costo', async () => {
@@ -236,6 +239,25 @@ describe('ProductsService', () => {
       const args = (prismaService.product.findMany as jest.Mock).mock.calls[0][0];
       expect(args.omit?.costPrice).not.toBe(false);
       expect(args.select?.costPrice).toBeUndefined();
+    });
+  });
+
+  describe('chatGreeting', () => {
+    it.each([CreateProductDto, UpdateProductDto])('admite 500 caracteres o null en %p', async (Dto) => {
+      for (const [chatGreeting, invalid] of [['x'.repeat(500), false], ['x'.repeat(501), true], [null, false]] as const) {
+        const errors = await validate(Object.assign(new Dto(), { chatGreeting }));
+        expect(errors.some(({ property }) => property === 'chatGreeting')).toBe(invalid);
+      }
+    });
+
+    it('al editar guarda un saludo y permite borrarlo', async () => {
+      jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ id: 'seller-id' } as never);
+      jest.spyOn(prismaService.product, 'findUnique').mockResolvedValue({ id: 'p1', sellerId: 'seller-id', deletedAt: null } as never);
+      const update = jest.spyOn(prismaService.product, 'update').mockResolvedValue({ id: 'p1', price: new Prisma.Decimal(200) } as never);
+      for (const chatGreeting of ['Hola', null]) {
+        await service.updateProduct('user-id', 'p1', { chatGreeting });
+        expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ chatGreeting }) }));
+      }
     });
   });
 

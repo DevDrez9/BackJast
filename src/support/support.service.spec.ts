@@ -34,6 +34,7 @@ describe('SupportService', () => {
         count: jest.fn(),
         aggregate: jest.fn(),
       },
+      chatSession: { updateMany: jest.fn() },
       review: { findUnique: jest.fn() },
       product: { update: jest.fn().mockResolvedValue({}) },
       paymentLog: { create: jest.fn().mockResolvedValue({}), findUnique: jest.fn().mockResolvedValue(null) },
@@ -217,7 +218,7 @@ describe('SupportService', () => {
         prisma.supportTicket.updateMany.mockResolvedValue({ count: 1 });
         prisma.supportTicket.findUnique.mockResolvedValue({ id: 'ticket1', entityType: 'ORDER', relatedEntityId: 'order1' });
         prisma.supportTicket.update.mockResolvedValue({ id: 'ticket1', status: 'RESOLVED' });
-        prisma.orderTicket.findUnique.mockResolvedValue({ id: 'order1', paymentIntentId: 'pi1', productId: 'prod1', quantity: 2, totalAmount: 100 });
+        prisma.orderTicket.findUnique.mockResolvedValue({ id: 'order1', paymentIntentId: 'pi1', productId: 'prod1', quantity: 2, totalAmount: 100, fulfillmentMode: 'COORDINATED' });
 
         await service.resolveTicket('ticket1', 'admin1', { resolutionAction: 'REFUND_BUYER' as any });
 
@@ -237,6 +238,7 @@ describe('SupportService', () => {
           where: { id: 'ticket1' },
           data: expect.objectContaining({ status: 'RESOLVED', resolutionAction: 'REFUND_BUYER', resolvedAt: expect.any(Date) }),
         });
+        expect(prisma.chatSession.updateMany).toHaveBeenCalledWith({ where: { orderId: 'order1' }, data: { stage: 'VENTA_CONCLUIDA' } });
         const saved = prisma.supportTicket.update.mock.calls[0][0].data;
         expect(saved.refundedAmount.toString()).toBe('100');
       });

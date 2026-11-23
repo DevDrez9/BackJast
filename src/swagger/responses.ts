@@ -4,6 +4,7 @@ import {
   BuyerProfileEntity,
   CartItemEntity,
   ChatSessionEntity,
+  MessageEntity,
   DeliveryProfileEntity,
   PaymentIntentEntity,
   RiderContactDto,
@@ -798,4 +799,14 @@ export class EarningsResponseDto {
   @ApiProperty({ type: () => EarningsByStatusDto }) byStatus: EarningsByStatusDto;
   @ApiProperty({ type: () => [EarningsSeriesItemDto], description: 'Solo los períodos con ventas, en orden' }) series: EarningsSeriesItemDto[];
   @ApiProperty({ type: () => [EarningsProductDto], description: 'Top 10 por ganancia (los sin costo al final, por ingreso neto)' }) topProducts: EarningsProductDto[];
+}
+
+export class PaySaleOfferDto {
+  @ApiProperty({ type: OrderTicketEntity }) order: OrderTicketEntity;
+  @ApiProperty({ type: PaymentIntentEntity }) paymentIntent: PaymentIntentEntity;
+}
+
+export class OpenChatSessionDto extends ChatSessionEntity {
+  @ApiProperty() isNew: boolean;
+  @ApiProperty({ type: MessageEntity, nullable: true }) autoReply: MessageEntity | null;
 }
