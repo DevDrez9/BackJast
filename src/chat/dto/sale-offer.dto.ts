@@ -1,6 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { SaleOfferStatus } from '@prisma/client';
-import { IsInt, IsOptional, IsUUID, Max, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
 
 export class CreateSaleOfferDto {
   @ApiProperty({ minimum: 1 })
@@ -13,6 +13,11 @@ export class CreateSaleOfferDto {
   @IsOptional()
   @IsUUID()
   variantId?: string;
+
+  @ApiProperty({ required: false, type: String })
+  @IsOptional()
+  @IsString()
+  size?: string;
 }
 
 class SaleOfferProductDto {
@@ -33,6 +38,7 @@ export class SaleOfferDto {
   @ApiProperty({ type: SaleOfferProductDto }) product: SaleOfferProductDto;
   @ApiProperty({ nullable: true, type: String }) variantId: string | null;
   @ApiProperty({ nullable: true, type: SaleOfferVariantDto }) variant: SaleOfferVariantDto | null;
+  @ApiProperty({ nullable: true, type: String }) size: string | null;
   @ApiProperty() quantity: number;
   @ApiProperty({ example: '250.00' }) unitPrice: string;
   @ApiProperty({ example: '250.00' }) subtotal: string;

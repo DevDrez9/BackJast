@@ -24,6 +24,7 @@ export function saleOfferView(offer: Prisma.SaleOfferGetPayload<{ include: typeo
     product: { id: product.id, title: product.title, imageUrl: product.imageUrls[0] ?? null },
     variantId,
     variant: variant ? { id: variant.id, label: [variant.size, variant.color].filter(Boolean).join(' · ') || variant.sku || 'Variante' } : null,
+    size: offer.size ?? variant?.size ?? null,
     quantity, unitPrice: unitPrice.toFixed(2), subtotal: unitPrice.mul(quantity).toFixed(2),
     serviceFeeAmount: serviceFeeAmount.toFixed(2), totalAmount: totalAmount.toFixed(2),
     status, expiresAt, orderId, createdAt,

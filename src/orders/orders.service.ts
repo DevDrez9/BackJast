@@ -374,6 +374,11 @@ export class OrdersService {
           this.logger.error(`No se pudo contar la venta ${order.id} para el premio de destacado`, err as any);
         }
 
+        if (order.fulfillmentMode === 'COORDINATED' && order.sellerDeliveredAt && order.buyerConfirmedAt) {
+          await this.notify(order.product.seller.userId, 'Venta concluida', 'El pago se liberó a tu cuenta bancaria.', 'ORDER', '/orders/' + orderId);
+          return;
+        }
+
         try {
           await this.notificationsService.createNotification(
             order.product.seller.userId,
@@ -594,9 +599,9 @@ export class OrdersService {
   private async confirmHandoff(orderId: string, userId: string, role: 'buyer' | 'seller') {
     const order = await this.coordinatedOrder(orderId, userId, role);
     const field = role === 'buyer' ? 'buyerConfirmedAt' : 'sellerDeliveredAt';
-    const result = await this.prisma.$transaction(async (tx) => {
+    const { result, confirmed } = await this.prisma.$transaction(async (tx) => {
       const where = this.handoffWhere(orderId);
-      await tx.orderTicket.updateMany({
+      const confirmation = await tx.orderTicket.updateMany({
         where: { ...where, [field]: null },
         data: { [field]: new Date() },
       });
@@ -608,10 +613,19 @@ export class OrdersService {
         await finishHandoffChat(tx, order, 'VENTA_CONCLUIDA');
         await this.supportService.closeHandoffReview(tx, orderId, order.buyer.userId);
       }
-      return tx.orderTicket.findUniqueOrThrow({ where: { id: orderId }, omit: { unitCost: true, costAmount: true } });
+      const result = await tx.orderTicket.findUniqueOrThrow({ where: { id: orderId }, omit: { unitCost: true, costAmount: true } });
+      return { result, confirmed: confirmation.count > 0 };
     });
     if (!result[field] || (result.deliveryStatus !== 'DELIVERED' && result.paymentStatus !== 'HELD_IN_ESCROW')) {
       throw new BadRequestException('La orden no está pendiente de confirmación');
+    }
+    if (confirmed && result.deliveryStatus === 'AWAITING_HANDOFF') {
+      const link = '/orders/' + orderId;
+      if (role === 'seller') {
+        await this.notify(order.buyer.userId, 'Pedido marcado como entregado', 'La tienda marcó tu pedido como entregado. Confirma que lo recibiste para liberar el pago.', 'ORDER', link);
+      } else {
+        await this.notify(order.product.seller.userId, 'Recepción confirmada', 'El comprador confirmó que recibió el pedido. Márcalo como entregado para liberar el pago.', 'ORDER', link);
+      }
     }
     if (result.deliveryStatus === 'DELIVERED' && result.paymentStatus === 'HELD_IN_ESCROW' && !result.payoutFailedAt) {
       await this.escrow!.releaseNow(orderId, true);

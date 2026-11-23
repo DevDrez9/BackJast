@@ -1,0 +1,1 @@
+ALTER TABLE "SaleOffer" ADD COLUMN "size" TEXT;

@@ -692,6 +692,24 @@ describe('OrdersService (QR único + escrow)', () => {
       expect(featuredCredits.onSaleCompleted).toHaveBeenCalledWith('ORD-1');
     });
 
+    it('avisa una sola vez del cierre de la venta coordinada cuando el banco confirma el pago', async () => {
+      prisma.orderTicket.findUnique.mockResolvedValue({
+        id: 'ORD-1', fulfillmentMode: 'COORDINATED', sellerDeliveredAt: new Date(), buyerConfirmedAt: new Date(),
+        totalAmount: new Prisma.Decimal(100), product: { seller: { userId: 'sellerUser1' } },
+      });
+      prisma.orderTicket.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValue({ count: 0 });
+      prisma.paymentLog.findFirst.mockResolvedValue(null);
+      const accepted = { eventType: 'PAYOUT_ACCEPTED', status: 'EXITO', transactionId: 'payout-ORD-1', bankReference: 'b1', amount: 95 } as const;
+
+      await service.handleWebhook(accepted);
+      await service.handleWebhook(accepted);
+
+      expect(notifications.createNotification).toHaveBeenCalledTimes(1);
+      expect(notifications.createNotification).toHaveBeenCalledWith(
+        'sellerUser1', 'Venta concluida', 'El pago se liberó a tu cuenta bancaria.', 'ORDER', '/orders/ORD-1',
+      );
+    });
+
     it('PAYOUT_ACCEPTED duplicado no vuelve a contar la venta para el premio', async () => {
       prisma.orderTicket.findUnique.mockResolvedValue({ id: 'ORD-1', totalAmount: new Prisma.Decimal('100'), product: { seller: { userId: 'sellerUser1' } } });
       prisma.orderTicket.updateMany.mockResolvedValue({ count: 0 });

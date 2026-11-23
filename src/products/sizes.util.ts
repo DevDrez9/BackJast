@@ -15,15 +15,19 @@ export function productSizes(product: { measurements?: unknown }): string[] {
  * Valida la talla elegida y la devuelve normalizada (con la misma escritura que
  * la clave guardada en el producto). Lanza 400 si falta, sobra o no existe.
  */
-export function resolveSize(product: { title: string; measurements?: unknown }, size?: string | null): string | null {
+export function resolveSize(
+  product: { title: string; measurements?: unknown },
+  size?: string | null,
+  { concise = false } = {},
+): string | null {
   const sizes = productSizes(product);
   const wanted = (size ?? '').trim();
   if (!sizes.length) {
     if (wanted) throw new BadRequestException(`"${product.title}" no se vende por talla`);
     return null;
   }
-  if (!wanted) throw new BadRequestException(`Elige una talla para "${product.title}" (${sizes.join(', ')})`);
+  if (!wanted) throw new BadRequestException(concise ? 'Elige una talla' : `Elige una talla para "${product.title}" (${sizes.join(', ')})`);
   const match = sizes.find((s) => s.toLowerCase() === wanted.toLowerCase());
-  if (!match) throw new BadRequestException(`La talla ${wanted} no existe para "${product.title}" (${sizes.join(', ')})`);
+  if (!match) throw new BadRequestException(concise ? `La talla ${wanted} no existe para este producto` : `La talla ${wanted} no existe para "${product.title}" (${sizes.join(', ')})`);
   return match;
 }

@@ -1010,6 +1010,7 @@ enum SaleOfferStatus {
 }
 
 model SaleOffer {
+  size String?
   id String @id @default(uuid())
   chatSessionId String
   chatSession ChatSession @relation(fields: [chatSessionId], references: [id])

@@ -157,7 +157,10 @@ describe('CheckoutService', () => {
     expect(prisma.product.findMany).not.toHaveBeenCalled();
   });
 
-  it('compra una tarjeta coordinada con precio y tarifa congelados y vincula su chat', async () => {
+  it.each([
+    { variantId: 'v1', size: '42' },
+    { variantId: null, size: '32' },
+  ])('compra una tarjeta coordinada de talla $size, reserva stock y vincula su chat', async ({ variantId, size }) => {
     prisma.appSetting.findUnique.mockResolvedValue(null);
     prisma.product.findMany.mockResolvedValue([product('p1', '400', seller('s1', 'La Paz'))]);
     prisma.productVariant = { updateMany: jest.fn().mockResolvedValue({ count: 1 }) };
@@ -166,17 +169,28 @@ describe('CheckoutService', () => {
     const qrExpiresAt = new Date(Date.now() + 5 * 60000);
     intents.generateQr.mockResolvedValue({ qrCodeUrl: 'qr', qrExpiresAt, raw: {} });
     const result = await service.checkoutSaleOffer('user1', {
-      id: 'offer', chatSessionId: 'chat', productId: 'p1', variantId: 'v1',
+      id: 'offer', chatSessionId: 'chat', productId: 'p1', variantId, size,
       quantity: 2, unitPrice: new Prisma.Decimal(250), serviceFeeAmount: new Prisma.Decimal(2),
-    } as never, '42');
+    } as never, size);
     const [order] = result.orders;
-    expect(order).toMatchObject({ fulfillmentMode: 'COORDINATED', commissionPercentage: 0, size: '42', shipmentId: null });
+    expect(order).toMatchObject({ fulfillmentMode: 'COORDINATED', commissionPercentage: 0, size, shipmentId: null });
     expect(order.totalAmount.toFixed(2)).toBe('500.00');
     expect(result.paymentIntent.totalAmount.toFixed(2)).toBe('502.00');
     expect(result.paymentIntent.qrExpiresAt).toBe(qrExpiresAt);
     expect(prisma.chatSession.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { orderId: order.id } }));
     expect(prisma.saleOffer.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'PAYING', orderId: order.id } }));
-    expect(prisma.productVariant.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'v1', productId: 'p1', stockAvailable: { gte: 2 } } }));
+    expect(prisma.product.updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', status: 'ACTIVE', stockAvailable: { gte: 2 }, deletedAt: null },
+      data: { stockAvailable: { decrement: 2 }, stockReserved: { increment: 2 } },
+    });
+    expect(intents.scheduleRelease).toHaveBeenCalledWith(result.paymentIntent.id, qrExpiresAt);
+    if (variantId) {
+      expect(prisma.productVariant.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: variantId, productId: 'p1', stockAvailable: { gte: 2 } },
+      }));
+    } else {
+      expect(prisma.productVariant.updateMany).not.toHaveBeenCalled();
+    }
     expect(offers.getActiveOfferForProduct).not.toHaveBeenCalled();
   });
 

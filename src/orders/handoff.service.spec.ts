@@ -58,15 +58,25 @@ function setup() {
 
 describe('Estados de entrega coordinada', () => {
   it.each(['buyer', 'seller'])('confirma en cualquier orden, con %s primero, y libera una sola vez', async (first) => {
-    const { service, tx, escrow } = setup();
+    const { service, tx, escrow, notifications } = setup();
     const buyer = () => service.confirmReceipt('order', 'buyer');
     const seller = () => service.markDelivered('order', 'seller');
     const [start, finish] = first === 'buyer' ? [buyer, seller] : [seller, buyer];
     await expect(start()).resolves.toMatchObject({ deliveryStatus: 'AWAITING_HANDOFF', paymentStatus: 'HELD_IN_ESCROW' });
+    await start();
+    expect(notifications.createNotification).toHaveBeenCalledTimes(1);
+    expect(notifications.createNotification).toHaveBeenCalledWith(
+      first === 'buyer' ? 'seller' : 'buyer',
+      expect.any(String),
+      expect.stringContaining(first === 'buyer' ? 'El comprador confirmó' : 'La tienda marcó tu pedido como entregado'),
+      'ORDER',
+      '/orders/order',
+    );
     expect(escrow.releaseNow).not.toHaveBeenCalled();
     await expect(finish()).resolves.toMatchObject({ deliveryStatus: 'DELIVERED', sellerDeliveredAt: expect.any(Date), buyerConfirmedAt: expect.any(Date) });
     await expect(finish()).resolves.toMatchObject({ deliveryStatus: 'DELIVERED' });
     expect(escrow.releaseNow).toHaveBeenCalledTimes(1);
+    expect(notifications.createNotification).toHaveBeenCalledTimes(1);
     expect(tx.chatSession.updateMany).toHaveBeenCalledWith({ where: { orderId: 'order' }, data: { stage: 'VENTA_CONCLUIDA' } });
   });
 

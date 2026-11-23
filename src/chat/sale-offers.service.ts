@@ -7,6 +7,7 @@ import { CheckoutService } from '../orders/checkout.service';
 import { serviceFeeFor, readServiceFeeTiers } from '../orders/service-fee.util';
 import { PaymentIntentsService } from '../payments/payment-intents.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { resolveSize } from '../products/sizes.util';
 import { activeChatStage } from './active-chat';
 import { ChatService } from './chat.service';
 import { CreateSaleOfferDto } from './dto/sale-offer.dto';
@@ -46,7 +47,7 @@ export class SaleOffersService {
     return offers.map(saleOfferView);
   }
 
-  async create(sessionId: string, userId: string, { quantity, variantId }: CreateSaleOfferDto) {
+  async create(sessionId: string, userId: string, { quantity, variantId, size }: CreateSaleOfferDto) {
     const session = await this.session(sessionId, userId, true);
     const [ttl, tiers] = await Promise.all([
       readSetting(this.prisma, settingKeys.saleOfferTtlHours), readServiceFeeTiers(this.prisma),
@@ -64,7 +65,8 @@ export class SaleOffersService {
       if (!product) throw new BadRequestException('El producto no está disponible');
       const variant = product.variants.find((item) => item.id === variantId);
       if ((variantId || product.variants.length) && !variant) throw new BadRequestException('Elige una variante de este producto');
-      if (product.stockAvailable < quantity || (variant && variant.stockAvailable < quantity)) {
+      const selectedSize = variant ? variant.size : resolveSize(product, size, { concise: true });
+      if (product.stockAvailable - product.stockReserved < quantity || (variant && variant.stockAvailable < quantity)) {
         throw new BadRequestException('Stock insuficiente');
       }
       const unitPrice = variant?.price ?? product.price;
@@ -81,7 +83,7 @@ export class SaleOffersService {
       const row = await tx.saleOffer.create({
         data: {
           chatSessionId: session.id, productId: product.id, variantId: variant?.id, sellerId: session.sellerId,
-          buyerId: session.buyerId, quantity, unitPrice, serviceFeeAmount, totalAmount,
+          buyerId: session.buyerId, size: selectedSize, quantity, unitPrice, serviceFeeAmount, totalAmount,
           expiresAt: new Date(now.getTime() + positiveNumber(ttl, 24) * 3600000),
         },
         include: saleOfferInclude,
@@ -135,7 +137,7 @@ export class SaleOffersService {
     }
     if (offer?.status !== 'PENDING' || offer.expiresAt <= new Date()) throw new BadRequestException('La tarjeta ya no está disponible');
     try {
-      const { orders, paymentIntent } = await this.checkout.checkoutSaleOffer(userId, offer, offer.variant?.size ?? null);
+      const { orders, paymentIntent } = await this.checkout.checkoutSaleOffer(userId, offer, offer.size ?? offer.variant?.size ?? null);
       return { order: orders[0], paymentIntent };
     } catch (error) {
       const concurrentPayment = livePayment(await load());
