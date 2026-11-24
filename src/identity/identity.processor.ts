@@ -13,6 +13,14 @@ export class IdentityProcessor {
 
   @Process('verify')
   async verify(job: Job<{ verificationId: string }>) {
-    await this.identity.runVerification(job.data.verificationId);
+    try {
+      await this.identity.runVerification(job.data.verificationId);
+    } catch (error) {
+      // Bull incrementa attemptsMade después de que falla el procesador.
+      if (job.attemptsMade + 1 >= (job.opts.attempts ?? 1)) {
+        await this.identity.markVerificationUnavailable(job.data.verificationId);
+      }
+      throw error;
+    }
   }
 }

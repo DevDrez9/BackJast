@@ -1,5 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getQueueToken } from '@nestjs/bull';
+import type { Job } from 'bull';
+import { IdentityProcessor } from './identity.processor';
 import { IdentityService, ciHashOf } from './identity.service';
 import { decide, ageAt } from './identity-provider';
 import { PrismaService } from '../prisma/prisma.service';
@@ -102,6 +104,44 @@ describe('IdentityService', () => {
     prisma.identityVerification.findUnique.mockResolvedValue({ id: 'v1', status: 'PROCESSING', purpose: 'RIDER', attempts: 1, ciNumberEnc: encryptDeterministic('1234567'), ciFrontUrl: 'a', ciBackUrl: 'b', selfieUrl: 'c' });
     await service.runVerification('v1');
     expect(prisma.identityVerification.updateMany).toHaveBeenCalledWith({ where: { id: 'v1', status: 'PROCESSING' }, data: expect.objectContaining({ status: 'MANUAL_REVIEW' }) });
+  });
+
+  it('DIDIT omite el gesto y compara el número base del carnet', async () => {
+    const check = jest.fn().mockResolvedValue({
+      decision: 'APPROVED', ocr: { ciNumber: '1234567-2C' }, raw: { document_type: 'ID_CARD' },
+    });
+    Object.defineProperty(service, 'provider', { value: { name: 'DIDIT', check } });
+    await service.start('u1', 'RIDER', '1234567-1B', true);
+    const data = prisma.identityVerification.create.mock.calls[0][0].data;
+    expect(data.livenessChallenge).toBeNull();
+    prisma.identityVerification.findUnique.mockResolvedValue({ ...data, status: 'PROCESSING' });
+
+    await service.runVerification('v1');
+    expect(prisma.identityVerification.update).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      data: expect.objectContaining({
+        ocrMatched: true,
+        ocrData: { ciNumber: '1234567-2C', document_type: 'ID_CARD' },
+      }),
+    });
+    expect(prisma.identityVerification.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'APPROVED' }),
+    }));
+  });
+
+  it('pasa a revisión manual únicamente cuando falla el último intento del job', async () => {
+    const processor = new IdentityProcessor(service);
+    jest.spyOn(service, 'runVerification').mockRejectedValue(new Error('Didit no respondió'));
+    const job = { data: { verificationId: 'v1' }, opts: { attempts: 3 }, attemptsMade: 1 } as Job<{ verificationId: string }>;
+    await expect(processor.verify(job)).rejects.toThrow('Didit no respondió');
+    expect(prisma.identityVerification.updateMany).not.toHaveBeenCalled();
+
+    job.attemptsMade = 2;
+    await expect(processor.verify(job)).rejects.toThrow('Didit no respondió');
+    expect(prisma.identityVerification.updateMany).toHaveBeenCalledWith({
+      where: { id: 'v1', status: 'PROCESSING' },
+      data: { status: 'MANUAL_REVIEW', rejectionReason: 'El verificador automático no respondió; lo revisa un admin' },
+    });
   });
 
   it('aprobar un vendedor sincroniza su KYC (puede publicar)', async () => {

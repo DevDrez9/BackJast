@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import axios from 'axios';
+import { DiditIdentityProvider } from './didit-identity-provider';
 
 /** Datos que se mandan al proveedor para verificar rostro + carnet. */
 export interface IdentityCheckInput {
@@ -9,6 +10,7 @@ export interface IdentityCheckInput {
   ciBackUrl: string | null;
   selfieUrl: string;
   livenessChallenge: string | null;
+  loadImage?: (url: string) => Promise<Buffer>;
 }
 
 export interface IdentityCheckResult {
@@ -20,6 +22,7 @@ export interface IdentityCheckResult {
   ocr: { ciNumber?: string | null; fullName?: string | null; birthDate?: string | null; expiryDate?: string | null } | null;
   reason: string | null;
   providerRef: string | null;
+  raw?: Record<string, unknown>;
 }
 
 /**
@@ -31,6 +34,8 @@ export interface IdentityCheckResult {
  *   IDENTITY_PROVIDER_API_KEY. Recibe las URLs de las imágenes y responde
  *   `{ faceMatchScore, livenessScore, ocr: { ciNumber, birthDate, expiryDate, fullName }, reference }`.
  *   Las decisiones se toman con IDENTITY_FACE_MATCH_MIN / IDENTITY_LIVENESS_MIN.
+ * - `DIDIT`: verifica el carnet, la prueba de vida pasiva y la coincidencia
+ *   facial con las APIs v3. Requiere DIDIT_API_KEY y acceso a las imágenes.
  */
 export interface IdentityProvider {
   readonly name: string;
@@ -101,7 +106,13 @@ export class HttpIdentityProvider implements IdentityProvider {
 }
 
 export function identityProviderFromEnv(env: NodeJS.ProcessEnv = process.env): IdentityProvider {
-  if ((env.IDENTITY_PROVIDER ?? 'MANUAL').toUpperCase() === 'HTTP' && env.IDENTITY_PROVIDER_URL) {
+  const provider = (env.IDENTITY_PROVIDER ?? 'MANUAL').trim().toUpperCase();
+  if (provider === 'DIDIT') {
+    const apiKey = env.DIDIT_API_KEY?.trim();
+    if (apiKey) return new DiditIdentityProvider(apiKey, env);
+    new Logger(DiditIdentityProvider.name).warn('Falta DIDIT_API_KEY; se usará el proveedor MANUAL');
+  }
+  if (provider === 'HTTP' && env.IDENTITY_PROVIDER_URL) {
     return new HttpIdentityProvider(env.IDENTITY_PROVIDER_URL, env.IDENTITY_PROVIDER_API_KEY ?? '');
   }
   return new ManualIdentityProvider();

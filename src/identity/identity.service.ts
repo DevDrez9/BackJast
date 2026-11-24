@@ -18,6 +18,10 @@ const OPEN: IdentityStatus[] = [IdentityStatus.PENDING, IdentityStatus.PROCESSIN
 
 const GESTURES = ['con la mano derecha mostrando 3 dedos', 'con el pulgar arriba', 'tocándote la oreja izquierda', 'con la mano abierta junto a la cara'];
 
+function ciBase(ci: string | null | undefined): string | undefined {
+  return ci?.match(/\d+/)?.[0];
+}
+
 /** HMAC del número de CI (detecta la misma persona en varias cuentas sin guardar el número en claro). */
 export function ciHashOf(ci: string): string {
   const secret = process.env.IDENTITY_HASH_SECRET || process.env.ENCRYPTION_SECRET || 'dev-only-secret';
@@ -42,8 +46,8 @@ function view(v: Prisma.IdentityVerificationGetPayload<{}>) {
 /**
  * Verificación de identidad (rostro + carnet) para vendedores y repartidores.
  *
- * 1. `start`: el usuario declara su CI y acepta el consentimiento; recibe el
- *    gesto que debe hacer en la selfie (prueba de vida).
+ * 1. `start`: el usuario declara su CI y acepta el consentimiento. MANUAL y
+ *    HTTP usan un gesto en la selfie; DIDIT usa prueba de vida pasiva.
  * 2. Sube anverso, reverso y la selfie (contexto privado `identity`). Al subir
  *    el anverso se encola el OCR del número.
  * 3. `submit`: el proveedor configurado decide (o queda en revisión manual).
@@ -131,8 +135,8 @@ export class IdentityService implements OnModuleInit {
 
   async start(userId: string, purpose: IdentityPurpose, ciNumber: string, consent: boolean) {
     if (!consent) throw new BadRequestException('Debes aceptar el tratamiento de tus datos para verificar tu identidad');
-    const ci = ciNumber.replace(/\D/g, '');
-    if (ci.length < 5 || ci.length > 12) throw new BadRequestException('Número de carnet inválido');
+    const ci = ciBase(ciNumber);
+    if (!ci || ci.length < 5 || ci.length > 12) throw new BadRequestException('Número de carnet inválido');
 
     const approved = await this.prisma.identityVerification.findFirst({ where: { userId, purpose, status: IdentityStatus.APPROVED } });
     if (approved) return { ...view(approved), message: 'Tu identidad ya está verificada' };
@@ -166,7 +170,7 @@ export class IdentityService implements OnModuleInit {
         provider: this.provider.name,
         ciNumberEnc: encryptDeterministic(ci),
         ciHash: hash,
-        livenessChallenge: `Tómate la selfie ${GESTURES[randomInt(0, GESTURES.length)]} y sosteniendo un papel con el código ${randomInt(1000, 10000)}`,
+        livenessChallenge: this.provider.name === 'DIDIT' ? null : `Tómate la selfie ${GESTURES[randomInt(0, GESTURES.length)]} y sosteniendo un papel con el código ${randomInt(1000, 10000)}`,
         consentAt: new Date(),
         consentVersion: IDENTITY_CONSENT_VERSION,
         attempts: rejected,
@@ -223,7 +227,10 @@ export class IdentityService implements OnModuleInit {
     } catch (err) {
       this.logger.warn(`OCR falló en la verificación ${verificationId}: ${(err as Error).message}`);
     }
-    await this.prisma.identityVerification.update({ where: { id: verificationId }, data: { ocrMatched: matched, ocrData: { source: 'tesseract', length: text.length } } });
+    await this.prisma.identityVerification.updateMany({
+      where: { id: verificationId, providerRef: null, status: { in: [IdentityStatus.PENDING, IdentityStatus.PROCESSING] } },
+      data: { ocrMatched: matched, ocrData: { source: 'tesseract', length: text.length } },
+    });
   }
 
   /** Verificación con el proveedor y reglas del negocio. */
@@ -238,12 +245,20 @@ export class IdentityService implements OnModuleInit {
       ciBackUrl: v.ciBackUrl,
       selfieUrl: v.selfieUrl!,
       livenessChallenge: v.livenessChallenge,
+      loadImage: async (url) => (await this.storage.readFile(url)).buffer,
     });
 
     let decision = result.decision;
     let reason = result.reason;
     // El número leído debe coincidir con el declarado
-    if (decision === 'APPROVED' && result.ocr?.ciNumber && ci && result.ocr.ciNumber.replace(/\D/g, '') !== ci) {
+    const declaredNumber = ciBase(ci);
+    const readNumber = ciBase(result.ocr?.ciNumber);
+    const ocrMatched = result.ocr?.ciNumber && declaredNumber ? readNumber === declaredNumber : undefined;
+    if (decision === 'APPROVED' && this.provider.name === 'DIDIT' && (!readNumber || !declaredNumber)) {
+      decision = 'MANUAL_REVIEW';
+      reason = 'No se pudo leer el número del carnet';
+    }
+    if (decision === 'APPROVED' && ocrMatched === false) {
       decision = 'REJECTED';
       reason = 'El número del carnet no coincide con el declarado';
     }
@@ -267,7 +282,10 @@ export class IdentityService implements OnModuleInit {
         faceMatchScore: result.faceMatchScore,
         livenessScore: result.livenessScore,
         providerRef: result.providerRef,
-        ocrData: (result.ocr ?? v.ocrData ?? Prisma.DbNull) as any,
+        ocrMatched: ocrMatched ?? (this.provider.name === 'DIDIT' ? false : undefined),
+        ocrData: result.raw || result.ocr
+          ? ({ ...result.ocr, ...result.raw } as Prisma.InputJsonObject)
+          : v.ocrData ?? Prisma.DbNull,
       },
     });
     if (decision === 'MANUAL_REVIEW') {
@@ -275,6 +293,16 @@ export class IdentityService implements OnModuleInit {
       return;
     }
     await this.finalize(verificationId, decision, reason, null);
+  }
+
+  async markVerificationUnavailable(id: string) {
+    await this.prisma.identityVerification.updateMany({
+      where: { id, status: IdentityStatus.PROCESSING },
+      data: {
+        status: IdentityStatus.MANUAL_REVIEW,
+        rejectionReason: 'El verificador automático no respondió; lo revisa un admin',
+      },
+    });
   }
 
   /** Aprobación / rechazo (proveedor o admin). Sincroniza el KYC del vendedor. */

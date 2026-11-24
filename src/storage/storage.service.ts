@@ -89,6 +89,28 @@ export class StorageService {
     return i === -1 ? url : `${base}${url.slice(i)}`;
   }
 
+  async readFile(fileUrl: string): Promise<{ buffer: Buffer; mimetype: string }> {
+    try {
+      const url = new URL(fileUrl);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('URL de archivo inválida');
+      const local = url.pathname.startsWith('/uploads/');
+      // Las rutas locales se sirven desde el microservicio. La nube devuelve su propia URL.
+      const target = local ? `${this.storageUrl.replace(/\/+$/, '')}${url.pathname}` : fileUrl;
+      const response = await lastValueFrom(this.httpService.get<ArrayBuffer>(target, {
+        responseType: 'arraybuffer',
+        timeout: 60_000,
+        maxContentLength: 10 * 1024 * 1024,
+        ...(local ? { headers: { 'x-api-key': this.apiKey }, maxRedirects: 0 } : {}),
+      }));
+      return {
+        buffer: Buffer.from(response.data),
+        mimetype: String(response.headers['content-type'] || 'application/octet-stream'),
+      };
+    } catch {
+      throw storageUnavailable('No se pudo leer el archivo almacenado');
+    }
+  }
+
   async deleteFile(fileUrl: string): Promise<void> {
     try {
       // Extraemos el fileId a partir de la URL
