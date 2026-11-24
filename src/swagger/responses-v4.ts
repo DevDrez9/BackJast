@@ -807,6 +807,11 @@ export class IdentityActionResponseDto extends IdentityVerificationDto {
   @ApiProperty({ example: 'Sube el anverso y reverso de tu carnet y la selfie' }) message: string;
 }
 
+export class DiditSessionResponseDto extends IdentityVerificationDto {
+  @ApiProperty({ example: 'Continúa la verificación en Didit' }) message: string;
+  @ApiProperty({ type: String, nullable: true }) sessionUrl: string | null;
+}
+
 class IdentityUserDto {
   @ApiProperty({ example: UUID }) id: string;
   @ApiProperty({ example: 'daniela@gmail.com' }) email: string;

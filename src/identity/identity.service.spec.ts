@@ -1,6 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getQueueToken } from '@nestjs/bull';
 import type { Job } from 'bull';
+import axios from 'axios';
 import { IdentityProcessor } from './identity.processor';
 import { IdentityService, ciHashOf } from './identity.service';
 import { decide, ageAt } from './identity-provider';
@@ -8,6 +9,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { encryptDeterministic } from '../utils/encryption.util';
+
+jest.mock('axios');
 
 process.env.ENCRYPTION_SECRET = process.env.ENCRYPTION_SECRET || 'test-secret';
 
@@ -29,12 +32,17 @@ describe('IdentityService', () => {
   let prisma: any;
   let queue: any;
   let storage: any;
+  let originalEnv: NodeJS.ProcessEnv;
 
   beforeEach(async () => {
+    originalEnv = process.env;
+    process.env = { ...originalEnv, IDENTITY_PROVIDER: 'MANUAL', DIDIT_API_KEY: 'test-key', DIDIT_WORKFLOW_ID: 'workflow', DIDIT_BASE_URL: '', DIDIT_CALLBACK_URL: '' };
+    jest.resetAllMocks();
     prisma = {
       identityVerification: {
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn(),
+        findUniqueOrThrow: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
         create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'v1', status: 'PENDING', ...data })),
@@ -43,6 +51,7 @@ describe('IdentityService', () => {
       },
       sellerProfile: { findUnique: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn() },
     };
+    prisma.$executeRaw = jest.fn();
     prisma.$transaction = jest.fn().mockImplementation(async (cb: any) => cb(prisma));
     queue = { add: jest.fn().mockResolvedValue({}) };
     storage = { uploadFile: jest.fn().mockResolvedValue('http://storage/identity/x.jpg'), deleteFile: jest.fn() };
@@ -57,6 +66,8 @@ describe('IdentityService', () => {
     }).compile();
     service = module.get(IdentityService);
   });
+
+  afterEach(() => { process.env = originalEnv; });
 
   it('exige consentimiento y guarda el CI cifrado + su HMAC (no el número en claro)', async () => {
     await expect(service.start('u1', 'RIDER', '1234567', false)).rejects.toThrow('Debes aceptar');
@@ -79,9 +90,153 @@ describe('IdentityService', () => {
     prisma.identityVerification.findFirst
       .mockResolvedValueOnce(null) // aún no migrado
       .mockResolvedValueOnce({ id: 'legacy', status: 'APPROVED', isLegacy: true, ciFrontUrl: null, ciBackUrl: null, selfieUrl: null });
-    const res: any = await service.start('u1', 'SELLER', '1234567', true);
+    const res = await service.startDiditSession('u1', 'SELLER', '1234567', true);
     expect(res.message).toBe('Tu identidad ya está verificada');
+    expect(res.sessionUrl).toBeNull();
     expect(prisma.identityVerification.create).not.toHaveBeenCalled();
+  });
+
+  it('devuelve 503 cuando falta la configuración de Didit', async () => {
+    delete process.env.DIDIT_WORKFLOW_ID;
+    const unconfigured = new IdentityService(prisma, storage, {} as NotificationsService, queue);
+    await expect(unconfigured.startDiditSession('u1', 'SELLER', undefined, true)).rejects.toMatchObject({
+      response: { statusCode: 503, code: 'DIDIT_NOT_CONFIGURED' },
+    });
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('crea una sesión con el CI base y guarda la referencia', async () => {
+    jest.mocked(axios.post).mockResolvedValue({ data: { session_id: 's1', url: 'https://didit.test/s1' } });
+    prisma.identityVerification.findUniqueOrThrow.mockResolvedValue({ id: 'v1', providerRef: 's1', status: 'PENDING' });
+    prisma.identityVerification.count.mockResolvedValue(2);
+    const response = await service.startDiditSession('u1', 'SELLER', '1234567-2B', true);
+    expect(prisma.identityVerification.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      userId: 'u1', purpose: 'SELLER', provider: 'DIDIT', status: 'PENDING', ciHash: ciHashOf('1234567'),
+      livenessChallenge: null, attempts: 2, consentAt: expect.any(Date), consentVersion: expect.any(String),
+    }) });
+    expect(axios.post).toHaveBeenCalledWith('https://verification.didit.me/v3/session/', {
+      workflow_id: 'workflow', vendor_data: 'v1', callback: 'jast://open/identity/didit-return',
+      callback_method: 'both', metadata: { userId: 'u1', purpose: 'SELLER' }, language: 'es',
+      expected_details: { identification_number: '1234567', id_country: 'BOL' },
+    }, expect.objectContaining({ headers: { 'x-api-key': 'test-key' } }));
+    expect(prisma.identityVerification.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { providerRef: 's1' } }));
+    expect(response).toMatchObject({ id: 'v1', sessionUrl: 'https://didit.test/s1', message: 'Continúa la verificación en Didit' });
+  });
+
+  it('reusa una verificación Didit pendiente con el mismo vendor_data', async () => {
+    const open = { id: 'existing', providerRef: 's1', status: 'PENDING' };
+    prisma.identityVerification.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(open);
+    prisma.identityVerification.findUniqueOrThrow.mockResolvedValue(open);
+    jest.mocked(axios.post).mockResolvedValue({ data: { session_id: 's1', url: 'https://didit.test/s1' } });
+    await expect(service.startDiditSession('u1', 'SELLER', undefined, true)).resolves.toMatchObject({ sessionUrl: 'https://didit.test/s1' });
+    expect(prisma.identityVerification.create).not.toHaveBeenCalled();
+    expect(jest.mocked(axios.post).mock.calls[0][1]).toMatchObject({ vendor_data: 'existing' });
+    expect(jest.mocked(axios.post).mock.calls[0][1]).not.toHaveProperty('expected_details');
+  });
+
+  it('devuelve 502 sin exponer el error de axios', async () => {
+    jest.mocked(axios.post).mockRejectedValue({ config: { headers: { 'x-api-key': 'test-key' } } });
+    await expect(service.startDiditSession('u1', 'SELLER', undefined, true)).rejects.toMatchObject({
+      response: { statusCode: 502, code: 'DIDIT_UNAVAILABLE', message: 'No pudimos conectar con el verificador. Intenta de nuevo en unos minutos.' },
+    });
+  });
+
+  it.each([
+    { diditStatus: 'aPpRoVeD', status: 'APPROVED', reason: null },
+    { diditStatus: 'Declined', status: 'REJECTED', reason: 'La selfie no coincide con la foto del carnet' },
+    { diditStatus: 'In Review', status: 'MANUAL_REVIEW', reason: 'Didit está revisando tu verificación' },
+    { diditStatus: 'Expired', status: 'REJECTED', reason: 'La verificación expiró o quedó sin terminar. Vuelve a intentarlo.' },
+    { diditStatus: 'Kyc Expired', status: 'REJECTED', reason: 'Tu carnet está vencido' },
+    { diditStatus: 'Resubmitted', status: 'PENDING', reason: null },
+    { diditStatus: 'Approved', status: 'REJECTED', reason: 'El número del carnet no coincide con el declarado', declared: '7654321' },
+    { diditStatus: 'Approved', status: 'REJECTED', reason: 'Este carnet ya está verificado en otra cuenta', duplicate: true },
+    { diditStatus: 'Approved', status: 'REJECTED', reason: 'El carnet está vencido', expiryDate: '2000-01-01' },
+  ])('aplica $diditStatus → $status ($reason)', async ({ diditStatus, status, reason, declared, duplicate, expiryDate }) => {
+    const v = { id: 'v1', userId: 'u1', purpose: 'SELLER', provider: 'DIDIT', providerRef: 's1', status: 'PENDING',
+      ciFrontUrl: null, ciNumberEnc: declared ? encryptDeterministic(declared) : null };
+    prisma.identityVerification.findUnique.mockResolvedValue(v);
+    prisma.identityVerification.findUniqueOrThrow.mockResolvedValue({ ...v, status });
+    if (duplicate) prisma.identityVerification.findFirst.mockResolvedValueOnce({ id: 'other' });
+    const risk = 'FACE_MISMATCH';
+    jest.mocked(axios.get).mockResolvedValue({ data: {
+      status: diditStatus, session_id: 's1', vendor_data: 'v1',
+      id_verifications: [{ personal_number: '1234567-2C', expiration_date: expiryDate, portrait_image: 'https://private.test/photo' }],
+      liveness_checks: null,
+      face_matches: [{ score: 84, warnings: diditStatus === 'Declined' ? [{ log_type: 'Error', risk }] : [] }],
+    } });
+
+    await expect(service.syncDidit('u1', 'v1')).resolves.toMatchObject({ status });
+    expect(axios.get).toHaveBeenCalledWith('https://verification.didit.me/v3/session/s1/decision/', expect.any(Object));
+    expect(prisma.identityVerification.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        status, rejectionReason: reason, faceMatchScore: 0.84, livenessScore: null, ocrMatched: declared ? false : null,
+        ocrData: {
+          ciNumber: '1234567-2C', fullName: null, birthDate: null, expiryDate: expiryDate ?? null,
+          issuingState: null, documentType: null, diditStatus, warningRisks: diditStatus === 'Declined' ? [risk] : [],
+        },
+      }),
+    }));
+    if (status === 'APPROVED' || duplicate) {
+      expect(prisma.identityVerification.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ ciNumberEnc: encryptDeterministic('1234567'), ciHash: ciHashOf('1234567') }),
+      }));
+    }
+    if (status === 'APPROVED') {
+      expect(prisma.sellerProfile.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'u1' }, data: { kycStatus: 'APPROVED', kycCiNumber: encryptDeterministic('1234567'), kycPhotoUrl: null },
+      });
+    }
+  });
+
+  it('reconcilia un webhook conocido y omite sesiones desconocidas', async () => {
+    prisma.identityVerification.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    await service.processDiditWebhook('unknown', 'v0');
+    expect(axios.get).not.toHaveBeenCalled();
+    prisma.identityVerification.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'v1' });
+    jest.mocked(axios.get).mockResolvedValue({ data: { status: 'In Review', session_id: 's1', vendor_data: 'v1' } });
+    await service.processDiditWebhook('s1', 'v1');
+    expect(prisma.identityVerification.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'MANUAL_REVIEW' }),
+    }));
+  });
+
+  it('limita sync al dueño y omite una verificación resuelta', async () => {
+    prisma.identityVerification.findUnique.mockResolvedValue({
+      id: 'v1', userId: 'u1', purpose: 'SELLER', provider: 'DIDIT', providerRef: 's1', status: 'APPROVED',
+    });
+    await expect(service.syncDidit('other', 'v1')).rejects.toMatchObject({ status: 404 });
+    await expect(service.syncDidit('u1', 'v1')).resolves.toMatchObject({ status: 'APPROVED' });
+    expect(axios.get).not.toHaveBeenCalled();
+  });
+
+  it('no cambia el KYC si otro proceso ya resolvió la verificación', async () => {
+    const v = { id: 'v1', userId: 'u1', purpose: 'SELLER', provider: 'DIDIT', providerRef: 's1', status: 'PENDING' };
+    prisma.identityVerification.findUnique.mockResolvedValue(v);
+    prisma.identityVerification.findUniqueOrThrow.mockResolvedValue({ ...v, status: 'APPROVED' });
+    prisma.identityVerification.updateMany.mockResolvedValue({ count: 0 });
+    jest.mocked(axios.get).mockResolvedValue({ data: { status: 'Expired', session_id: 's1' } });
+    await expect(service.syncDidit('u1', 'v1')).resolves.toMatchObject({ status: 'APPROVED' });
+    expect(prisma.sellerProfile.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('mantiene la subida de fotos para repartidores', async () => {
+    prisma.identityVerification.findUnique.mockResolvedValue({
+      id: 'v1', userId: 'u1', purpose: 'RIDER', status: 'PENDING', ciNumberEnc: encryptDeterministic('1234567'),
+    });
+    const file = { mimetype: 'image/jpeg', buffer: Buffer.from('photo') } as Express.Multer.File;
+    await expect(service.upload('u1', 'v1', 'CI_FRONT', file)).resolves.toMatchObject({ hasCiFront: true });
+    expect(storage.uploadFile).toHaveBeenCalledWith(file, 'identity');
+    expect(queue.add).toHaveBeenCalledWith('ocr', { verificationId: 'v1', imageBase64: file.buffer.toString('base64') }, expect.any(Object));
+  });
+
+  it('bloquea iniciar, subir y enviar fotos de vendedor', async () => {
+    prisma.identityVerification.findUnique.mockResolvedValue({ id: 'v1', userId: 'u1', purpose: 'SELLER', status: 'APPROVED' });
+    const error = { response: { statusCode: 400, code: 'USE_DIDIT' } };
+    await expect(service.start('u1', 'SELLER', '1234567', true)).rejects.toMatchObject(error);
+    await expect(service.upload('u1', 'v1', 'CI_FRONT', undefined)).rejects.toMatchObject(error);
+    await expect(service.submit('u1', 'v1')).rejects.toMatchObject(error);
+    expect(storage.uploadFile).not.toHaveBeenCalled();
+    expect(queue.add).not.toHaveBeenCalled();
   });
 
   it('migra como LEGACY aprobados a los vendedores con KYC aprobado', async () => {

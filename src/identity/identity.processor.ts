@@ -11,6 +11,11 @@ export class IdentityProcessor {
     await this.identity.runOcr(job.data.verificationId, Buffer.from(job.data.imageBase64, 'base64'));
   }
 
+  @Process('didit-webhook')
+  async diditWebhook(job: Job<{ sessionId: string; vendorData?: string }>) {
+    await this.identity.processDiditWebhook(job.data.sessionId, job.data.vendorData);
+  }
+
   @Process('verify')
   async verify(job: Job<{ verificationId: string }>) {
     try {

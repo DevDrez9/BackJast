@@ -18,7 +18,7 @@ interface Check {
   warnings?: Warning[];
 }
 
-interface DocumentCheck extends Check {
+export interface DocumentCheck extends Check {
   document_number?: string | null;
   personal_number?: string | null;
   full_name?: string | null;
@@ -31,7 +31,7 @@ interface DocumentCheck extends Check {
   document_type?: string | null;
 }
 
-type ScoredCheck = Check & { score?: number | null };
+export type ScoredCheck = Check & { score?: number | null };
 type DiditResponse<K extends string, T extends Check> = { request_id: string } & Record<K, T>;
 
 function threshold(value: string | undefined, fallback: number): number {
@@ -39,13 +39,18 @@ function threshold(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed >= 0 && parsed <= 100 ? parsed : fallback;
 }
 
-function score(value: number | null | undefined): number | null {
+export function score(value: number | null | undefined): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100) return null;
   return value > 1 ? value / 100 : value;
 }
 
-function rejectionReason(check: Check, kind: 'document' | 'liveness' | 'face'): string {
+export function rejectionReason(
+  check: Check, kind: 'document' | 'liveness' | 'face', fallback = 'No pudimos verificar tu identidad con estas fotos',
+): string {
   const warning = check.warnings?.find(({ log_type }) => log_type?.toLowerCase() === 'error');
+  if (warning?.risk?.toUpperCase() === 'IDENTIFICATION_NUMBER_MISMATCH_WITH_PROVIDED') {
+    return 'El número del carnet no coincide con el declarado';
+  }
   const description = `${warning?.risk ?? ''} ${warning?.short_description ?? ''}`.replace(/_/g, ' ');
   if (kind === 'document' && /expir/i.test(description)) return 'El carnet está vencido';
   if (kind === 'document' && /print|screen|photocopy|paper copy/i.test(description)) {
@@ -53,7 +58,7 @@ function rejectionReason(check: Check, kind: 'document' | 'liveness' | 'face'): 
   }
   if (kind === 'face' && (!warning || /match|similarity|score|mismatch/i.test(description))) return NO_MATCH;
   if (kind === 'liveness' && (!warning || /attack|spoof|liveness|score/i.test(description))) return NO_LIVENESS;
-  return warning?.short_description || 'No pudimos verificar tu identidad con estas fotos';
+  return warning?.short_description || fallback;
 }
 
 function summary(requestId: string, check: Check) {

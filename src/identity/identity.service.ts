@@ -9,12 +9,19 @@ import { StorageService } from '../storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { decrypt, encryptDeterministic } from '../utils/encryption.util';
 import { ageAt, identityProviderFromEnv, IdentityProvider } from './identity-provider';
+import { DiditDecision, DiditSessionClient, diditUnavailable } from './didit-session';
+import { rejectionReason, score } from './didit-identity-provider';
 
 export type IdentityDocKind = 'CI_FRONT' | 'CI_BACK' | 'SELFIE';
 export const IDENTITY_CONSENT_VERSION = process.env.IDENTITY_CONSENT_VERSION || '2026-10';
 export const IDENTITY_MAX_ATTEMPTS = 3;
 export const IDENTITY_MEDIA_RETENTION_DAYS = Number(process.env.IDENTITY_MEDIA_RETENTION_DAYS) || 30;
 const OPEN: IdentityStatus[] = [IdentityStatus.PENDING, IdentityStatus.PROCESSING, IdentityStatus.MANUAL_REVIEW];
+const DIDIT_SESSION_OPEN: IdentityStatus[] = [IdentityStatus.PENDING, IdentityStatus.PROCESSING];
+const DUPLICATE_CI = 'Este carnet ya está verificado en otra cuenta';
+export const USE_DIDIT = 'La verificación de vendedores se hace con Didit. Actualiza la app.';
+const HOSTED_SELLER = { purpose: IdentityPurpose.SELLER, provider: 'DIDIT', ciFrontUrl: null, ciBackUrl: null, selfieUrl: null };
+type Verification = Prisma.IdentityVerificationGetPayload<{}>;
 
 const GESTURES = ['con la mano derecha mostrando 3 dedos', 'con el pulgar arriba', 'tocándote la oreja izquierda', 'con la mano abierta junto a la cara'];
 
@@ -46,20 +53,16 @@ function view(v: Prisma.IdentityVerificationGetPayload<{}>) {
 /**
  * Verificación de identidad (rostro + carnet) para vendedores y repartidores.
  *
- * 1. `start`: el usuario declara su CI y acepta el consentimiento. MANUAL y
- *    HTTP usan un gesto en la selfie; DIDIT usa prueba de vida pasiva.
- * 2. Sube anverso, reverso y la selfie (contexto privado `identity`). Al subir
- *    el anverso se encola el OCR del número.
- * 3. `submit`: el proveedor configurado decide (o queda en revisión manual).
- * 4. El admin aprueba o rechaza las que quedan en MANUAL_REVIEW.
- * Un CI aprobado no puede volver a aprobarse en otra cuenta (índice único parcial).
- * Los vendedores aprobados antes de este módulo se migran como `isLegacy` y no
- * tienen que volver a verificarse.
+ * Los vendedores completan una sesión alojada en Didit. Los repartidores suben
+ * fotos y envían la verificación al proveedor configurado. Un admin puede decidir
+ * las verificaciones en MANUAL_REVIEW. Los vendedores con KYC aprobado antes
+ * de este módulo conservan su aprobación como `isLegacy`.
  */
 @Injectable()
 export class IdentityService implements OnModuleInit {
   private readonly logger = new Logger(IdentityService.name);
   private readonly provider: IdentityProvider = identityProviderFromEnv();
+  private readonly didit = new DiditSessionClient();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -133,23 +136,164 @@ export class IdentityService implements OnModuleInit {
     return this.prisma.identityVerification.findFirst({ where: { userId, status: IdentityStatus.APPROVED }, orderBy: { createdAt: 'desc' } });
   }
 
+  async startDiditSession(userId: string, purpose: IdentityPurpose, ciNumber: string | undefined, consent: boolean) {
+    if (purpose !== IdentityPurpose.SELLER) throw new BadRequestException('El propósito debe ser SELLER');
+    this.didit.assertConfigured();
+    if (!consent) throw new BadRequestException('Debes aceptar el tratamiento de tus datos para verificar tu identidad');
+    const ci = ciBase(ciNumber);
+    if (ciNumber !== undefined && (!ci || ci.length < 5 || ci.length > 12)) {
+      throw new BadRequestException('Número de carnet inválido');
+    }
+
+    const approvedWhere = { userId, purpose, status: IdentityStatus.APPROVED };
+    let approved = await this.prisma.identityVerification.findFirst({ where: approvedWhere });
+    if (!approved) {
+      const seller = await this.prisma.sellerProfile.findUnique({ where: { userId }, select: { kycStatus: true } });
+      if (seller?.kycStatus === 'APPROVED') {
+        await this.backfillLegacySellers();
+        approved = await this.prisma.identityVerification.findFirst({ where: approvedWhere });
+      }
+    }
+    if (approved) return { ...view(approved), message: 'Tu identidad ya está verificada', sessionUrl: null };
+
+    const hash = ci ? ciHashOf(ci) : null;
+    if (hash && await this.prisma.identityVerification.findFirst({
+      where: { ciHash: hash, status: IdentityStatus.APPROVED, userId: { not: userId } },
+    })) throw new ConflictException(DUPLICATE_CI);
+
+    const verification = await this.prisma.$transaction(async (tx) => {
+      // Las solicitudes concurrentes comparten un vendor_data antes de llamar a Didit.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('didit-session'), hashtext(${userId}))`;
+      const existing = await tx.identityVerification.findFirst({ where: approvedWhere });
+      if (existing) return existing;
+      const where = { ...HOSTED_SELLER, userId, status: { in: DIDIT_SESSION_OPEN } };
+      const open = await tx.identityVerification.findFirst({
+        where: { ...where, providerRef: { not: null } }, orderBy: { createdAt: 'desc' },
+      }) ?? await tx.identityVerification.findFirst({
+        where: { ...where, providerRef: null }, orderBy: { createdAt: 'desc' },
+      });
+      if (open) return open;
+      const attempts = await tx.identityVerification.count({ where: { userId, purpose, status: IdentityStatus.REJECTED } });
+      return tx.identityVerification.create({
+        data: {
+          userId, purpose, provider: 'DIDIT', status: IdentityStatus.PENDING, livenessChallenge: null,
+          ciNumberEnc: ci ? encryptDeterministic(ci) : null, ciHash: hash,
+          attempts, consentAt: new Date(), consentVersion: IDENTITY_CONSENT_VERSION,
+        },
+      });
+    });
+    if (verification.status === IdentityStatus.APPROVED) {
+      return { ...view(verification), message: 'Tu identidad ya está verificada', sessionUrl: null };
+    }
+    const session = await this.didit.create(verification.id, userId, purpose, ciBase(safeDecrypt(verification.ciNumberEnc)));
+    await this.prisma.identityVerification.updateMany({
+      where: { id: verification.id, status: { in: DIDIT_SESSION_OPEN }, providerRef: verification.providerRef ?? null },
+      data: { providerRef: session.session_id },
+    });
+    const current = await this.prisma.identityVerification.findUniqueOrThrow({ where: { id: verification.id } });
+    if (current.status === IdentityStatus.APPROVED) {
+      return { ...view(current), message: 'Tu identidad ya está verificada', sessionUrl: null };
+    }
+    if (current.providerRef !== session.session_id) throw diditUnavailable();
+    return { ...view(current), message: 'Continúa la verificación en Didit', sessionUrl: session.url };
+  }
+
+  async syncDidit(userId: string, id: string) {
+    const verification = await this.ownedVerification(userId, id);
+    if (verification.provider !== 'DIDIT' || verification.purpose !== IdentityPurpose.SELLER ||
+        !verification.providerRef || !OPEN.includes(verification.status)) return view(verification);
+    await this.applyDiditDecision(verification, await this.didit.decision(verification.providerRef));
+    return view(await this.prisma.identityVerification.findUniqueOrThrow({ where: { id } }));
+  }
+
+  async processDiditWebhook(sessionId: string, vendorData?: string) {
+    const where = { ...HOSTED_SELLER, providerRef: sessionId, status: { in: OPEN } };
+    const verification = (vendorData && await this.prisma.identityVerification.findFirst({
+      where: { ...where, id: vendorData },
+    })) || await this.prisma.identityVerification.findFirst({ where });
+    if (verification) await this.applyDiditDecision(verification, await this.didit.decision(sessionId));
+  }
+
+  private async applyDiditDecision(v: Verification, decision: DiditDecision) {
+    if (decision.vendor_data && decision.vendor_data !== v.id) throw diditUnavailable();
+    const doc = decision.id_verifications?.[0];
+    const checks = [
+      ...(decision.id_verifications ?? []).map((check) => ({ check, kind: 'document' as const })),
+      ...(decision.liveness_checks ?? []).map((check) => ({ check, kind: 'liveness' as const })),
+      ...(decision.face_matches ?? []).map((check) => ({ check, kind: 'face' as const })),
+    ];
+    const ciNumber = doc?.document_number ?? doc?.personal_number ?? null;
+    const read = ciBase(ciNumber);
+    const declared = ciBase(safeDecrypt(v.ciNumberEnc));
+    const expiryDate = doc?.expiration_date ?? null;
+    const fields: Prisma.IdentityVerificationUpdateManyMutationInput = {
+      faceMatchScore: score(decision.face_matches?.[0]?.score),
+      livenessScore: score(decision.liveness_checks?.[0]?.score),
+      ocrMatched: declared ? declared === read : null,
+      ocrData: {
+        ciNumber, fullName: doc?.full_name ?? ([doc?.first_name, doc?.last_name].filter(Boolean).join(' ') || null),
+        birthDate: doc?.date_of_birth ?? null, expiryDate,
+        issuingState: doc?.issuing_state ?? null, documentType: doc?.document_type ?? null,
+        diditStatus: decision.status, warningRisks: checks.flatMap(({ check }) => check.warnings ?? []).map(({ risk }) => risk).filter(Boolean),
+      },
+    };
+    const status = decision.status.trim().toLowerCase();
+    let reason: string | null = null;
+    const where = { id: v.id, providerRef: decision.session_id, status: { in: OPEN } };
+    switch (status) {
+      case 'not started':
+      case 'in progress':
+      case 'resubmitted':
+        await this.prisma.identityVerification.updateMany({
+          where, data: { ...fields, status: IdentityStatus.PENDING, rejectionReason: null },
+        });
+        return;
+      case 'in review':
+        await this.prisma.identityVerification.updateMany({
+          where, data: { ...fields, status: IdentityStatus.MANUAL_REVIEW, rejectionReason: 'Didit está revisando tu verificación' },
+        });
+        return;
+      case 'declined': {
+        const error = checks.find(({ check }) => check.warnings?.some(({ log_type }) => log_type?.toLowerCase() === 'error'));
+        reason = error ? rejectionReason(error.check, error.kind, 'No pudimos verificar tu identidad') : 'No pudimos verificar tu identidad';
+        break;
+      }
+      case 'expired':
+      case 'abandoned':
+        reason = 'La verificación expiró o quedó sin terminar. Vuelve a intentarlo.';
+        break;
+      case 'kyc expired':
+        reason = 'Tu carnet está vencido';
+        break;
+      case 'approved':
+        if (v.ciNumberEnc && (!declared || declared !== read)) reason = 'El número del carnet no coincide con el declarado';
+        else if (expiryDate && expiryDate.slice(0, 10) < new Date().toISOString().slice(0, 10)) reason = 'El carnet está vencido';
+        else if (!read) reason = 'No se pudo leer el número del carnet';
+        else {
+          fields.ciNumberEnc = v.ciNumberEnc ?? encryptDeterministic(read);
+          fields.ciHash = ciHashOf(read);
+        }
+        break;
+      default:
+        await this.prisma.identityVerification.updateMany({ where, data: fields });
+        return;
+    }
+    try {
+      await this.finalize(v.id, reason ? 'REJECTED' : 'APPROVED', reason, null, { fields, sessionId: decision.session_id });
+    } catch (error) {
+      if (reason || !(error instanceof ConflictException)) throw error;
+      await this.finalize(v.id, 'REJECTED', DUPLICATE_CI, null, { fields, sessionId: decision.session_id });
+    }
+  }
+
   async start(userId: string, purpose: IdentityPurpose, ciNumber: string, consent: boolean) {
+    this.assertManualPurpose(purpose);
     if (!consent) throw new BadRequestException('Debes aceptar el tratamiento de tus datos para verificar tu identidad');
     const ci = ciBase(ciNumber);
     if (!ci || ci.length < 5 || ci.length > 12) throw new BadRequestException('Número de carnet inválido');
 
     const approved = await this.prisma.identityVerification.findFirst({ where: { userId, purpose, status: IdentityStatus.APPROVED } });
     if (approved) return { ...view(approved), message: 'Tu identidad ya está verificada' };
-
-    // Vendedor con KYC aprobado antes de este módulo: no se le vuelve a pedir nada
-    if (purpose === IdentityPurpose.SELLER) {
-      const seller = await this.prisma.sellerProfile.findUnique({ where: { userId }, select: { kycStatus: true } });
-      if (seller?.kycStatus === 'APPROVED') {
-        await this.backfillLegacySellers();
-        const legacy = await this.prisma.identityVerification.findFirst({ where: { userId, purpose, status: IdentityStatus.APPROVED } });
-        if (legacy) return { ...view(legacy), message: 'Tu identidad ya está verificada' };
-      }
-    }
 
     const hash = ciHashOf(ci);
     const taken = await this.prisma.identityVerification.findFirst({ where: { ciHash: hash, purpose, status: IdentityStatus.APPROVED, userId: { not: userId } } });
@@ -179,17 +323,27 @@ export class IdentityService implements OnModuleInit {
     return { ...view(v), message: 'Sube el anverso y reverso de tu carnet y la selfie' };
   }
 
-  private async ownOpen(userId: string, id: string) {
+  private assertManualPurpose(purpose: IdentityPurpose) {
+    if (purpose === IdentityPurpose.SELLER) throw new BadRequestException({ statusCode: 400, code: 'USE_DIDIT', message: USE_DIDIT });
+  }
+
+  private async ownedVerification(userId: string, id: string) {
     const v = await this.prisma.identityVerification.findUnique({ where: { id } });
     if (!v || v.userId !== userId) throw new NotFoundException('Verificación no encontrada');
-    if (v.status !== IdentityStatus.PENDING) throw new BadRequestException('Esta verificación ya fue enviada');
     return v;
   }
 
-  async upload(userId: string, id: string, kind: IdentityDocKind, file: Express.Multer.File) {
+  private assertPending(v: Verification) {
+    if (v.status !== IdentityStatus.PENDING) throw new BadRequestException('Esta verificación ya fue enviada');
+  }
+
+  async upload(userId: string, id: string, kind: string, file: Express.Multer.File) {
+    const v = await this.ownedVerification(userId, id);
+    this.assertManualPurpose(v.purpose);
+    if (kind !== 'CI_FRONT' && kind !== 'CI_BACK' && kind !== 'SELFIE') throw new BadRequestException('Tipo de foto inválido (CI_FRONT, CI_BACK o SELFIE)');
     if (!file) throw new BadRequestException('El archivo es obligatorio');
     if (!/^image\/(jpeg|png|webp|heic|heif)$/.test(file.mimetype)) throw new BadRequestException('La imagen debe ser JPG, PNG, WEBP o HEIC');
-    const v = await this.ownOpen(userId, id);
+    this.assertPending(v);
     const field = kind === 'CI_FRONT' ? 'ciFrontUrl' : kind === 'CI_BACK' ? 'ciBackUrl' : 'selfieUrl';
     const previous = v[field];
     const url = await this.storage.uploadFile(file, 'identity');
@@ -203,7 +357,9 @@ export class IdentityService implements OnModuleInit {
 
   /** Envía a verificar: el proveedor decide en segundo plano (o queda en revisión manual). */
   async submit(userId: string, id: string) {
-    const v = await this.ownOpen(userId, id);
+    const v = await this.ownedVerification(userId, id);
+    this.assertManualPurpose(v.purpose);
+    this.assertPending(v);
     if (!v.ciFrontUrl || !v.ciBackUrl || !v.selfieUrl) throw new BadRequestException('Faltan fotos: anverso, reverso y selfie');
     const updated = await this.prisma.identityVerification.update({ where: { id }, data: { status: IdentityStatus.PROCESSING, attempts: { increment: 1 } } });
     await this.queue.add('verify', { verificationId: id }, { attempts: 3, backoff: { type: 'exponential', delay: 5000 }, removeOnComplete: true });
@@ -306,23 +462,45 @@ export class IdentityService implements OnModuleInit {
   }
 
   /** Aprobación / rechazo (proveedor o admin). Sincroniza el KYC del vendedor. */
-  private async finalize(id: string, decision: 'APPROVED' | 'REJECTED', reason: string | null, adminId: string | null) {
+  private async finalize(
+    id: string, decision: 'APPROVED' | 'REJECTED', reason: string | null, adminId: string | null,
+    didit?: { fields: Prisma.IdentityVerificationUpdateManyMutationInput; sessionId: string },
+  ) {
     const v = await this.prisma.identityVerification.findUnique({ where: { id } });
     if (!v) throw new NotFoundException('Verificación no encontrada');
     try {
-      await this.prisma.$transaction(async (tx) => {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        const ciHash = didit?.fields.ciHash;
+        if (decision === 'APPROVED' && typeof ciHash === 'string') {
+          // Serializa las aprobaciones alojadas con el mismo CI hasta guardar el resultado.
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('didit-ci'), hashtext(${ciHash}))`;
+          const duplicate = await tx.identityVerification.findFirst({
+            where: { ciHash, status: IdentityStatus.APPROVED, userId: { not: v.userId } },
+          });
+          if (duplicate) throw new ConflictException(DUPLICATE_CI);
+        }
         const res = await tx.identityVerification.updateMany({
-          where: { id, status: { in: [IdentityStatus.PROCESSING, IdentityStatus.MANUAL_REVIEW] } },
-          data: { status: decision, rejectionReason: decision === 'REJECTED' ? reason ?? 'No se pudo verificar tu identidad' : null, reviewedById: adminId, reviewedAt: new Date() },
+          where: {
+            id, status: { in: didit ? OPEN : [IdentityStatus.PROCESSING, IdentityStatus.MANUAL_REVIEW] },
+            ...(didit ? { providerRef: didit.sessionId } : {}),
+          },
+          data: { ...didit?.fields, status: decision, rejectionReason: decision === 'REJECTED' ? reason ?? 'No se pudo verificar tu identidad' : null, reviewedById: adminId, reviewedAt: new Date() },
         });
+        if (!res.count && didit) return false;
         if (!res.count) throw new BadRequestException('La verificación ya fue resuelta');
         if (v.purpose === IdentityPurpose.SELLER) {
           await tx.sellerProfile.updateMany({
-            where: { userId: v.userId },
-            data: decision === 'APPROVED' ? { kycStatus: 'APPROVED', kycCiNumber: v.ciNumberEnc, kycPhotoUrl: v.ciFrontUrl } : { kycStatus: 'REJECTED' },
+            where: { userId: v.userId, ...(didit && decision === 'REJECTED' ? { kycStatus: { not: 'APPROVED' } } : {}) },
+            data: decision === 'APPROVED' ? {
+              kycStatus: 'APPROVED',
+              kycCiNumber: typeof didit?.fields.ciNumberEnc === 'string' ? didit.fields.ciNumberEnc : v.ciNumberEnc,
+              kycPhotoUrl: v.ciFrontUrl,
+            } : { kycStatus: 'REJECTED' },
           });
         }
+        return true;
       });
+      if (!updated) return;
     } catch (err: any) {
       if (err?.code === 'P2002') throw new ConflictException('Este carnet ya está verificado en otra cuenta');
       throw err;

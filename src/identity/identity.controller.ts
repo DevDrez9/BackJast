@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Put, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBody, ApiConsumes, ApiTags, ApiCreatedResponse, ApiOkResponse } from '@nestjs/swagger';
@@ -8,16 +8,16 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { ApiEndpoint } from '../swagger/api-endpoint.decorator';
-import { IdentityService, IdentityDocKind } from './identity.service';
+import { IdentityService, USE_DIDIT } from './identity.service';
+import { DIDIT_NOT_CONFIGURED, DIDIT_UNAVAILABLE } from './didit-session';
 import {
   IdentityDecisionDto,
   IdentityReviewQueryDto,
+  StartDiditSessionDto,
   StartIdentityDto,
   UploadIdentityBody,
 } from './dto/identity.dto';
-import { IdentityActionResponseDto, IdentityAdminDetailDto, IdentityReviewPageDto, IdentityVerificationDto } from '../swagger/responses-v4';
-
-const KINDS: IdentityDocKind[] = ['CI_FRONT', 'CI_BACK', 'SELFIE'];
+import { DiditSessionResponseDto, IdentityActionResponseDto, IdentityAdminDetailDto, IdentityReviewPageDto, IdentityVerificationDto } from '../swagger/responses-v4';
 
 @ApiTags('Identidad (rostro + carnet)')
 @Controller('identity')
@@ -32,18 +32,42 @@ export class IdentityController {
     return this.identity.mine(user.userId);
   }
 
+  @Post('verifications/didit-session')
+  @ApiCreatedResponse({ type: DiditSessionResponseDto })
+  @ApiEndpoint({
+    summary: 'Iniciar la verificación de vendedor con Didit',
+    auth: true,
+    validation: true,
+    errors: { 409: 'Este carnet ya está verificado en otra cuenta', 502: DIDIT_UNAVAILABLE, 503: DIDIT_NOT_CONFIGURED },
+  })
+  startDiditSession(@CurrentUser() user: any, @Body() dto: StartDiditSessionDto) {
+    return this.identity.startDiditSession(user.userId, dto.purpose, dto.ciNumber, dto.consent);
+  }
+
+  @Post('verifications/:id/didit-sync')
+  @HttpCode(200)
+  @ApiOkResponse({ type: IdentityVerificationDto })
+  @ApiEndpoint({
+    summary: 'Actualizar el resultado de Didit',
+    auth: true,
+    errors: { 404: 'Verificación no encontrada', 502: DIDIT_UNAVAILABLE, 503: DIDIT_NOT_CONFIGURED },
+  })
+  syncDidit(@CurrentUser() user: any, @Param('id') id: string) {
+    return this.identity.syncDidit(user.userId, id);
+  }
+
   @Post('verifications')
   @ApiCreatedResponse({ type: IdentityActionResponseDto })
   @Throttle({ default: { limit: 5, ttl: 3600000 } })
   @ApiEndpoint({
-    summary: 'Iniciar verificación (vendedor o repartidor)',
+    summary: 'Iniciar verificación de repartidor',
     description:
       'Declara el CI y acepta el consentimiento. Devuelve `livenessChallenge`: el gesto y el código que deben verse en la selfie (prueba de vida). ' +
-      'Luego subir `CI_FRONT`, `CI_BACK` y `SELFIE` y enviar con `/submit`. Un vendedor con KYC ya aprobado no tiene que verificarse de nuevo.',
+      'Luego subir `CI_FRONT`, `CI_BACK` y `SELFIE` y enviar con `/submit`.',
     auth: true,
     throttle: '5 solicitudes / hora',
     validation: true,
-    errors: { 400: ['Número de carnet inválido', 'Debes aceptar el tratamiento de tus datos para verificar tu identidad'], 409: 'Este carnet ya está verificado en otra cuenta' },
+    errors: { 400: [USE_DIDIT, 'Número de carnet inválido', 'Debes aceptar el tratamiento de tus datos para verificar tu identidad'], 409: 'Este carnet ya está verificado en otra cuenta' },
   })
   start(@CurrentUser() user: any, @Body() dto: StartIdentityDto) {
     return this.identity.start(user.userId, dto.purpose, dto.ciNumber, dto.consent);
@@ -58,11 +82,10 @@ export class IdentityController {
     summary: 'Subir foto: CI_FRONT, CI_BACK o SELFIE',
     description: 'Imagen JPG/PNG/WEBP/HEIC de hasta 8 MB. Se guarda en el contexto privado `identity` del storage. Reemplaza la foto anterior del mismo tipo.',
     auth: true,
-    errors: { 400: ['El archivo es obligatorio', 'La imagen debe ser JPG, PNG, WEBP o HEIC', 'Esta verificación ya fue enviada'], 404: 'Verificación no encontrada', 413: 'File too large' },
+    errors: { 400: [USE_DIDIT, 'El archivo es obligatorio', 'La imagen debe ser JPG, PNG, WEBP o HEIC', 'Esta verificación ya fue enviada'], 404: 'Verificación no encontrada', 413: 'File too large' },
   })
   upload(@CurrentUser() user: any, @Param('id') id: string, @Param('kind') kind: string, @UploadedFile() file: Express.Multer.File) {
-    if (!KINDS.includes(kind as IdentityDocKind)) throw new BadRequestException('Tipo de foto inválido (CI_FRONT, CI_BACK o SELFIE)');
-    return this.identity.upload(user.userId, id, kind as IdentityDocKind, file);
+    return this.identity.upload(user.userId, id, kind, file);
   }
 
   @Post('verifications/:id/submit')
@@ -71,7 +94,7 @@ export class IdentityController {
     summary: 'Enviar a verificar',
     description: 'El proveedor configurado decide en segundo plano o la verificación queda en revisión del admin (MANUAL_REVIEW). El resultado llega por notificación.',
     auth: true,
-    errors: { 400: ['Faltan fotos: anverso, reverso y selfie', 'Esta verificación ya fue enviada'], 404: 'Verificación no encontrada' },
+    errors: { 400: [USE_DIDIT, 'Faltan fotos: anverso, reverso y selfie', 'Esta verificación ya fue enviada'], 404: 'Verificación no encontrada' },
   })
   submit(@CurrentUser() user: any, @Param('id') id: string) {
     return this.identity.submit(user.userId, id);

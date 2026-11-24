@@ -1,17 +1,36 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { BolivianDepartment, IdentityPurpose, IdentityStatus, RiderApplicationStatus, RiderType } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { Equals, IsBoolean, IsEnum, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { Equals, IsBoolean, IsEnum, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
 import { CanonicalCity } from '../../common/decorators/canonical-city.decorator';
 import { CleanPhone } from '../../common/decorators/phone.decorator';
 
 export class StartIdentityDto {
   @ApiProperty({ enum: IdentityPurpose, example: 'SELLER' }) @IsEnum(IdentityPurpose) purpose: IdentityPurpose;
   @ApiProperty({ example: '1234567', description: 'Número de carnet (CI) declarado' })
+  @ValidateIf((dto: StartIdentityDto) => dto.purpose !== IdentityPurpose.SELLER)
   @IsString()
   @Matches(/^\d{5,12}(-?[A-Za-z0-9]{1,3})?$/, { message: 'Número de carnet inválido' })
   ciNumber: string;
   @ApiProperty({ example: true, description: 'Consentimiento para tratar su imagen y datos del carnet' })
+  @ValidateIf((dto: StartIdentityDto) => dto.purpose !== IdentityPurpose.SELLER)
+  @IsBoolean()
+  @Equals(true, { message: 'Debes aceptar el tratamiento de tus datos para verificar tu identidad' })
+  consent: boolean;
+}
+
+export class StartDiditSessionDto {
+  @ApiProperty({ enum: [IdentityPurpose.SELLER] })
+  @Equals(IdentityPurpose.SELLER)
+  purpose: typeof IdentityPurpose.SELLER;
+
+  @ApiPropertyOptional({ example: '1234567', description: 'Número de carnet (CI) declarado' })
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsString()
+  @Matches(/^\d{5,12}(-?[A-Za-z0-9]{1,3})?$/, { message: 'Número de carnet inválido' })
+  ciNumber?: string;
+
+  @ApiProperty({ example: true })
   @IsBoolean()
   @Equals(true, { message: 'Debes aceptar el tratamiento de tus datos para verificar tu identidad' })
   consent: boolean;
