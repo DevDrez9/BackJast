@@ -8,6 +8,7 @@ import { LiveSchedule, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../common/redis/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { resolveSellerTerms } from '../plans/commission.util';
 import { assertLiveEligibility } from './live-eligibility';
 import { CreateLiveScheduleDto, UpdateLiveScheduleDto } from './dto/live-schedule.dto';
 
@@ -56,10 +57,10 @@ export class LiveProgrammingService {
     private readonly redis?: RedisService,
   ) {}
 
-  private async seller(userId: string, requireFollowers = false) {
+  private async seller(userId: string, requireEligibility = false) {
     const seller = await this.prisma.sellerProfile.findUnique({ where: { userId } });
     if (!seller || seller.deletedAt) throw new ForbiddenException('Necesitas una tienda para hacer lives');
-    if (requireFollowers) await assertLiveEligibility(this.prisma, seller.followersCount);
+    if (requireEligibility) await assertLiveEligibility(this.prisma, seller.id, seller.followersCount);
     return seller;
   }
 
@@ -147,7 +148,9 @@ export class LiveProgrammingService {
     for (const { id } of schedules) {
       await this.prisma.$transaction(async (tx) => {
         const schedule = await this.lockSchedule(tx, id);
-        if (schedule) await this.generate(tx, schedule, new Date());
+        if (schedule?.isActive && (await resolveSellerTerms(tx, schedule.sellerId)).canSell) {
+          await this.generate(tx, schedule, new Date());
+        }
       });
     }
   }

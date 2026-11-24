@@ -298,7 +298,7 @@ export class UsersService implements OnModuleInit {
 
     try {
       // Creamos el usuario...
-      return await this.prisma.user.create({
+      const { sellerProfile, ...user } = await this.prisma.user.create({
         data: {
           ...data,
           displayName: normalizeDisplayName(data.displayName) ?? displayNameFromEmail(data.email),
@@ -314,7 +314,10 @@ export class UsersService implements OnModuleInit {
             }
           } : undefined
         },
+        include: { sellerProfile: { select: { id: true } } },
       });
+      if (sellerProfile) await this.grantSellerTrial(sellerProfile.id);
+      return user;
     } catch (error: any) {
       if (error.code === 'P2002') {
         throw new ConflictException('El correo electrónico, celular o carnet de identidad ya están registrados');
@@ -382,15 +385,17 @@ export class UsersService implements OnModuleInit {
       });
     }
 
-    // 19-11: 3 meses gratis del plan de 60 Bs (si la promo del lanzamiento sigue abierta)
-    if (trialOpen()) {
-      await grantLaunchTrial(this.prisma, sellerProfile.id).catch((err) =>
-        this.logger.error(`No se pudo dar la prueba gratis a la tienda ${sellerProfile.id}: ${(err as Error)?.message ?? err}`),
-      );
-    }
-
+    await this.grantSellerTrial(sellerProfile.id);
     await this.invalidateSession(userId);
     return sellerProfile;
+  }
+
+  private async grantSellerTrial(sellerId: string) {
+    if (trialOpen()) {
+      await grantLaunchTrial(this.prisma, sellerId).catch((err) =>
+        this.logger.error(`No se pudo dar la prueba gratis a la tienda ${sellerId}: ${(err as Error)?.message ?? err}`),
+      );
+    }
   }
 
   async updateKycStatus(userId: string, url: string, ci: string) {

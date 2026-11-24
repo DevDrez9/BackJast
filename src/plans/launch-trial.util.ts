@@ -4,16 +4,16 @@ import { addMonths } from './period.util';
 /**
  * Plan único del lanzamiento (19-11-2026): 60 Bs por mes, sin comisión por
  * venta, sin límite de ventas y sin plan anual. Cada tienda empieza con
- * 3 meses gratis; después paga la mensualidad o deja de vender (plan por
+ * 1 mes gratis por defecto; después paga la mensualidad o deja de vender (plan por
  * defecto «Sin suscripción», canSell = false).
  *
  * Variables (opcionales):
  * - LAUNCH_PLAN_CODE    plan de la prueba (por defecto TIENDA)
- * - LAUNCH_TRIAL_MONTHS meses gratis (por defecto 3; 0 = sin prueba)
+ * - LAUNCH_TRIAL_MONTHS duración de la prueba en meses (por defecto 1; 0 = sin prueba)
  * - LAUNCH_TRIAL_UNTIL  último día (YYYY-MM-DD) en que una tienda NUEVA recibe la prueba; vacío = siempre
  */
 export const LAUNCH_PLAN_CODE = (process.env.LAUNCH_PLAN_CODE || 'TIENDA').trim();
-export const LAUNCH_TRIAL_MONTHS = Number(process.env.LAUNCH_TRIAL_MONTHS ?? 3);
+export const LAUNCH_TRIAL_MONTHS = Number(process.env.LAUNCH_TRIAL_MONTHS ?? 1);
 export const TRIAL_NOTE = 'Prueba gratis de lanzamiento';
 
 /** ¿Una tienda que se registra en `now` recibe la prueba? */

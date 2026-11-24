@@ -1,7 +1,7 @@
 import { pickTerms } from './commission.util';
 import { TRIAL_NOTE, grantLaunchTrial, trialOpen } from './launch-trial.util';
 
-/** Plan del lanzamiento (19-11): 3 meses gratis, luego 60 Bs/mes, 0% comisión y sin suscripción no se vende. */
+/** Plan del lanzamiento: 1 mes gratis por defecto, luego 60 Bs/mes y 0% comisión. */
 describe('plan del lanzamiento', () => {
   const sinSub = { id: 'p0', code: 'SIN_SUSCRIPCION', name: 'Sin suscripción', salesLimitPerPeriod: null, activeProductsLimit: null, canSell: false, options: [{ billingPeriod: 'NONE' as any, commissionPercentage: 0, isActive: true }] };
   const tienda = { id: 'p1', code: 'TIENDA', name: 'Tienda', salesLimitPerPeriod: null, activeProductsLimit: null, canSell: true, options: [] };
@@ -40,11 +40,20 @@ describe('plan del lanzamiento', () => {
       };
     });
 
-    it('3 meses ACTIVE a 0 Bs con renovación automática y deja la tienda en el plan', async () => {
+    it('1 mes ACTIVE por defecto a 0 Bs con renovación automática y deja la tienda en el plan', async () => {
       const now = new Date('2026-11-19T12:00:00Z');
-      const sub = await grantLaunchTrial(db, 'seller1', now, 3);
+      const env = jest.replaceProperty(process, 'env', { ...process.env, LAUNCH_TRIAL_MONTHS: undefined });
+      let grantDefaultTrial!: typeof grantLaunchTrial;
+      try {
+        jest.isolateModules(() => {
+          grantDefaultTrial = jest.requireActual<typeof import('./launch-trial.util')>('./launch-trial.util').grantLaunchTrial;
+        });
+      } finally {
+        env.restore();
+      }
+      const sub = await grantDefaultTrial(db, 'seller1', now);
       expect(sub).toEqual(expect.objectContaining({ status: 'ACTIVE', priceSnapshot: 0, commissionSnapshot: 0, autoRenew: true, note: TRIAL_NOTE }));
-      expect(sub!.currentPeriodEnd.toISOString().slice(0, 10)).toBe('2027-02-19');
+      expect(sub!.currentPeriodEnd.toISOString()).toBe('2026-12-19T12:00:00.000Z');
       expect(db.sellerProfile.update).toHaveBeenCalledWith({ where: { id: 'seller1' }, data: { planId: 'p1' } });
     });
 

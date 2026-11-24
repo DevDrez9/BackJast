@@ -522,7 +522,7 @@ export class SubscriptionsService {
             sub.seller.userId,
             'Renueva tu plan',
             isTrial
-              ? `Terminaron tus meses gratis. Tienes ${SUBSCRIPTION_GRACE_DAYS} días para pagar la mensualidad desde "Mi plan"; si no, tu tienda deja de vender hasta que la pagues.`
+              ? `${LAUNCH_TRIAL_MONTHS === 1 ? 'Terminó tu mes gratis' : 'Terminó tu prueba gratis'}. Tienes ${SUBSCRIPTION_GRACE_DAYS} días para pagar la mensualidad desde "Mi plan"; si no, tu tienda deja de vender hasta que la pagues.`
               : `Tu plan venció. Tienes ${SUBSCRIPTION_GRACE_DAYS} días para renovarlo; si no, tu tienda deja de vender hasta que lo pagues.`,
           );
         }

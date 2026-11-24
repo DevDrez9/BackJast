@@ -135,7 +135,7 @@ export class AdminPlansController {
   @ApiEndpoint({
     summary: 'Prueba gratis del lanzamiento para todas las tiendas',
     description:
-      'Da LAUNCH_TRIAL_MONTHS (3) meses gratis del plan LAUNCH_PLAN_CODE (TIENDA, 60 Bs/mes) a cada tienda sin suscripción vigente ni prueba anterior. ' +
+      'Da una prueba gratis de LAUNCH_TRIAL_MONTHS meses (1 mes por defecto) del plan LAUNCH_PLAN_CODE (TIENDA, 60 Bs/mes) a cada tienda sin suscripción vigente ni prueba anterior. ' +
       'Con `?restart=true` además vuelve a empezar desde hoy las pruebas que siguen sin pagar (correrlo el día del lanzamiento).',
     auth: ['ADMIN'],
   })

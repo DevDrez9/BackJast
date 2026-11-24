@@ -175,7 +175,7 @@ export class LivesService {
 
   async create(userId: string, dto: CreateLiveDto) {
     const seller = await this.sellerOf(userId);
-    await assertLiveEligibility(this.prisma, seller.followersCount);
+    await assertLiveEligibility(this.prisma, seller.id, seller.followersCount);
     const open = await this.prisma.live.count({ where: { sellerId: seller.id, status: LiveStatus.SCHEDULED } });
     if (open >= MAX_SCHEDULED_LIVES) throw new BadRequestException(`Tienes ${open} lives programados. Cancela alguno antes de crear otro.`);
     if (dto.scheduledAt && new Date(dto.scheduledAt).getTime() < Date.now() - 5 * 60_000) throw new BadRequestException('La fecha programada ya pasó');
@@ -197,7 +197,7 @@ export class LivesService {
   }
 
   async update(userId: string, liveId: string, dto: UpdateLiveDto) {
-    const { live } = await this.ownLive(userId, liveId);
+    const { seller, live } = await this.ownLive(userId, liveId);
     if (live.status === LiveStatus.ENDED || live.status === LiveStatus.CANCELLED) throw new BadRequestException(MSG_LIVE_CLOSED);
     const data = {
       ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
@@ -207,6 +207,7 @@ export class LivesService {
       ...(dto.tags !== undefined ? { tags: [...new Set(dto.tags.map((t) => t.trim().toLowerCase()).filter(Boolean))] } : {}),
     };
     if (live.status === LiveStatus.SCHEDULED && dto.scheduledAt !== undefined) {
+      if (dto.scheduledAt) await assertLiveEligibility(this.prisma, seller.id, seller.followersCount);
       const scheduledAt = dto.scheduledAt ? new Date(dto.scheduledAt) : null;
       const changed = await this.prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "Live" WHERE "id" = ${liveId} FOR UPDATE`;
@@ -277,7 +278,7 @@ export class LivesService {
   async start(userId: string, liveId: string) {
     const { seller, live } = await this.ownLive(userId, liveId);
     if (live.status === LiveStatus.ENDED || live.status === LiveStatus.CANCELLED) throw new BadRequestException(MSG_LIVE_CLOSED);
-    await assertLiveEligibility(this.prisma, seller.followersCount);
+    await assertLiveEligibility(this.prisma, seller.id, seller.followersCount, live.status === LiveStatus.LIVE);
     this.client.assertConfigured();
     if (live.status === LiveStatus.SCHEDULED) {
       const other = await this.prisma.live.findFirst({ where: { sellerId: seller.id, status: LiveStatus.LIVE, id: { not: liveId } }, select: { id: true } });

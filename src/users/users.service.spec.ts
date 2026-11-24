@@ -3,6 +3,12 @@ import { UsersService } from './users.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { ConflictException } from '@nestjs/common';
+import * as launchTrial from '../plans/launch-trial.util';
+
+jest.mock('../utils/encryption.util', () => ({
+  ...jest.requireActual('../utils/encryption.util'),
+  encryptDeterministic: jest.fn(() => 'encrypted-ci'),
+}));
 
 describe('UsersService', () => {
   let service: UsersService;
@@ -25,6 +31,15 @@ describe('UsersService', () => {
       sellerProfile: {
         findUnique: jest.fn(),
         update: jest.fn(),
+      },
+      subscriptionPlan: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'default-plan' }),
+        findUnique: jest.fn().mockResolvedValue({ id: 'launch-plan', isActive: true }),
+      },
+      planOption: { findFirst: jest.fn().mockResolvedValue({ id: 'monthly-option' }) },
+      sellerSubscription: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn(),
       },
     };
 
@@ -55,6 +70,27 @@ describe('UsersService', () => {
 
       const res = await service.createUser({ email: 'test@t.com', phone: '123', passwordHash: 'hash' });
       expect(res).toEqual(mockUser);
+      expect(prismaService.sellerSubscription.create).not.toHaveBeenCalled();
+    });
+
+    it('grants the trial when seller registration creates a profile with a CI', async () => {
+      const trialOpen = jest.spyOn(launchTrial, 'trialOpen').mockReturnValue(true);
+      const mockUser = { id: '1', email: 'test@t.com' };
+      prismaService.user.create.mockResolvedValue({ ...mockUser, sellerProfile: { id: 'seller-1' } });
+      try {
+        await expect(service.createUser({ ...mockUser, phone: '123', passwordHash: 'hash', roles: ['BUYER', 'SELLER'] }, '1234567'))
+          .resolves.toEqual(mockUser);
+      } finally {
+        trialOpen.mockRestore();
+      }
+
+      expect(prismaService.user.create.mock.calls[0][0].data.sellerProfile.create.kycCiNumber).toBe('encrypted-ci');
+      expect(prismaService.sellerSubscription.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ sellerId: 'seller-1', status: 'ACTIVE', priceSnapshot: 0, note: launchTrial.TRIAL_NOTE }),
+      });
+      expect(prismaService.sellerProfile.update).toHaveBeenCalledWith({
+        where: { id: 'seller-1' }, data: { planId: 'launch-plan' },
+      });
     });
   });
 

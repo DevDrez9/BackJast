@@ -17,6 +17,9 @@ describe('programación de lives', () => {
   const setup = () => {
     const prisma = {
       sellerProfile: { findUnique: jest.fn().mockResolvedValue(seller) },
+      sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      subscriptionPlan: { findFirst: jest.fn().mockResolvedValue({ canSell: true }) },
+      user: { findUnique: jest.fn().mockResolvedValue(null) },
       appSetting: { findUnique: jest.fn().mockResolvedValue({ value: 50 }) },
       liveSchedule: {
         create: jest.fn().mockResolvedValue(schedule),
@@ -25,6 +28,8 @@ describe('programación de lives', () => {
         update: jest.fn().mockResolvedValue(schedule),
       },
       live: {
+        count: jest.fn().mockResolvedValue(0),
+        create: jest.fn().mockResolvedValue({ id: 'live' }),
         findFirst: jest.fn().mockResolvedValue(null),
         findMany: jest.fn().mockResolvedValue([]),
         findUnique: jest.fn().mockResolvedValue({ id: 'live', title: 'Estreno', status: 'SCHEDULED', scheduledAt: date('2026-11-22T01:00:00Z'), seller }),
@@ -72,11 +77,53 @@ describe('programación de lives', () => {
     prisma.sellerProfile.findUnique.mockResolvedValue({ ...seller, followersCount: 49 });
     prisma.live.findUnique.mockResolvedValue({ id: 'live', sellerId: seller.id, status: 'SCHEDULED' });
     const lives = new LivesService(prisma as never, {} as never);
-    const error = { response: { message: 'Necesitas 50 seguidores para hacer lives', followersCount: 49, required: 50 } };
+    const response = { message: 'Necesitas 50 seguidores para hacer lives', followersCount: 49, required: 50 };
+    await expect(lives.create('owner', { title: 'Estreno' })).rejects.toHaveProperty('response', response);
+    await expect(lives.start('owner', 'live')).rejects.toHaveProperty('response', response);
+    await expect(service.createSchedule('owner', { ...schedule, startsOn: '2026-11-22', endsOn: null })).rejects.toHaveProperty('response', response);
+    await expect(service.updateSchedule('owner', 'schedule', { title: 'Otro' })).rejects.toHaveProperty('response', response);
+  });
+
+  it('rechaza crear, iniciar y programar sin permiso de venta, incluso con pocos seguidores', async () => {
+    const { service, prisma } = setup();
+    prisma.subscriptionPlan.findFirst.mockResolvedValue({ canSell: false });
+    prisma.sellerProfile.findUnique.mockResolvedValue({ ...seller, followersCount: 49 });
+    prisma.live.findUnique.mockResolvedValue({ id: 'live', sellerId: seller.id, status: 'SCHEDULED' });
+    const lives = new LivesService(prisma as never, {} as never);
+    const error = { status: 403, response: {
+      code: 'SUBSCRIPTION_REQUIRED',
+      message: 'Para hacer lives necesitas tu plan al día. Págalo desde "Mi plan".',
+      canSell: false, followersCount: 49, required: 50,
+    } };
     await expect(lives.create('owner', { title: 'Estreno' })).rejects.toMatchObject(error);
     await expect(lives.start('owner', 'live')).rejects.toMatchObject(error);
+    await expect(lives.update('owner', 'live', { scheduledAt: '2026-11-23T01:30:00Z' })).rejects.toMatchObject(error);
     await expect(service.createSchedule('owner', { ...schedule, startsOn: '2026-11-22', endsOn: null })).rejects.toMatchObject(error);
-    await expect(service.updateSchedule('owner', 'schedule', { title: 'Otro' })).rejects.toMatchObject(error);
+    await service.generateUpcoming();
+    expect(prisma.live.create).not.toHaveBeenCalled();
+    expect(prisma.live.createMany).not.toHaveBeenCalled();
+  });
+
+  it('permite crear e iniciar con permiso de venta y suficientes seguidores, y reconectar tras vencer', async () => {
+    const { prisma } = setup();
+    const live = { id: 'live', sellerId: seller.id, title: 'Estreno', status: 'SCHEDULED' };
+    prisma.live.findUnique.mockResolvedValue(live);
+    const client = {
+      assertConfigured: jest.fn(),
+      createRoom: jest.fn().mockResolvedValue({ roomId: 'room' }),
+      token: jest.fn().mockReturnValue({ token: 'publisher-token' }),
+    };
+    const lives = new LivesService(prisma as never, client as never);
+    jest.spyOn(lives, 'detail').mockResolvedValue({ id: 'live' } as never);
+
+    await expect(lives.create('owner', { title: 'Estreno' })).resolves.toEqual({ id: 'live' });
+    await expect(lives.start('owner', 'live')).resolves.toMatchObject({ publish: { token: 'publisher-token' } });
+    expect(prisma.live.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'LIVE' }) }));
+
+    prisma.subscriptionPlan.findFirst.mockResolvedValue({ canSell: false });
+    prisma.live.findUnique.mockResolvedValue({ ...live, status: 'LIVE', roomId: 'room' });
+    await expect(lives.start('owner', 'live')).resolves.toMatchObject({ publish: { token: 'publisher-token' } });
+    expect(prisma.live.updateMany).toHaveBeenCalledTimes(1);
   });
 
   it('preserva los lives con recordatorios al editar y avisa al editar y pausar', async () => {
