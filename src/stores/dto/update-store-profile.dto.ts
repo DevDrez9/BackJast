@@ -1,3 +1,4 @@
+import { UPLOAD_URL_OPTIONS } from '../../common/validation/url-options';
 import { IsBoolean, IsEnum, IsLatitude, IsLongitude, IsNotEmpty, IsOptional, IsString, IsUrl, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
@@ -16,12 +17,12 @@ export class UpdateStoreProfileDto {
 
   @ApiPropertyOptional({ example: 'http://localhost:3003/uploads/profiles/logo.webp', description: 'Subir antes con POST /storage/upload (context=profiles)' })
   @IsOptional()
-  @IsUrl()
+  @IsUrl(UPLOAD_URL_OPTIONS, { message: 'El logo debe ser una URL válida' })
   logoUrl?: string;
 
   @ApiPropertyOptional({ example: 'http://localhost:3003/uploads/profiles/banner.webp' })
   @IsOptional()
-  @IsUrl()
+  @IsUrl(UPLOAD_URL_OPTIONS, { message: 'La portada debe ser una URL válida' })
   bannerUrl?: string;
 
   @ApiPropertyOptional({ example: 'Ropa urbana importada. Envíos a todo el país.', maxLength: 1000, description: '«Sobre la tienda» (perfil público). Cadena vacía = quitarla' })

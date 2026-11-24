@@ -2,6 +2,7 @@ import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { positiveIntegerEnv } from '../common/config/positive-integer-env';
 
 /**
  * Campos PRIVADOS que nunca salen en una consulta salvo que se pidan con
@@ -21,7 +22,15 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
   constructor() {
     const connectionString = process.env.DATABASE_URL || 'postgresql://localhost:5432/postgres';
-    const pool = new Pool({ connectionString });
+    const pool = new Pool({
+      connectionString,
+      max: positiveIntegerEnv(process.env.DB_POOL_MAX, 20),
+      idleTimeoutMillis: positiveIntegerEnv(process.env.DB_POOL_IDLE_TIMEOUT_MS, 30_000),
+      connectionTimeoutMillis: positiveIntegerEnv(
+        process.env.DB_POOL_CONNECTION_TIMEOUT_MS,
+        5_000,
+      ),
+    });
     const adapter = new PrismaPg(pool);
 
     super({ adapter, omit: GLOBAL_OMIT });

@@ -1,3 +1,4 @@
+import { UPLOAD_URL_OPTIONS } from '../../common/validation/url-options';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { DeliveryStatus } from '@prisma/client';
 import { IsDateString, IsEnum, IsIn, IsNotEmpty, IsOptional, IsString, IsUrl, IsUUID, Length, Matches, MaxLength } from 'class-validator';
@@ -10,7 +11,7 @@ export class DeliverShipmentDto {
 
   @ApiPropertyOptional({ description: 'Foto de la entrega (URL de /storage)' })
   @IsOptional()
-  @IsUrl({ require_tld: false }, { message: 'proofPhotoUrl debe ser una URL' })
+  @IsUrl(UPLOAD_URL_OPTIONS, { message: 'La foto de la entrega debe ser una URL válida' })
   proofPhotoUrl?: string;
 }
 
@@ -29,7 +30,7 @@ export class DispatchShipmentDto {
 
   @ApiPropertyOptional({ description: 'Foto del comprobante de la encomienda' })
   @IsOptional()
-  @IsUrl({ require_tld: false }, { message: 'carrierReceiptUrl debe ser una URL' })
+  @IsUrl(UPLOAD_URL_OPTIONS, { message: 'El comprobante de la encomienda debe ser una URL válida' })
   carrierReceiptUrl?: string;
 }
 

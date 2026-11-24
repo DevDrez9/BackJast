@@ -1,3 +1,4 @@
+import { UPLOAD_URL_OPTIONS } from '../../common/validation/url-options';
 import { IsIn, IsNotEmpty, IsString, IsArray, IsOptional, IsUrl, ValidateIf, ArrayMaxSize, MaxLength } from 'class-validator';
 import { SupportEntityType } from '@prisma/client';
 import { ApiProperty } from '@nestjs/swagger';
@@ -44,7 +45,7 @@ export class CreateTicketDto {
   @ApiProperty({ required: false, type: [String], example: ['http://localhost:3003/uploads/documents/uuid.webp'], description: 'URLs de evidencia subidas antes con /storage/upload (máx. 10)' })
   @IsArray()
   @ArrayMaxSize(10)
-  @IsUrl({}, { each: true })
+  @IsUrl(UPLOAD_URL_OPTIONS, { each: true, message: 'Cada imagen debe ser una URL válida' })
   @IsOptional()
   imageUrls?: string[];
 }

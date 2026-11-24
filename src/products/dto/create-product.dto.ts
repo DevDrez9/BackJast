@@ -1,3 +1,4 @@
+import { UPLOAD_URL_OPTIONS } from '../../common/validation/url-options';
 import { Type } from 'class-transformer';
 import { CreateProductVariantDto } from './product-variant.dto';
 import { MaxLength, IsNotEmpty, IsString, IsEnum, IsNumber, Min, IsArray, IsOptional, IsUrl, ArrayMaxSize, IsObject, ValidateNested } from 'class-validator';
@@ -71,7 +72,7 @@ export class CreateProductDto {
   @ApiProperty({ example: ['http://localhost:3003/img1.webp'] })
   @IsArray()
   @ArrayMaxSize(5)
-  @IsUrl({}, { each: true })
+  @IsUrl(UPLOAD_URL_OPTIONS, { each: true, message: 'Cada imagen debe ser una URL válida' })
   @IsOptional()
   imageUrls?: string[];
 

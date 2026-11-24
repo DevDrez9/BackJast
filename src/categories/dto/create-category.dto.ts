@@ -1,3 +1,4 @@
+import { UPLOAD_URL_OPTIONS } from '../../common/validation/url-options';
 import { IsNotEmpty, IsString, IsUrl, IsOptional, IsBoolean } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
@@ -8,7 +9,7 @@ export class CreateCategoryDto {
   name: string;
 
   @ApiProperty({ example: 'https://.../categories/uuid.webp', required: false })
-  @IsUrl()
+  @IsUrl(UPLOAD_URL_OPTIONS, { message: 'La imagen de la categoría debe ser una URL válida' })
   @IsOptional()
   imageUrl?: string;
 

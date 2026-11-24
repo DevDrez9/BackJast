@@ -1,3 +1,4 @@
+import { UPLOAD_URL_OPTIONS } from '../common/validation/url-options';
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiOkResponse, ApiCreatedResponse, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
@@ -26,7 +27,7 @@ export class ReportPaymentDto {
   reference?: string;
 
   @ApiPropertyOptional({ description: 'Foto del comprobante (subir antes con POST /storage/upload)' })
-  @IsOptional() @IsUrl({ require_tld: false })
+  @IsOptional() @IsUrl(UPLOAD_URL_OPTIONS, { message: 'El comprobante de pago debe ser una URL válida' })
   receiptUrl?: string;
 
   @ApiPropertyOptional({ example: 'Pagué a las 15:02 desde mi app del banco' })

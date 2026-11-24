@@ -1,3 +1,4 @@
+import { UPLOAD_URL_OPTIONS } from '../../common/validation/url-options';
 import { IsEnum, IsOptional, IsString, IsUrl, MaxLength, MinLength } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { BolivianDepartment } from '@prisma/client';
@@ -13,7 +14,7 @@ export class UpdateMeDto {
 
   @ApiPropertyOptional({ example: 'http://localhost:3003/uploads/profiles/uuid.webp', description: 'Subir antes con POST /storage/upload (context=profiles)' })
   @IsOptional()
-  @IsUrl()
+  @IsUrl(UPLOAD_URL_OPTIONS, { message: 'La foto de perfil debe ser una URL válida' })
   profilePictureUrl?: string;
 
   @ApiPropertyOptional({ enum: BolivianDepartment, example: 'LA_PAZ', description: 'Departamento preferido del comprador' })
