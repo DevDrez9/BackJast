@@ -1,3 +1,4 @@
+import { assertStoreVisible } from '../plans/store-availability';
 import { Controller, Get, Param, Res } from '@nestjs/common';
 import { ApiExcludeEndpoint, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
@@ -59,9 +60,10 @@ export class ShareController {
     const product = await this.prisma.product
       .findFirst({
         where: { id: productId, status: 'ACTIVE', deletedAt: null, seller: { deletedAt: null } },
-        select: { id: true, title: true, description: true, price: true, imageUrls: true, city: true, seller: { select: { storeName: true } } },
+        select: { id: true, sellerId: true, title: true, description: true, price: true, imageUrls: true, city: true, seller: { select: { storeName: true } } },
       })
       .catch(() => null);
+    if (product) await assertStoreVisible(this.prisma, product.sellerId);
     const url = cfg.baseUrl ? `${cfg.baseUrl}/p/${encodeURIComponent(productId)}` : null;
     const html = product
       ? renderSharePage({
@@ -96,6 +98,7 @@ export class ShareController {
         select: { id: true, storeName: true, description: true, logoUrl: true, bannerUrl: true, city: true },
       })
       .catch(() => null);
+    if (store) await assertStoreVisible(this.prisma, store.id);
     const url = cfg.baseUrl ? `${cfg.baseUrl}/t/${encodeURIComponent(sellerId)}` : null;
     const html = store
       ? renderSharePage({
@@ -122,7 +125,7 @@ export class ShareController {
   private sendPage(res: Response, html: string, status: number) {
     res.status(status);
     res.setHeader('Content-Security-Policy', PAGE_CSP);
-    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('Cache-Control', 'no-store');
     res.type('text/html; charset=utf-8').send(html);
   }
 }

@@ -31,7 +31,8 @@ describe('ProductsService', () => {
           provide: PrismaService,
           useValue: {
             warehouse: { findMany: jest.fn().mockResolvedValue([{ zone: 'LA_PAZ:la paz el alto', city: 'La Paz' }]) },
-            sellerProfile: { findUnique: jest.fn() },
+            sellerProfile: { findUnique: jest.fn().mockImplementation(async ({ where }) => where.id ? { id: where.id } : null) },
+            $queryRaw: jest.fn().mockResolvedValue([]),
             sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
             subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
             product: { count: jest.fn(), create: jest.fn(), findUnique: jest.fn(), update: jest.fn(), findMany: jest.fn() },
@@ -64,6 +65,7 @@ describe('ProductsService', () => {
   });
 
   it('rejects base product and variant prices above 30.000 Bs', async () => {
+    jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ id: 'seller-id' } as never);
     const error = 'El precio máximo por producto es 30.000 Bs';
     await expect(service.createProduct('user-id', { price: 30000.01 } as CreateProductDto)).rejects.toThrow(error);
     await expect(service.createProduct('user-id', {

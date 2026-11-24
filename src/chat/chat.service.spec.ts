@@ -10,6 +10,8 @@ describe('ChatService', () => {
 
   beforeEach(async () => {
     const prismaMock: any = {
+      sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
       chatSession: {
         findFirst: jest.fn(),
         create: jest.fn(),
@@ -25,7 +27,7 @@ describe('ChatService', () => {
       message: { create: jest.fn(), findMany: jest.fn() },
       user: { update: jest.fn(), updateMany: jest.fn() },
       // Sin tienda/encargado por defecto: el usuario no es staff
-      sellerProfile: { findUnique: jest.fn().mockResolvedValue(null) },
+      sellerProfile: { findUnique: jest.fn().mockImplementation(async ({ where }) => where.id ? { id: where.id } : null) },
       storeStaff: { findUnique: jest.fn().mockResolvedValue(null) },
       staffResponseStat: { upsert: jest.fn() },
       buyerAddress: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -202,7 +204,7 @@ describe('ChatService', () => {
       prisma.product.findUnique
         .mockResolvedValueOnce({ id: 'prod1', sellerId: 'seller1', seller: { userId: 'otherUser', autoReplyEnabled: true } })
         .mockResolvedValueOnce({
-          id: 'prod1', title: 'Polera básica', price: 150, stockAvailable: 8,
+          sellerId: 'seller1', id: 'prod1', title: 'Polera básica', price: 150, stockAvailable: 8,
           measurements: { unit: 'cm', sizes: { M: { largo: 70, ancho_pecho: 51 } } },
           seller: { storeName: 'Moda X', department: 'LA_PAZ', city: 'La Paz', autoReplyTemplate: null },
           offers: [{ discountType: 'PERCENTAGE', discountValue: 20 }],

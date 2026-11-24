@@ -15,7 +15,8 @@ describe('Portada cacheada y límite de ventas del plan (N2)', () => {
     resetSalesLimitCache();
     prisma = {
       subscriptionPlan: { aggregate: jest.fn().mockResolvedValue({ _min: { salesLimitPerPeriod: 30 } }), findFirst: jest.fn().mockResolvedValue(null) },
-      $queryRaw: jest.fn().mockResolvedValue([{ sellerId: 'fit-sajama', n: 30 }]),
+      $queryRaw: jest.fn().mockImplementation(async (sql: TemplateStringsArray) =>
+        sql.join('').includes('SellerSubscription') ? [] : [{ sellerId: 'fit-sajama', n: 30 }]),
       sellerProfile: {
         findUnique: jest.fn().mockResolvedValue({ id: 'fit-sajama', storeName: 'Fit Sajama', plan: { id: 'p1', code: 'BASIC', name: 'Básico', salesLimitPerPeriod: 30, activeProductsLimit: null, options: [] } }),
       },
@@ -38,5 +39,28 @@ describe('Portada cacheada y límite de ventas del plan (N2)', () => {
     cache.get.mockResolvedValue({ type: 'stores', items: [{ id: 'fit-sajama' }, { id: 'otra' }] });
     const res: any = await service.getFeatured({ type: 'stores' } as any);
     expect(res.items.map((s: any) => s.id)).toEqual(['otra']);
+  });
+
+  it('usa una clave distinta al pausar una tienda y al restaurar el catálogo', async () => {
+    const paused = [{ id: 'fit-sajama', storeName: 'Fit Sajama' }];
+    let current: typeof paused = [];
+    let version = 'original';
+    prisma.$queryRaw.mockImplementation(async (sql: TemplateStringsArray) =>
+      sql.join('').includes('SellerSubscription') ? current : [],
+    );
+    cache.get.mockImplementation(async (key: string) => key === 'home:catalog-version'
+      ? version
+      : { type: 'products', items: [card('pelota', 'fit-sajama')] });
+
+    await service.getFeatured({});
+    const initialKey = cache.get.mock.calls.at(-1)[0];
+    current = paused;
+    version = 'paused';
+    await expect(service.getFeatured({})).resolves.toMatchObject({ items: [] });
+    const pausedKey = cache.get.mock.calls.at(-1)[0];
+    current = [];
+    version = 'restored';
+    await expect(service.getFeatured({})).resolves.toMatchObject({ items: [expect.objectContaining({ id: 'pelota' })] });
+    expect(new Set([initialKey, pausedKey, cache.get.mock.calls.at(-1)[0]]).size).toBe(3);
   });
 });

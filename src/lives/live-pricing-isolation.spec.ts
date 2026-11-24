@@ -11,11 +11,13 @@ it('carrito, Comprar ahora y ficha pública conservan el precio normal fuera del
     seller: { id: 'store', followersCount: 60 }, offers: [],
   };
   const prisma = {
+    sellerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'store' }) },
+    sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
     product: { findUnique: jest.fn().mockResolvedValue(product) },
     liveProduct: { findFirst: jest.fn().mockResolvedValue({ livePrice: 50, live: { status: 'LIVE', sellerId: product.sellerId } }) },
     review: { groupBy: jest.fn().mockResolvedValue([]) },
     $queryRaw: jest.fn().mockResolvedValue([]),
-    subscriptionPlan: { aggregate: jest.fn().mockResolvedValue({ _min: { salesLimitPerPeriod: null } }) },
+    subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null), aggregate: jest.fn().mockResolvedValue({ _min: { salesLimitPerPeriod: null } }) },
   };
   const offers = { getActiveOfferForProduct: jest.fn().mockResolvedValue(null) };
   const checkout = new CheckoutService(prisma as never, {} as never, offers as never, {} as never, {} as never, {} as never, {} as never);

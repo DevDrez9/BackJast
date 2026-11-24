@@ -33,6 +33,9 @@ describe('SaleOffersService', () => {
 
   beforeEach(() => {
     prisma = {
+      sellerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'store' }) },
+      sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
       chatSession: { findUnique: jest.fn().mockResolvedValue(session), updateMany: jest.fn().mockResolvedValue({ count: 1 }), update: jest.fn() },
       storeStaff: { findUnique: jest.fn().mockResolvedValue(null) },
       product: { findFirst: jest.fn().mockResolvedValue({ ...product, variants: [variant] }) },

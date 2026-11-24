@@ -1,3 +1,5 @@
+import { pausedStores } from '../plans/store-availability';
+import { resolveSellerTerms } from '../plans/commission.util';
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Meilisearch } from 'meilisearch';
 import { PrismaService } from '../prisma/prisma.service';
@@ -182,13 +184,49 @@ export class MeiliSearchService implements OnApplicationBootstrap {
     if (!this.client) return;
     void (async () => {
       const product = await this.prisma.product.findUnique({ where: { id: productId }, include: SEARCH_DOCUMENT_INCLUDE });
-      if (!product || product.status !== 'ACTIVE' || product.deletedAt) {
+      if (!product || product.status !== 'ACTIVE' || product.deletedAt || !(await resolveSellerTerms(this.prisma, product.sellerId)).canSell) {
         await this.index.deleteDocument(productId);
         return;
       }
       await this.ensureIndex();
       await this.index.addDocuments([toSearchDocument(product as any)], { primaryKey: PRODUCTS_PRIMARY_KEY });
     })().catch((err) => this.logger.error(`No se pudo sincronizar el producto ${productId}: ${err?.message ?? err}`));
+  }
+
+  async syncStore(sellerId: string): Promise<void> {
+    if (!this.client) return;
+    try {
+      await this.ensureIndex();
+      await this.reindexRun;
+      const active = (await resolveSellerTerms(this.prisma, sellerId)).canSell;
+      if (!active) {
+        await this.expectTask(
+          this.index.deleteDocuments({ filter: `sellerId = ${JSON.stringify(sellerId)}` }),
+          'retirar productos de tienda pausada',
+        );
+        return;
+      }
+
+      let cursor: string | undefined;
+      for (;;) {
+        const products = await this.prisma.product.findMany({
+          where: { ...ACTIVE_PRODUCT, sellerId },
+          include: SEARCH_DOCUMENT_INCLUDE,
+          orderBy: { id: 'asc' },
+          take: BATCH,
+          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+        });
+        if (!products.length) break;
+        await this.expectTask(
+          this.index.addDocuments(products.map(toSearchDocument), { primaryKey: PRODUCTS_PRIMARY_KEY }),
+          'indexar productos de tienda activa',
+        );
+        if (products.length < BATCH) break;
+        cursor = products[products.length - 1].id;
+      }
+    } catch (err: any) {
+      this.logger.error(`No se pudo sincronizar la tienda ${sellerId}: ${err?.message ?? err}`);
+    }
   }
 
   removeProduct(productId: string): void {
@@ -202,7 +240,13 @@ export class MeiliSearchService implements OnApplicationBootstrap {
   async updateViewCounts(updates: { id: string; viewCount: number }[]) {
     if (!this.client || updates.length === 0) return;
     try {
-      await this.index.updateDocuments(updates, { primaryKey: PRODUCTS_PRIMARY_KEY });
+      const products = await this.prisma.product.findMany({
+        where: { ...await this.indexableProducts(), id: { in: updates.map(({ id }) => id) } },
+        select: { id: true },
+      });
+      const ids = new Set(products.map(({ id }) => id));
+      const visibleUpdates = updates.filter(({ id }) => ids.has(id));
+      if (visibleUpdates.length) await this.index.updateDocuments(visibleUpdates, { primaryKey: PRODUCTS_PRIMARY_KEY });
     } catch (err: any) {
       this.logger.error(`Error actualizando viewCount en MeiliSearch: ${err?.message ?? err}`);
     }
@@ -224,13 +268,14 @@ export class MeiliSearchService implements OnApplicationBootstrap {
 
   private async doReindex() {
     const t0 = Date.now();
+    const where = await this.indexableProducts();
     await this.ensureIndex();
     await this.expectTask(this.index.deleteAllDocuments(), 'vaciar índice');
     let indexed = 0;
     let cursor: string | undefined;
     for (;;) {
       const rows = await this.prisma.product.findMany({
-        where: ACTIVE_PRODUCT,
+        where,
         include: SEARCH_DOCUMENT_INCLUDE,
         orderBy: { id: 'asc' },
         take: BATCH,
@@ -251,12 +296,17 @@ export class MeiliSearchService implements OnApplicationBootstrap {
   }
 
   /** Estado del índice para /health. No lanza. */
+  private async indexableProducts() {
+    const ids = (await pausedStores(this.prisma)).map(({ id }) => id);
+    return { ...ACTIVE_PRODUCT, ...(ids.length ? { sellerId: { notIn: ids } } : {}) };
+  }
+
   async status(): Promise<SearchIndexStatus> {
     if (!this.client) return { enabled: false };
     try {
       const [stats, expected] = await Promise.all([
         this.index.getStats(),
-        this.prisma.product.count({ where: ACTIVE_PRODUCT }),
+        this.indexableProducts().then((where) => this.prisma.product.count({ where })),
       ]);
       const documents = stats.numberOfDocuments;
       const drift = expected === 0 ? documents : Math.abs(documents - expected) / expected;

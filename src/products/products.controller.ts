@@ -23,7 +23,6 @@ import { Role } from '@prisma/client';
 
 import { OptionalJwtAuthGuard } from '../lives/optional-jwt.guard';
 import { SearchHistoryInterceptor } from '../search/search-history.interceptor';
-import { CacheInterceptor, CacheTTL } from '@nestjs/cache-manager';
 
 @ApiTags('Products')
 @Controller('products')
@@ -32,8 +31,7 @@ export class ProductsController {
 
   @Get()
   @UseGuards(OptionalJwtAuthGuard)
-  @UseInterceptors(SearchHistoryInterceptor, CacheInterceptor)
-  @CacheTTL(15000)
+  @UseInterceptors(SearchHistoryInterceptor)
   @ApiEndpoint({
     summary: 'Buscar / listar productos del catálogo',
     description:
@@ -44,12 +42,14 @@ export class ProductsController {
       '**Texto (`q`):** si MeiliSearch está habilitado lo resuelve Meili (relevancia, `total` estimado); si Meili está caído, vacío o no encuentra nada, ' +
       'se busca en Postgres (cada palabra en título, descripción, subcategoría, categoría o tienda; plural → singular). `searchEngine` dice quién respondió.\n\n' +
       '**Paginación:** `page`+`limit` (offset) o scroll infinito mandando el `nextCursor` de la respuesta como `cursor` (ignora page).\n\n' +
-      'Con `sellerId` lista los productos activos de una tienda (página pública de la tienda). Respuesta pública cacheada 15 s. Un JWT válido permite registrar la búsqueda.',
+      'Con `sellerId` lista los productos activos de una tienda (página pública de la tienda). Un JWT válido permite registrar la búsqueda.',
     validation: true,
   })
   @ApiOkResponse({ type: ProductSearchResponseDto })
-  searchProducts(@Query() query: SearchProductDto) {
-    return this.productsService.searchProducts(query);
+  searchProducts(@Query() query: SearchProductDto, @CurrentUser() user?: { roles: Role[] }) {
+    return user?.roles?.includes(Role.ADMIN)
+      ? this.productsService.searchProducts(query, true)
+      : this.productsService.searchProducts(query);
   }
 
   @Get('mine')
@@ -70,19 +70,18 @@ export class ProductsController {
   }
 
   @Get(':id')
-  @UseInterceptors(CacheInterceptor)
-  @CacheTTL(15000)
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiEndpoint({
     summary: 'Detalle de un producto',
     description:
       'Producto completo: descripción, todas las fotos, medidas por talla (`measurements`) y `sizes` (tallas elegibles). ' +
       'Vendedor con ubicación, `averageRating`, `totalReviews`, `isVerified` y `followersCount`; subcategoría con su categoría y la oferta activa (offers[0] si existe). ' +
-      'No expone `deletedAt` ni el valor de compra. Respuesta pública cacheada 15 s.',
+      'No expone `deletedAt` ni el valor de compra.',
     errors: { 404: 'Producto no encontrado o no disponible' },
   })
   @ApiOkResponse({ type: ProductDetailDto })
-  getProductById(@Param('id') id: string) {
-    return this.productsService.getProductById(id);
+  getProductById(@Param('id') id: string, @CurrentUser() user?: { roles: Role[] }) {
+    return this.productsService.getProductById(id, user?.roles?.includes(Role.ADMIN));
   }
 
   @Post()

@@ -11,8 +11,10 @@ describe('AnalyticsService (vistas por clic)', () => {
 
   beforeEach(async () => {
     prisma = {
+      sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
       product: { findUnique: jest.fn().mockResolvedValue({ sellerId: 's1', status: 'ACTIVE', deletedAt: null }), update: jest.fn().mockResolvedValue({ id: 'p1', viewCount: 11 }) },
-      sellerProfile: { findUnique: jest.fn().mockResolvedValue(null), update: jest.fn() },
+      sellerProfile: { findUnique: jest.fn().mockImplementation(async ({ where }) => where.id ? { id: where.id } : null), update: jest.fn() },
       storeStaff: { findUnique: jest.fn().mockResolvedValue(null) },
       viewDaily: { upsert: jest.fn(), groupBy: jest.fn() },
     };

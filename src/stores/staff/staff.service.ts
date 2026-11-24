@@ -1,3 +1,4 @@
+import { assertStoreActive } from '../../plans/store-availability';
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
@@ -188,6 +189,7 @@ export class StaffService {
   }
 
   private async buildMetrics(sellerId: string, query: StaffMetricsQueryDto, staffUserId?: string) {
+    await assertStoreActive(this.prisma, sellerId);
     const to = query.to ? new Date(query.to) : new Date();
     const from = query.from ? new Date(query.from) : new Date(to.getTime() - 24 * 60 * 60 * 1000);
     if (isNaN(from.getTime()) || isNaN(to.getTime()) || from > to) throw new BadRequestException('Rango de fechas inválido');

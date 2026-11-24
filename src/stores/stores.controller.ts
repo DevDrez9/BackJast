@@ -65,14 +65,12 @@ export class StoresController {
 
   @Get('top-rated')
   @Public()
-  @UseInterceptors(CacheInterceptor)
-  @CacheTTL(300000) // 5 min
   @ApiEndpoint({
     summary: 'Ranking de tiendas mejor calificadas (por ciudad o nacional)',
     description:
       'Solo tiendas con KYC APPROVED y al menos 3 reseñas visibles. Orden: averageRating desc, luego totalReviews desc. ' +
       '`city` es opcional: sin ella es el ranking nacional (o del `department`). La ciudad se compara exacta, sin distinguir mayúsculas, ' +
-      'con la ciudad que cada tienda configura en `PATCH /stores/profile`. Cacheado 5 min.',
+      'con la ciudad que cada tienda configura en `PATCH /stores/profile`.',
     validation: true,
   })
   @ApiOkResponse({ type: [TopRatedStoreDto] })
@@ -109,9 +107,9 @@ export class StoresController {
   }
 
   @Get('subscription/plans')
-  @Public()
   @UseInterceptors(CacheInterceptor)
-  @CacheTTL(300000) // 5 min
+  @CacheTTL(300000)
+  @Public()
   @ApiEndpoint({
     summary: 'Planes de suscripción disponibles (alias de GET /plans)',
     description: 'Cada plan con sus `options` activas (NONE / MONTHLY / ANNUAL: precio y comisión). Para suscribirse: `POST /stores/me/subscription`. Cacheado 5 min.',
@@ -144,6 +142,7 @@ export class StoresController {
   }
 
   @Get(':sellerId/catalog')
+  @UseGuards(OptionalJwtAuthGuard)
   @Public()
   @ApiEndpoint({
     summary: 'Catálogo de una tienda por fecha de publicación',
@@ -154,8 +153,8 @@ export class StoresController {
     errors: { 400: 'Cursor inválido', 404: 'Tienda no encontrada' },
   })
   @ApiOkResponse({ type: StoreCatalogResponseDto })
-  getCatalog(@Param('sellerId') sellerId: string, @Query() query: CatalogQueryDto) {
-    return this.storesService.getCatalog(sellerId, query);
+  getCatalog(@Param('sellerId') sellerId: string, @Query() query: CatalogQueryDto, @CurrentUser() user?: { roles: Role[] }) {
+    return this.storesService.getCatalog(sellerId, query, user?.roles?.includes(Role.ADMIN));
   }
 
   @Get(':sellerId/lives')
@@ -225,18 +224,17 @@ export class StoresController {
 
   // Debe ir al final: ':sellerId' capturaría 'staff', 'profile', etc.
   @Get(':sellerId')
+  @UseGuards(OptionalJwtAuthGuard)
   @Public()
-  @UseInterceptors(CacheInterceptor)
-  @CacheTTL(60000)
   @ApiEndpoint({
     summary: 'Perfil público de una tienda',
     description:
-      '`sellerId` = SellerProfile.id (p. ej. `product.sellerId`). Incluye rating promedio, total de reseñas, productos activos y `followersCount`. Respuesta pública cacheada 60 s. ' +
+      '`sellerId` = SellerProfile.id (p. ej. `product.sellerId`). Incluye rating promedio, total de reseñas, productos activos y `followersCount`. ' +
       'Los productos se listan con `GET /products?sellerId=` y las reseñas con `GET /reviews/seller/:sellerId`.',
     errors: { 404: 'Tienda no encontrada' },
   })
   @ApiOkResponse({ type: PublicStoreDto })
-  getPublicStore(@Param('sellerId') sellerId: string) {
-    return this.storesService.getPublicStore(sellerId);
+  getPublicStore(@Param('sellerId') sellerId: string, @CurrentUser() user?: { roles: Role[] }) {
+    return this.storesService.getPublicStore(sellerId, user?.roles?.includes(Role.ADMIN));
   }
 }

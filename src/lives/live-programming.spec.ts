@@ -104,7 +104,7 @@ describe('programación de lives', () => {
     expect(prisma.live.createMany).not.toHaveBeenCalled();
   });
 
-  it('permite crear e iniciar con permiso de venta y suficientes seguidores, y reconectar tras vencer', async () => {
+  it('permite crear e iniciar con permiso de venta y bloquea la reconexión tras vencer', async () => {
     const { prisma } = setup();
     const live = { id: 'live', sellerId: seller.id, title: 'Estreno', status: 'SCHEDULED' };
     prisma.live.findUnique.mockResolvedValue(live);
@@ -122,7 +122,7 @@ describe('programación de lives', () => {
 
     prisma.subscriptionPlan.findFirst.mockResolvedValue({ canSell: false });
     prisma.live.findUnique.mockResolvedValue({ ...live, status: 'LIVE', roomId: 'room' });
-    await expect(lives.start('owner', 'live')).resolves.toMatchObject({ publish: { token: 'publisher-token' } });
+    await expect(lives.start('owner', 'live')).rejects.toMatchObject({ response: { code: 'SUBSCRIPTION_REQUIRED' } });
     expect(prisma.live.updateMany).toHaveBeenCalledTimes(1);
   });
 

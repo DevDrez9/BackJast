@@ -1,5 +1,5 @@
+import { assertStoreActive } from '../plans/store-availability';
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
-import { resolveSellerTerms } from '../plans/commission.util';
 import { PLAN_BENEFIT_SELECT, assertEarningsReport } from '../plans/plan-benefits.util';
 import { PaymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -94,6 +94,7 @@ export class EarningsService {
       select: { id: true, deletedAt: true, plan: { select: PLAN_BENEFIT_SELECT } },
     });
     if (!seller || seller.deletedAt) throw new ForbiddenException(MSG_EARNINGS_OWNER_ONLY);
+    const terms = await assertStoreActive(this.prisma, seller.id);
     // Beneficio de suscripción: solo los planes con reporte de ganancias
     assertEarningsReport(seller.plan);
 
@@ -121,7 +122,7 @@ export class EarningsService {
     });
 
     // Órdenes viejas sin snapshot de comisión: se usa la comisión vigente de la tienda
-    const currentCommission = (await resolveSellerTerms(this.prisma, seller.id)).commissionPercentage;
+    const currentCommission = terms.commissionPercentage;
     const total = new Bucket();
     const byStatus = { released: new Bucket(), held: new Bucket(), disputed: new Bucket() };
     const series = new Map<string, Bucket>();

@@ -10,6 +10,8 @@ describe('StaffService (encargados de tienda)', () => {
 
   beforeEach(async () => {
     prisma = {
+      sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
       sellerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 's1', userId: 'owner', deletedAt: null }) },
       user: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({ id: 'newUser' }), update: jest.fn() },
       storeStaff: {

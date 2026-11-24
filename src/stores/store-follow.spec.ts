@@ -9,6 +9,8 @@ describe('seguimiento de tiendas y portada', () => {
   function setup() {
     let followersCount = 0;
     const prisma = {
+      sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
       user: { findUnique: jest.fn().mockResolvedValue({ status: 'ACTIVE' }) },
       storeFollow: { createMany: jest.fn(), deleteMany: jest.fn() },
       sellerProfile: {

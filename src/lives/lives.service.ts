@@ -1,3 +1,4 @@
+import { assertStoreVisible, sellingStoresWhere } from '../plans/store-availability';
 import { assertProductPrices } from '../products/max-price.util';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional, UnauthorizedException, ServiceUnavailableException } from '@nestjs/common';
 import { LiveStatus, Prisma, ProductStatus } from '@prisma/client';
@@ -278,7 +279,7 @@ export class LivesService {
   async start(userId: string, liveId: string) {
     const { seller, live } = await this.ownLive(userId, liveId);
     if (live.status === LiveStatus.ENDED || live.status === LiveStatus.CANCELLED) throw new BadRequestException(MSG_LIVE_CLOSED);
-    await assertLiveEligibility(this.prisma, seller.id, seller.followersCount, live.status === LiveStatus.LIVE);
+    await assertLiveEligibility(this.prisma, seller.id, seller.followersCount);
     this.client.assertConfigured();
     if (live.status === LiveStatus.SCHEDULED) {
       const other = await this.prisma.live.findFirst({ where: { sellerId: seller.id, status: LiveStatus.LIVE, id: { not: liveId } }, select: { id: true } });
@@ -395,6 +396,7 @@ export class LivesService {
     const live = await this.prisma.live.findUnique({ where: { id: liveId }, include: { seller: { select: SELLER_SELECT } } });
     if (!live) throw new NotFoundException(MSG_LIVE_NOT_FOUND);
     if (live.status !== LiveStatus.LIVE || !live.roomId) throw new BadRequestException(MSG_LIVE_NOT_ON_AIR);
+    await assertStoreVisible(this.prisma, live.sellerId);
     this.client.assertConfigured();
     const u = user
       ? await this.prisma.user.findUnique({ where: { id: user.userId }, select: { id: true, displayName: true, email: true, profilePictureUrl: true, status: true } })
@@ -433,7 +435,7 @@ export class LivesService {
       ...(status === LiveStatus.SCHEDULED && !opts.anyStatus ? { OR: [{ scheduledAt: null }, { scheduledAt: { gte: new Date(Date.now() - 2 * 60 * 60_000) } }] } : {}),
       ...(query.categoryId ? { categoryId: query.categoryId } : {}),
       ...(query.sellerId ? { sellerId: query.sellerId } : {}),
-      seller: { ...(opts.anyStatus || opts.internal ? { deletedAt: null } : PUBLIC_SELLER), ...(query.scope === 'following' ? { followers: { some: { userId: opts.userId! } } } : {}) },
+      seller: { ...(opts.anyStatus || opts.internal ? { deletedAt: null } : { ...PUBLIC_SELLER, ...await sellingStoresWhere(this.prisma) }), ...(query.scope === 'following' ? { followers: { some: { userId: opts.userId! } } } : {}) },
       ...(q
         ? {
             AND: [
@@ -464,13 +466,14 @@ export class LivesService {
     return { data: rows.map((r) => this.listView(r, flags)), meta: { total, page, limit, totalPages: Math.ceil(total / limit) } };
   }
 
-  async detail(liveId: string, userId: string | null = null) {
+  async detail(liveId: string, userId: string | null = null, admin = false) {
     const live = await this.prisma.live.findUnique({
       where: { id: liveId },
       include: { ...LIVE_LIST_INCLUDE, products: { include: CATALOG_INCLUDE } },
     });
     if (!live) throw new NotFoundException(MSG_LIVE_NOT_FOUND);
     const isOwner = !!userId && live.seller.userId === userId;
+    if (!isOwner && !admin) await assertStoreVisible(this.prisma, live.sellerId);
     return {
       ...this.listView(live, await this.flags([live], userId)),
       isOwner,
@@ -532,7 +535,7 @@ export class LivesService {
         where: {
           status: upcoming ? 'SCHEDULED' : 'LIVE',
           ...(upcoming ? { scheduledAt: { gte: now, lt: new Date(now.getTime() + 86_400_000) } } : {}),
-          seller: { ...PUBLIC_SELLER, ...(userId ? { userId: { not: userId } } : {}) },
+          seller: { ...PUBLIC_SELLER, ...await sellingStoresWhere(this.prisma), ...(userId ? { userId: { not: userId } } : {}) },
         },
         include: {
           ...LIVE_LIST_INCLUDE,

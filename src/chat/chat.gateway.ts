@@ -10,10 +10,11 @@ import {
   OnGatewayDisconnect,
   OnGatewayInit,
 } from '@nestjs/websockets';
-import { UsePipes, ValidationPipe, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
+import { ForbiddenException, UsePipes, ValidationPipe, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { RealtimeHub, userRoom } from '../common/realtime/realtime-hub.service';
 import { Server, Socket } from 'socket.io';
 import { ChatService } from './chat.service';
+import { STORE_PAUSED } from '../plans/store-availability';
 import { JoinChatDto } from './dto/join-chat.dto';
 import { SendMessageDto } from './dto/send-message.dto';
 import { JwtService } from '@nestjs/jwt';
@@ -276,6 +277,13 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
         client.disconnect();
       }
     } catch (e) {
+      if (e instanceof ForbiddenException) {
+        const response = e.getResponse();
+        if (typeof response === 'object' && 'code' in response && response.code === STORE_PAUSED) {
+          client.emit('error', response);
+          return;
+        }
+      }
       client.emit('error', 'No tienes acceso a este chat');
     }
   }

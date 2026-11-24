@@ -1,3 +1,5 @@
+import { resolveSellerTerms } from '../plans/commission.util';
+import { assertStoreActive, sellingStoresWhere } from '../plans/store-availability';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import {
@@ -175,6 +177,7 @@ export class FeaturedService {
     const seller = await this.prisma.sellerProfile.findUnique({ where: { userId } });
     if (!seller || seller.deletedAt) throw new ForbiddenException('Solo el dueño de la tienda puede comprar destacados');
 
+    await assertStoreActive(this.prisma, seller.id);
     let productId: string | null = null;
     if (dto.target === FeaturedTarget.PRODUCT) {
       const product = await this.prisma.product.findUnique({ where: { id: dto.productId! } });
@@ -281,9 +284,10 @@ export class FeaturedService {
           startsAt = now;
           endsAt = new Date(now.getTime() + placement.days * DAY_MS);
         }
+        const { canSell } = await resolveSellerTerms(tx, placement.sellerId);
         await tx.featuredPlacement.update({
           where: { id: placement.id },
-          data: { status: startsAt <= now ? PlacementStatus.ACTIVE : PlacementStatus.SCHEDULED, startsAt, endsAt },
+          data: { status: canSell && startsAt <= now ? PlacementStatus.ACTIVE : PlacementStatus.SCHEDULED, startsAt, endsAt },
         });
         await tx.paymentLog.create({
           data: {
@@ -345,9 +349,10 @@ export class FeaturedService {
         });
         if (claim.count === 0) throw new Error('NOT_EXPIRED');
 
+        const { canSell } = await resolveSellerTerms(tx, placement.sellerId);
         await tx.featuredPlacement.update({
           where: { id: placement.id },
-          data: { status: startsAt <= now ? PlacementStatus.ACTIVE : PlacementStatus.SCHEDULED, startsAt, endsAt },
+          data: { status: canSell && startsAt <= now ? PlacementStatus.ACTIVE : PlacementStatus.SCHEDULED, startsAt, endsAt },
         });
         await tx.paymentLog.create({
           data: {
@@ -503,6 +508,7 @@ export class FeaturedService {
         status: PlacementStatus.ACTIVE,
         startsAt: { lte: now },
         endsAt: { gt: now },
+        seller: { deletedAt: null, ...await sellingStoresWhere(this.prisma) },
         ...(department ? { rate: { OR: [{ department }, { department: null }] } } : {}),
       },
       select: { id: true, sellerId: true, productId: true, endsAt: true },
@@ -516,7 +522,7 @@ export class FeaturedService {
   async rotateStatuses() {
     const now = new Date();
     const activated = await this.prisma.featuredPlacement.updateMany({
-      where: { status: PlacementStatus.SCHEDULED, startsAt: { lte: now } },
+      where: { status: PlacementStatus.SCHEDULED, startsAt: { lte: now }, endsAt: { gt: now }, seller: { ...await sellingStoresWhere(this.prisma) } },
       data: { status: PlacementStatus.ACTIVE },
     });
     const expired = await this.prisma.featuredPlacement.updateMany({

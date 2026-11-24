@@ -16,6 +16,7 @@ function setup(over: { primaryKey?: string | null; notFound?: boolean; addStatus
     updateSettings: jest.fn(() => task()),
     deleteAllDocuments: jest.fn(() => task()),
     addDocuments: jest.fn(() => task(over.addStatus ?? 'succeeded', over.addStatus === 'failed' ? 'index_primary_key_multiple_candidates_found' : undefined)),
+    deleteDocuments: jest.fn(() => task()),
     deleteDocument: jest.fn().mockResolvedValue({}),
     updateDocuments: jest.fn().mockResolvedValue({}),
     getStats: jest.fn().mockResolvedValue({ numberOfDocuments: 2, isIndexing: false }),
@@ -27,6 +28,10 @@ function setup(over: { primaryKey?: string | null; notFound?: boolean; addStatus
     deleteIndex: jest.fn(() => task()),
   };
   const prisma: any = {
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+    subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
+    sellerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'store' }) },
     product: {
       findMany: jest.fn().mockResolvedValueOnce([
         { id: 'p1', title: 'Falda', description: 'd', price: '10', department: 'LA_PAZ', city: 'La Paz', subcategoryId: 's', sellerId: 'v', publishedAt: null, viewCount: 0, subcategory: { categoryId: 'c', name: 'Faldas', category: { name: 'Ropa' } }, seller: { storeName: 'Moda' } },
@@ -68,6 +73,24 @@ describe('MeiliSearchService (fallo B1: índice sin clave primaria)', () => {
   it('reindexAll lanza si Meili rechaza los documentos (antes fallaba en silencio)', async () => {
     const { service } = setup({ addStatus: 'failed' });
     await expect(service.reindexAll()).rejects.toThrow('index_primary_key_multiple_candidates_found');
+  });
+
+  it('retira los documentos de una tienda pausada y los repone al reactivarse', async () => {
+    const { service, index, prisma } = setup();
+    prisma.subscriptionPlan.findFirst.mockResolvedValue({ canSell: false });
+    await service.syncStore('v');
+    expect(index.deleteDocuments).toHaveBeenCalledWith({ filter: 'sellerId = "v"' });
+    expect(index.addDocuments).not.toHaveBeenCalled();
+
+    prisma.subscriptionPlan.findFirst.mockResolvedValue({ canSell: true });
+    await service.syncStore('v');
+    expect(prisma.product.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { sellerId: 'v', status: 'ACTIVE', deletedAt: null },
+    }));
+    expect(index.addDocuments).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ id: 'p1', sellerId: 'v' })]),
+      { primaryKey: 'id' },
+    );
   });
 
   it('search devuelve null si Meili falla (el llamador usa Postgres)', async () => {

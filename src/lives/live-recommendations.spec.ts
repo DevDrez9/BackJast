@@ -45,7 +45,7 @@ describe('recomendaciones v2', () => {
   });
 
   it('filtra tiendas inactivas, eliminadas y la propia; conserva intereses de invitados', async () => {
-    const prisma = { live: { findMany: jest.fn().mockResolvedValue([]) } };
+    const prisma = { $queryRaw: jest.fn().mockResolvedValue([]), live: { findMany: jest.fn().mockResolvedValue([]) } };
     const redis = { getJson: jest.fn().mockResolvedValue({ searches: [], categories: [], following: [], reminders: [], affinity: [] }) };
     const service = new LivesService(prisma as never, {} as never, redis as never);
     await service.recommended('buyer', { section: 'upcoming' });

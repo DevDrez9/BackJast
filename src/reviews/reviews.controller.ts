@@ -1,3 +1,4 @@
+import { OptionalJwtAuthGuard } from '../lives/optional-jwt.guard';
 import { Controller, Post, Get, Patch, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ReviewsService } from './reviews.service';
 import { CreateReviewDto } from './dto/create-review.dto';
@@ -52,6 +53,7 @@ export class ReviewsController {
   }
 
   @Get('product/:productId')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiEndpoint({
     summary: 'Reseñas de un producto + promedio',
     errors: { 404: 'Producto no encontrado' },
@@ -63,11 +65,13 @@ export class ReviewsController {
     @Param('productId') productId: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentUser() user?: { roles: Role[] },
   ) {
-    return this.reviewsService.getProductReviews(productId, Number(page) || 1, Number(limit) || 20);
+    return this.reviewsService.getProductReviews(productId, Number(page) || 1, Number(limit) || 20, user?.roles?.includes(Role.ADMIN));
   }
 
   @Get('seller/:sellerId')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiEndpoint({
     summary: 'Reseñas de una tienda (vendedor) + promedio',
     description: '`sellerId` = SellerProfile.id.',
@@ -80,8 +84,9 @@ export class ReviewsController {
     @Param('sellerId') sellerId: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @CurrentUser() user?: { roles: Role[] },
   ) {
-    return this.reviewsService.getSellerReviews(sellerId, Number(page) || 1, Number(limit) || 20);
+    return this.reviewsService.getSellerReviews(sellerId, Number(page) || 1, Number(limit) || 20, user?.roles?.includes(Role.ADMIN));
   }
 
   @Get('mine')

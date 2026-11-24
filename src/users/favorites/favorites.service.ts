@@ -1,3 +1,4 @@
+import { assertStoreVisible, sellingStoresWhere } from '../../plans/store-availability';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { productCardSelect, toProductCard, loadSellerRatings, ProductCardRow } from '../../products/product-card';
@@ -26,7 +27,7 @@ export class FavoritesService {
 
   async list(userId: string) {
     const rows = await this.prisma.favorite.findMany({
-      where: { userId, product: { deletedAt: null } },
+      where: { userId, product: { deletedAt: null, seller: { ...await sellingStoresWhere(this.prisma) } } },
       orderBy: { createdAt: 'desc' },
       take: MAX_FAVORITES,
       select: { id: true, productId: true, createdAt: true, product: { select: this.productSelect() } },
@@ -36,7 +37,7 @@ export class FavoritesService {
 
   async ids(userId: string) {
     const rows = await this.prisma.favorite.findMany({
-      where: { userId, product: { deletedAt: null } },
+      where: { userId, product: { deletedAt: null, seller: { ...await sellingStoresWhere(this.prisma) } } },
       orderBy: { createdAt: 'desc' },
       select: { productId: true },
       take: MAX_FAVORITES,
@@ -46,8 +47,9 @@ export class FavoritesService {
 
   /** Agrega un favorito. Idempotente: si ya estaba, lo devuelve igual. */
   async add(userId: string, productId: string) {
-    const product = await this.prisma.product.findUnique({ where: { id: productId }, select: { id: true, deletedAt: true } });
+    const product = await this.prisma.product.findUnique({ where: { id: productId }, select: { id: true, deletedAt: true, sellerId: true } });
     if (!product || product.deletedAt) throw new NotFoundException('Producto no encontrado');
+    await assertStoreVisible(this.prisma, product.sellerId);
     const count = await this.prisma.favorite.count({ where: { userId } });
     const existing = await this.prisma.favorite.findUnique({ where: { userId_productId: { userId, productId } } });
     if (!existing && count >= MAX_FAVORITES) throw new BadRequestException(`Máximo ${MAX_FAVORITES} favoritos`);
@@ -70,7 +72,7 @@ export class FavoritesService {
     const unique = [...new Set(productIds)];
     if (unique.length) {
       const existing = await this.prisma.product.findMany({
-        where: { id: { in: unique }, deletedAt: null },
+        where: { id: { in: unique }, deletedAt: null, seller: { ...await sellingStoresWhere(this.prisma) } },
         select: { id: true },
       });
       const current = await this.prisma.favorite.count({ where: { userId } });

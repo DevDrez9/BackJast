@@ -193,7 +193,7 @@ export class LivesController {
     errors: { 404: 'Live no encontrado' },
   })
   detail(@CurrentUser() user: any, @Param('id', uuid) id: string) {
-    return this.lives.detail(id, userIdOf(user));
+    return this.lives.detail(id, userIdOf(user), user?.roles?.includes(Role.ADMIN));
   }
 
   @Patch(':id')

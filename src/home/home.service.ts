@@ -1,3 +1,6 @@
+import { HOME_CATALOG_VERSION } from '../products/product-cache.service';
+import { createHash } from 'crypto';
+import { pausedStores } from '../plans/store-availability';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
@@ -56,7 +59,10 @@ export class HomeService {
   async getFeatured(query: HomeFeaturedQueryDto) {
     const type = query.type ?? 'products';
     const limit = query.limit ?? 12;
-    const key = `home:featured:${type}:${query.department ?? ''}:${normalizeCity(query.city)}:${limit}`;
+    const pausedIds = (await pausedStores(this.prisma)).map(({ id }) => id).sort();
+    const availabilityKey = createHash('sha256').update(JSON.stringify(pausedIds)).digest('hex');
+    const version = await this.cache?.get<string>(HOME_CATALOG_VERSION).catch(() => undefined);
+    const key = `home:featured:${type}:${query.department ?? ''}:${normalizeCity(query.city)}:${limit}:${availabilityKey}:${version ?? ''}`;
     try {
       const cached = (await this.cache?.get(key)) as { type: string; items: any[] } | undefined;
       // N2 del 19-11: la portada se cachea 5 min; una tienda que llegó a su

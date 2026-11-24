@@ -53,6 +53,6 @@ describe('StoresController', () => {
 
   it('should call getCatalog', async () => {
     await controller.getCatalog('seller1', { groupBy: 'day' });
-    expect(service.getCatalog).toHaveBeenCalledWith('seller1', { groupBy: 'day' });
+    expect(service.getCatalog).toHaveBeenCalledWith('seller1', { groupBy: 'day' }, undefined);
   });
 });

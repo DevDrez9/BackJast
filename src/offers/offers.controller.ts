@@ -53,7 +53,7 @@ export class OffersController {
   })
   @ApiOkResponse({ type: OfferEntity, description: 'La oferta, o body vacío si no hay ninguna activa' })
   getActiveOffer(@Param('id') id: string) {
-    return this.offersService.getActiveOfferForProduct(id);
+    return this.offersService.getActiveOfferForProduct(id, true);
   }
 
   @Get('mine')

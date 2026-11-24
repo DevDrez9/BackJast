@@ -1,3 +1,5 @@
+import { resolveSellerTerms } from '../plans/commission.util';
+import { assertStoreActive, assertStoreVisible } from '../plans/store-availability';
 import { activeChatStage, findActiveChat } from './active-chat';
 import { activeSaleOffer, saleOfferInclude, saleOfferView } from './sale-offer.view';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
@@ -137,6 +139,7 @@ export class ChatService {
     const key = { buyerId: buyerProfile.id, sellerId: product.sellerId, productId: product.id };
     const greeting = this.filterContent(this.sanitizeContent(product.chatGreeting ?? ''));
     return this.withActiveChatRetry(async (tx) => {
+      await assertStoreVisible(tx, product.sellerId);
       const existing = await findActiveChat(tx, key);
       if (existing) return { ...existing, isNew: false, autoReply: null };
 
@@ -215,7 +218,7 @@ export class ChatService {
         },
       },
     });
-    if (!product) return null;
+    if (!product || !(await resolveSellerTerms(tx, product.sellerId)).canSell) return null;
 
     let delivery: { city: string; total: string; isIntercity: boolean; estimatedDays: number; priorityTotal: string | null } | null = null;
     const address = await this.prisma.buyerAddress.findFirst({
@@ -276,6 +279,18 @@ export class ChatService {
     const participant = await this.resolveParticipant(session, senderId);
     if (!participant) {
       throw new BadRequestException('No tienes acceso a esta sesión');
+    }
+
+    if (participant !== 'BUYER') {
+      const paidOrder = session.orderId && await this.prisma.orderTicket.findFirst({
+        where: {
+          id: session.orderId, deletedAt: null, buyerId: session.buyerId,
+          product: { sellerId: session.sellerId },
+          paymentStatus: { in: ['HELD_IN_ESCROW', 'PROCESSING_PAYOUT', 'DISPUTED', 'RELEASED_TO_SELLER'] },
+        },
+        select: { id: true },
+      });
+      if (!paidOrder) await assertStoreActive(this.prisma, session.sellerId);
     }
 
     const content = this.sanitizeContent(rawContent) || (location ? 'Ubicación compartida' : '');

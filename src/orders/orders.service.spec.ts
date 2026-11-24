@@ -351,6 +351,13 @@ describe('OrdersService (QR único + escrow)', () => {
         expect(summaryOnly.inEscrow).toBe('714.20');
       });
 
+      it('permite listar ventas de una tienda pausada y bloquea el informe de totales', async () => {
+        prisma.sellerProfile.findUnique.mockResolvedValue({ id: 's1', deletedAt: null, plan: { ...PLAN_5.plan, canSell: false } });
+        prisma.subscriptionPlan.findFirst.mockResolvedValue({ ...PLAN_5.plan, canSell: false });
+        await expect(service.getSalesSummary('ownerUser')).rejects.toMatchObject({ status: 403, response: { code: 'STORE_PAUSED' } });
+        await expect(service.getSales('ownerUser', {})).resolves.toMatchObject({ data: expect.any(Array), summary: null });
+      });
+
       it('si el resumen falla, el listado sale igual con summary null', async () => {
         prisma.sellerProfile.findUnique.mockResolvedValue({ id: 's1', deletedAt: null });
         prisma.$queryRaw = jest.fn().mockRejectedValue(new Error('db caída'));

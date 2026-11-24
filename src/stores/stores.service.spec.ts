@@ -20,12 +20,13 @@ describe('StoresService', () => {
           provide: PrismaService,
           useValue: {
             warehouse: { findMany: jest.fn().mockResolvedValue([{ zone: 'LA_PAZ:la paz el alto', city: 'La Paz' }]) },
-            sellerProfile: { findUnique: jest.fn(), update: jest.fn(), findFirst: jest.fn() },
+            sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+            sellerProfile: { findUnique: jest.fn().mockImplementation(async ({ where }) => where.id ? { id: where.id } : null), update: jest.fn(), findFirst: jest.fn() },
             category: { findUnique: jest.fn() },
             subcategory: { findUnique: jest.fn() },
             review: { aggregate: jest.fn() },
             product: { count: jest.fn(), findMany: jest.fn() },
-            subscriptionPlan: { findUnique: jest.fn() },
+            subscriptionPlan: { findUnique: jest.fn(), findFirst: jest.fn().mockResolvedValue(null) },
             paymentLog: { create: jest.fn(), findFirst: jest.fn() }
           },
         },

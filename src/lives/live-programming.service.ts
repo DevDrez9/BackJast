@@ -1,3 +1,4 @@
+import { assertStoreVisible, sellingStoresWhere } from '../plans/store-availability';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectQueue, Process, Processor } from '@nestjs/bull';
 import { Cron } from '@nestjs/schedule';
@@ -69,8 +70,8 @@ export class LiveProgrammingService {
     return this.prisma.liveSchedule.findMany({ where: { sellerId: seller.id }, orderBy: { createdAt: 'desc' } });
   }
 
-  publicSchedules(sellerId: string) {
-    return this.prisma.liveSchedule.findMany({ where: { sellerId, isActive: true, seller: { deletedAt: null, user: { status: 'ACTIVE' } } } });
+  async publicSchedules(sellerId: string) {
+    return this.prisma.liveSchedule.findMany({ where: { sellerId, isActive: true, seller: { deletedAt: null, user: { status: 'ACTIVE' }, ...await sellingStoresWhere(this.prisma) } } });
   }
 
   private scheduleFields(dto: UpdateLiveScheduleDto, previous?: LiveSchedule) {
@@ -205,8 +206,9 @@ export class LiveProgrammingService {
   async remind(userId: string, liveId: string, enabled: boolean) {
     const live = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "Live" WHERE "id" = ${liveId} FOR UPDATE`;
-      const live = await tx.live.findUnique({ where: { id: liveId }, select: { scheduledAt: true, status: true } });
+      const live = await tx.live.findUnique({ where: { id: liveId }, select: { scheduledAt: true, status: true, sellerId: true } });
       if (!live) throw new NotFoundException('Live no encontrado');
+      if (enabled) await assertStoreVisible(tx, live.sellerId);
       if (live.status !== 'SCHEDULED') throw new BadRequestException('El live debe estar programado');
       if (enabled && !live.scheduledAt) throw new BadRequestException('El live aún no tiene fecha');
       if (enabled) await tx.liveReminder.createMany({ data: [{ liveId, userId }], skipDuplicates: true });

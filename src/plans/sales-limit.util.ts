@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { pausedStores } from './store-availability';
 import { resolveSellerTerms } from './commission.util';
 
 /**
@@ -52,27 +53,6 @@ export function salesLimitMessage(storeName: string | null) {
 
 async function compute(prisma: any): Promise<Map<string, SalesBlock>> {
   const out = new Map<string, SalesBlock>();
-  // 19-11: sin suscripción ACTIVE/GRACE y en un plan que no vende (canSell = false)
-  // → la tienda no vende. Misma regla que pickTerms (plan propio si tiene opción
-  // NONE; si no, el plan por defecto).
-  const noSub: Array<{ id: string; storeName: string | null }> = await prisma.$queryRaw`
-    SELECT s."id", s."storeName"
-    FROM "SellerProfile" s
-    WHERE s."deletedAt" IS NULL
-      AND NOT EXISTS (
-        SELECT 1 FROM "SellerSubscription" ss
-        WHERE ss."sellerId" = s."id" AND ss."status"::text IN ('ACTIVE', 'GRACE'))
-      AND COALESCE((
-        SELECT p."canSell" FROM "SubscriptionPlan" p
-        WHERE p."id" = CASE
-          WHEN EXISTS (SELECT 1 FROM "PlanOption" o WHERE o."planId" = s."subscriptionId" AND o."billingPeriod"::text = 'NONE' AND o."isActive")
-            THEN s."subscriptionId"
-          ELSE (SELECT d."id" FROM "SubscriptionPlan" d WHERE d."isDefault" AND d."deletedAt" IS NULL LIMIT 1)
-        END), true) = false`;
-  for (const row of noSub ?? []) {
-    out.set(row.id, { storeName: row.storeName, message: noSubscriptionMessage(row.storeName), reason: STORE_NO_SUBSCRIPTION });
-  }
-
   const min = await prisma.subscriptionPlan.aggregate({
     where: { deletedAt: null, salesLimitPerPeriod: { not: null } },
     _min: { salesLimitPerPeriod: true },
@@ -95,7 +75,6 @@ async function compute(prisma: any): Promise<Map<string, SalesBlock>> {
     const terms = await resolveSellerTerms(prisma, row.sellerId).catch(() => null);
     const limit = terms?.salesLimitPerPeriod ?? null;
     if (limit === null || row.n < limit) continue;
-    if (out.has(row.sellerId)) continue;
     const seller = await prisma.sellerProfile.findUnique({ where: { id: row.sellerId }, select: { storeName: true } });
     out.set(row.sellerId, { storeName: seller?.storeName ?? null, message: salesLimitMessage(seller?.storeName ?? null), reason: STORE_SALES_LIMIT });
   }
@@ -103,7 +82,7 @@ async function compute(prisma: any): Promise<Map<string, SalesBlock>> {
 }
 
 /** sellerId → bloqueo. Si la consulta falla devuelve un mapa vacío (el checkout valida igual). */
-export async function salesBlockedSellers(prisma: any): Promise<Map<string, SalesBlock>> {
+async function salesAtLimit(prisma: any): Promise<Map<string, SalesBlock>> {
   const ttl = Number(process.env.SALES_LIMIT_CACHE_MS ?? 60_000);
   if (cache && Date.now() - cache.at < ttl) return cache.value;
   if (!prisma?.$queryRaw || !prisma?.subscriptionPlan?.aggregate) return new Map();
@@ -122,6 +101,23 @@ export async function salesBlockedSellers(prisma: any): Promise<Map<string, Sale
       });
   }
   return inflight;
+}
+
+export async function salesBlockedSellers(prisma: any, currentPaused?: Awaited<ReturnType<typeof pausedStores>>): Promise<Map<string, SalesBlock>> {
+  if (!prisma?.$queryRaw) return new Map();
+  const [limited, paused] = await Promise.all([
+    salesAtLimit(prisma),
+    currentPaused ?? pausedStores(prisma).catch((err) => {
+      logger.warn(`No se pudo consultar tiendas pausadas: ${err?.message ?? err}`);
+      return [];
+    }),
+  ]);
+  const out = new Map(limited);
+  for (const row of paused ?? []) {
+    out.set(row.id, { storeName: row.storeName, message: noSubscriptionMessage(row.storeName), reason: STORE_NO_SUBSCRIPTION });
+  }
+
+  return out;
 }
 
 /** Campos `purchasable`/`unavailableReason`/`unavailableMessage` de un producto. */

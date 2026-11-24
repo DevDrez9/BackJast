@@ -1,3 +1,5 @@
+import { MeiliSearchService } from '../search/meili-search.service';
+import { ProductCacheService } from '../products/product-cache.service';
 import { Test } from '@nestjs/testing';
 import { PaymentProviderException } from '../payments/payment-provider.exception';
 import { Prisma } from '@prisma/client';
@@ -18,6 +20,8 @@ describe('SubscriptionsService', () => {
   let prisma: any;
   let intents: any;
   let notifications: any;
+  let search: { syncStore: jest.Mock };
+  let cache: { invalidateStore: jest.Mock };
 
   const option = (over: any = {}) => ({
     id: 'opt-pro-m',
@@ -57,12 +61,16 @@ describe('SubscriptionsService', () => {
       releaseUnpaid: jest.fn().mockResolvedValue(true),
     };
     notifications = { createNotification: jest.fn() };
+    search = { syncStore: jest.fn() };
+    cache = { invalidateStore: jest.fn() };
     const module = await Test.createTestingModule({
       providers: [
         SubscriptionsService,
         { provide: PrismaService, useValue: prisma },
         { provide: PaymentIntentsService, useValue: intents },
         { provide: NotificationsService, useValue: notifications },
+        { provide: MeiliSearchService, useValue: search },
+        { provide: ProductCacheService, useValue: cache },
       ],
     }).compile();
     service = module.get(SubscriptionsService);
@@ -133,6 +141,30 @@ describe('SubscriptionsService', () => {
     });
   });
 
+  it('sincroniza el catálogo al vencer la gracia y avisa que la tienda está pausada', async () => {
+    prisma.sellerSubscription.findUnique.mockResolvedValue({
+      id: 'sub', status: 'GRACE', sellerId: 's1', planId: 'pro', seller: { userId: 'u1' },
+    });
+    prisma.subscriptionPlan.findFirst.mockResolvedValue({ id: 'fallback', code: 'SIN_SUSCRIPCION', canSell: false });
+    await service.expire('sub');
+    expect(search.syncStore).toHaveBeenCalledWith('s1');
+    expect(cache.invalidateStore).toHaveBeenCalledWith('s1');
+    expect(notifications.createNotification.mock.calls[0][2]).toContain(
+      "Tu tienda está pausada: ya no aparece en Jast y no puedes vender ni hacer lives hasta que pagues tu plan desde 'Mi plan'.",
+    );
+  });
+
+  it('ignora un vencimiento obsoleto cuando la vigencia ya fue extendida', async () => {
+    const now = new Date('2026-11-24T12:00:00Z');
+    prisma.sellerSubscription.findUnique.mockResolvedValue({
+      id: 'sub', status: 'ACTIVE', currentPeriodEnd: new Date(now.getTime() + DAY),
+    });
+    await service.expire('sub', now);
+    expect(prisma.sellerSubscription.updateMany).not.toHaveBeenCalled();
+    expect(search.syncStore).not.toHaveBeenCalled();
+    expect(cache.invalidateStore).not.toHaveBeenCalled();
+  });
+
   describe('pago confirmado', () => {
     const intent = (over: any = {}) => ({ id: 'pi1', sellerId: 's1', subscriptionId: 'sub1', totalAmount: D(49), seller: { userId: 'u1' }, ...over });
 
@@ -150,6 +182,8 @@ describe('SubscriptionsService', () => {
         where: { sellerId: 's1', id: { not: 'sub1' }, status: { in: ['ACTIVE', 'GRACE'] } },
         data: expect.objectContaining({ status: 'CANCELLED' }),
       });
+      expect(search.syncStore).toHaveBeenCalledWith('s1');
+      expect(cache.invalidateStore).toHaveBeenCalledWith('s1');
       const upd = prisma.sellerSubscription.update.mock.calls[0][0].data;
       expect(upd.status).toBe('ACTIVE');
       expect(upd.currentPeriodStart.getTime()).toBeGreaterThanOrEqual(before);
@@ -226,7 +260,7 @@ describe('SubscriptionsService', () => {
         .mockResolvedValueOnce([{ id: 'sub1', autoRenew: true, cancelAtPeriodEnd: false, scheduledPlanOptionId: null, priceSnapshot: D(49), seller: { userId: 'u1' } }])
         .mockResolvedValue([]);
       await service.runLifecycle(new Date());
-      expect(prisma.sellerSubscription.updateMany).toHaveBeenCalledWith({ where: { id: 'sub1', status: 'ACTIVE' }, data: expect.objectContaining({ status: 'GRACE' }) });
+      expect(prisma.sellerSubscription.updateMany).toHaveBeenCalledWith({ where: expect.objectContaining({ id: 'sub1', status: 'ACTIVE' }), data: expect.objectContaining({ status: 'GRACE' }) });
       expect(notifications.createNotification).toHaveBeenCalledWith('u1', 'Renueva tu plan', expect.any(String), 'PAYMENT', expect.any(String));
     });
 
@@ -237,7 +271,7 @@ describe('SubscriptionsService', () => {
       prisma.sellerSubscription.findUnique.mockResolvedValue({ id: 'sub1', sellerId: 's1', planId: 'pro', status: 'ACTIVE', scheduledPlanOption: null, seller: { userId: 'u1' } });
       prisma.subscriptionPlan.findUnique.mockResolvedValue({ fallbackPlanId: 'basico' });
       await service.runLifecycle(new Date());
-      expect(prisma.sellerSubscription.updateMany).toHaveBeenCalledWith({ where: { id: 'sub1', status: { in: ['ACTIVE', 'GRACE'] } }, data: { status: 'EXPIRED', graceEndsAt: null } });
+      expect(prisma.sellerSubscription.updateMany).toHaveBeenCalledWith({ where: expect.objectContaining({ id: 'sub1', status: 'ACTIVE' }), data: { status: 'EXPIRED', graceEndsAt: null } });
       expect(prisma.sellerProfile.update).toHaveBeenCalledWith({ where: { id: 's1' }, data: { planId: 'basico' } });
     });
 

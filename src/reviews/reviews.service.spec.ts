@@ -11,6 +11,8 @@ describe('ReviewsService', () => {
 
   beforeEach(async () => {
     prisma = {
+      sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
       buyerProfile: { findUnique: jest.fn() },
       orderTicket: { findUnique: jest.fn() },
       review: {
@@ -178,7 +180,8 @@ describe('ReviewsService', () => {
     });
 
     it('devuelve items + rating promedio, excluyendo reseñas ocultas', async () => {
-      prisma.product.findUnique.mockResolvedValue({ id: 'prod1' });
+      prisma.product.findUnique.mockResolvedValue({ id: 'prod1', sellerId: 'seller1' });
+      prisma.sellerProfile.findUnique.mockResolvedValue({ id: 'seller1' });
       prisma.review.findMany.mockResolvedValue([
         { id: 'r1', rating: 5, buyer: { user: { email: 'daniela.rojas@gmail.com', displayName: null, profilePictureUrl: null } } },
       ]);
@@ -203,7 +206,8 @@ describe('ReviewsService', () => {
     });
 
     it('limita "limit" a un máximo de 50 y usa 0 como promedio cuando no hay reseñas', async () => {
-      prisma.product.findUnique.mockResolvedValue({ id: 'prod1' });
+      prisma.product.findUnique.mockResolvedValue({ id: 'prod1', sellerId: 'seller1' });
+      prisma.sellerProfile.findUnique.mockResolvedValue({ id: 'seller1' });
       prisma.review.findMany.mockResolvedValue([]);
       prisma.review.aggregate.mockResolvedValue({ _avg: { rating: null }, _count: 0 });
 
@@ -212,6 +216,14 @@ describe('ReviewsService', () => {
       expect(prisma.review.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 50 }));
       expect(result.averageRating).toBe(0);
     });
+  });
+
+  it('oculta las reseñas públicas de una tienda pausada', async () => {
+    prisma.product.findUnique.mockResolvedValue({ id: 'prod1', sellerId: 'seller1' });
+    prisma.sellerProfile.findUnique.mockResolvedValue({ id: 'seller1', plan: { canSell: false } });
+    await expect(service.getProductReviews('prod1')).rejects.toMatchObject({ status: 404, response: { code: 'STORE_PAUSED' } });
+    await expect(service.getSellerReviews('seller1')).rejects.toMatchObject({ status: 404, response: { code: 'STORE_PAUSED' } });
+    expect(prisma.review.findMany).not.toHaveBeenCalled();
   });
 
   describe('getSellerReviews', () => {

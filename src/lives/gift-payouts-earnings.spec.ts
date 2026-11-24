@@ -11,6 +11,8 @@ describe('GiftPayoutsService earnings', () => {
     coinsTotal: 10,
   });
   const prisma = {
+    sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+    subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
     sellerProfile: { findUnique: jest.fn() },
     liveGift: { findMany: jest.fn(), groupBy: jest.fn() },
     liveGiftPayout: { groupBy: jest.fn(), findMany: jest.fn() },

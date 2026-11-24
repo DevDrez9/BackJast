@@ -1,3 +1,4 @@
+import { assertStoreActive } from '../plans/store-availability';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Message, Prisma } from '@prisma/client';
@@ -49,6 +50,7 @@ export class SaleOffersService {
 
   async create(sessionId: string, userId: string, { quantity, variantId, size }: CreateSaleOfferDto) {
     const session = await this.session(sessionId, userId, true);
+    await assertStoreActive(this.prisma, session.sellerId);
     const [ttl, tiers] = await Promise.all([
       readSetting(this.prisma, settingKeys.saleOfferTtlHours), readServiceFeeTiers(this.prisma),
     ]);

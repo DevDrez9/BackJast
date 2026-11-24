@@ -13,6 +13,10 @@ const live = {
 
 it('scope following requiere sesión y devuelve flags, portada y contador', async () => {
   const prisma = {
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+    subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
+    sellerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'store' }) },
     live: { findMany: jest.fn().mockResolvedValue([live]), count: jest.fn().mockResolvedValue(1) },
     storeFollow: { findMany: jest.fn().mockResolvedValue([{ sellerId: 'store' }]) },
     liveReminder: { findMany: jest.fn().mockResolvedValue([{ liveId: 'live' }]) },
@@ -28,7 +32,7 @@ it('scope following requiere sesión y devuelve flags, portada y contador', asyn
 });
 
 it('expone el stock reservado en el catálogo y usa precio especial solo durante el live', async () => {
-  const prisma = { live: { findUnique: jest.fn().mockResolvedValueOnce(live).mockResolvedValueOnce({ ...live, status: 'SCHEDULED' }) } };
+  const prisma = { $queryRaw: jest.fn().mockResolvedValue([]), sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) }, subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) }, sellerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'store' }) }, live: { findUnique: jest.fn().mockResolvedValueOnce(live).mockResolvedValueOnce({ ...live, status: 'SCHEDULED' }) } };
   const service = new LivesService(prisma as never, {} as never);
   const onAir = await service.detail('live');
   const scheduled = await service.detail('live');
@@ -40,6 +44,10 @@ it('expone el stock reservado en el catálogo y usa precio especial solo durante
 it('registra viewer.left con máximo atómico, deduplicación e invalidación de señales', async () => {
   let watchedSec = 0;
   const prisma = {
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+    subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
+    sellerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'store' }) },
     live: { findUnique: jest.fn().mockResolvedValue(live) },
     $executeRaw: jest.fn((sql: TemplateStringsArray, _id: string, _liveId: string, incoming: number) => {
       expect(sql.join(' ')).toContain('ON CONFLICT ("userId", "liveId") DO UPDATE');

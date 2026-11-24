@@ -1,3 +1,4 @@
+import { assertStoreVisible } from '../plans/store-availability';
 import { Injectable, Logger, NotFoundException, OnModuleDestroy, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma, ViewTarget } from '@prisma/client';
@@ -76,6 +77,7 @@ export class AnalyticsService implements OnModuleDestroy {
 
   async recordView(type: ViewTarget, id: string, viewer: Viewer): Promise<{ counted: boolean }> {
     const sellerId = await this.targetSellerId(type, id);
+    await assertStoreVisible(this.prisma, sellerId);
 
     if (viewer.userId) {
       const store = await findStoreForUser(this.prisma, viewer.userId);

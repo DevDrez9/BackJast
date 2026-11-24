@@ -32,10 +32,10 @@ describe('límite de ventas en el catálogo (BN1)', () => {
     expect(blocked.get('lleno')!.message).toContain('Bijou Plus');
   });
 
-  it('usa caché: dos listados seguidos hacen una sola consulta', async () => {
+  it('consulta las pausas en cada listado y reutiliza el conteo de ventas', async () => {
     await salesBlockedSellers(prisma);
     await salesBlockedSellers(prisma);
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2); // sin suscripción + ventas, una sola vez
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(3); // sin suscripción + ventas, una sola vez
   });
 
   it('19-11: la tienda sin suscripción (plan que no vende) queda bloqueada con su motivo', async () => {

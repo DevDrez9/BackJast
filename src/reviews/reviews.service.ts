@@ -1,3 +1,4 @@
+import { assertStoreVisible } from '../plans/store-availability';
 import { Injectable, BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { resolveDisplayName } from '../users/display-name.util';
 import { PrismaService } from '../prisma/prisma.service';
@@ -110,9 +111,10 @@ export class ReviewsService {
    * resumen de rating (promedio + total) calculado al vuelo con Prisma
    * `aggregate` — no depende de ningún campo cacheado en `Product`.
    */
-  async getProductReviews(productId: string, page = 1, limit = 20) {
+  async getProductReviews(productId: string, page = 1, limit = 20, admin = false) {
     const product = await this.prisma.product.findUnique({ where: { id: productId } });
     if (!product) throw new NotFoundException('Producto no encontrado');
+    if (!admin) await assertStoreVisible(this.prisma, product.sellerId);
 
     const take = Math.min(Math.max(limit || 20, 1), 50);
     const skip = Math.max(page - 1, 0) * take;
@@ -149,9 +151,10 @@ export class ReviewsService {
   /**
    * Reseñas públicas recibidas por un vendedor, más el resumen de rating.
    */
-  async getSellerReviews(sellerId: string, page = 1, limit = 20) {
+  async getSellerReviews(sellerId: string, page = 1, limit = 20, admin = false) {
     const seller = await this.prisma.sellerProfile.findUnique({ where: { id: sellerId } });
     if (!seller) throw new NotFoundException('Vendedor no encontrado');
+    if (!admin) await assertStoreVisible(this.prisma, sellerId);
 
     const take = Math.min(Math.max(limit || 20, 1), 50);
     const skip = Math.max(page - 1, 0) * take;

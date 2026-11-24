@@ -42,7 +42,7 @@ describe('ProductsController', () => {
 
   it('should call getProductById on service', () => {
     controller.getProductById('1');
-    expect(service.getProductById).toHaveBeenCalledWith('1');
+    expect(service.getProductById).toHaveBeenCalledWith('1', undefined);
   });
 
   it('should call createProduct on service', () => {

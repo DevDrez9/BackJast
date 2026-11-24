@@ -1,3 +1,4 @@
+import { assertStoreActive } from '../plans/store-availability';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { FeaturedCreditStatus, FeaturedTarget, PlacementStatus, Prisma, ProductStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -121,6 +122,7 @@ export class FeaturedCreditsService {
   async redeem(userId: string, creditId: string, dto: RedeemCreditDto) {
     const seller = await this.prisma.sellerProfile.findUnique({ where: { userId } });
     if (!seller || seller.deletedAt) throw new ForbiddenException('Solo el dueño de la tienda puede canjear premios');
+    await assertStoreActive(this.prisma, seller.id);
     const credit = await this.prisma.featuredCredit.findUnique({ where: { id: creditId } });
     if (!credit || credit.sellerId !== seller.id) throw new NotFoundException('Premio no encontrado');
     if (credit.status !== FeaturedCreditStatus.AVAILABLE) throw new BadRequestException('Este premio ya se usó');

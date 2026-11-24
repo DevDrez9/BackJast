@@ -1,3 +1,4 @@
+import { assertStoreActive } from '../plans/store-availability';
 import { PaymentProviderException } from '../payments/payment-provider.exception';
 import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { GiftPayoutStatus, Prisma } from '@prisma/client';
@@ -210,6 +211,7 @@ export class GiftPayoutsService {
   async earnings(userId: string) {
     const seller = await this.prisma.sellerProfile.findUnique({ where: { userId }, select: { id: true, accountNumber: true } });
     if (!seller) throw new NotFoundException('Tienda no encontrada');
+    await assertStoreActive(this.prisma, seller.id);
     const [unpaid, byStatus, recent, sales, minimumBs, giftsByLive] = await Promise.all([
       this.prisma.liveGift.findMany({
         where: { sellerId: seller.id, payoutId: null },

@@ -17,6 +17,9 @@ describe('FeaturedService', () => {
 
   beforeEach(async () => {
     prisma = {
+      sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
       sellerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 's1', userId: 'owner', department: 'LA_PAZ', deletedAt: null }) },
       product: { findUnique: jest.fn().mockResolvedValue({ id: 'p1', sellerId: 's1', status: 'ACTIVE', deletedAt: null }) },
       featuredRate: { findMany: jest.fn().mockResolvedValue([rate]), findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },

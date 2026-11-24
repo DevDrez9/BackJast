@@ -19,6 +19,7 @@ describe('FeaturedCreditsService (destacado cada N ventas)', () => {
   beforeEach(() => {
     progress = 0;
     prisma = {
+      subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
       orderTicket: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findUnique: jest.fn().mockResolvedValue(sellerWith(100)),

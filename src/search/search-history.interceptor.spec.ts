@@ -1,4 +1,3 @@
-import { CacheInterceptor } from '@nestjs/cache-manager';
 import { type ExecutionContext } from '@nestjs/common';
 import { INTERCEPTORS_METADATA } from '@nestjs/common/constants';
 import { firstValueFrom, of } from 'rxjs';
@@ -16,22 +15,19 @@ describe('SearchHistoryInterceptor', () => {
     }),
   } as unknown as ExecutionContext;
 
-  it.each([false, true])('registra antes de la caché (acierto: %s)', async (hit) => {
+  it('registra antes de consultar el catálogo', async () => {
     expect(Reflect.getMetadata(INTERCEPTORS_METADATA, ProductsController.prototype.searchProducts))
-      .toEqual([SearchHistoryInterceptor, CacheInterceptor]);
+      .toEqual([SearchHistoryInterceptor]);
 
     const record = jest.fn();
     const interceptor = new SearchHistoryInterceptor({ record } as unknown as SearchHistoryService);
-    const handler = { handle: jest.fn(() => of('consulta')) };
-    const cache = {
+    const handler = {
       handle: () => {
         expect(record).toHaveBeenCalledWith('buyer', 'pelota', 'category', 'subcategory');
-        return hit ? of('caché') : handler.handle();
+        return of('consulta');
       },
     };
-
-    await expect(firstValueFrom(interceptor.intercept(context, cache))).resolves.toBe(hit ? 'caché' : 'consulta');
-    expect(handler.handle).toHaveBeenCalledTimes(hit ? 0 : 1);
+    await expect(firstValueFrom(interceptor.intercept(context, handler))).resolves.toBe('consulta');
   });
 
   it('deja pasar la búsqueda si record lanza o rechaza', async () => {

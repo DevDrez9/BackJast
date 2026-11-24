@@ -41,17 +41,17 @@ describe('ReviewsController', () => {
 
   it('should call getProductReviews on service with pagination por defecto', () => {
     controller.getProductReviews('prod1', undefined, undefined);
-    expect(service.getProductReviews).toHaveBeenCalledWith('prod1', 1, 20);
+    expect(service.getProductReviews).toHaveBeenCalledWith('prod1', 1, 20, undefined);
   });
 
   it('should call getProductReviews on service parseando la paginación dada', () => {
     controller.getProductReviews('prod1', '2', '10');
-    expect(service.getProductReviews).toHaveBeenCalledWith('prod1', 2, 10);
+    expect(service.getProductReviews).toHaveBeenCalledWith('prod1', 2, 10, undefined);
   });
 
   it('should call getSellerReviews on service', () => {
     controller.getSellerReviews('seller1', '1', '20');
-    expect(service.getSellerReviews).toHaveBeenCalledWith('seller1', 1, 20);
+    expect(service.getSellerReviews).toHaveBeenCalledWith('seller1', 1, 20, undefined);
   });
 
   it('should call getMyReviews on service', () => {

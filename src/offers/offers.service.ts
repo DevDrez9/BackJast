@@ -1,3 +1,4 @@
+import { assertStoreActive, sellingStoresWhere } from '../plans/store-availability';
 import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateOfferDto } from './dto/create-offer.dto';
@@ -9,9 +10,10 @@ export class OffersService {
   constructor(private prisma: PrismaService) {}
 
   async createOffer(userId: string, dto: CreateOfferDto) {
-    if (!dto.endsAt && !dto.salesLimit) throw new BadRequestException('La oferta necesita al menos un límite.');
     const seller = await this.prisma.sellerProfile.findUnique({ where: { userId } });
     if (!seller) throw new NotFoundException('Seller not found');
+    await assertStoreActive(this.prisma, seller.id);
+    if (!dto.endsAt && !dto.salesLimit) throw new BadRequestException('La oferta necesita al menos un límite.');
     const product = await this.prisma.product.findUnique({ where: { id: dto.productId } });
     if (!product || product.sellerId !== seller.id) throw new BadRequestException('Producto no válido');
     if (product.status !== 'ACTIVE') throw new BadRequestException('Producto no activo');
@@ -62,10 +64,11 @@ export class OffersService {
     return this.prisma.offer.findMany({ where: { sellerId: seller.id } });
   }
 
-  async getActiveOfferForProduct(productId: string) {
+  async getActiveOfferForProduct(productId: string, publicOnly = false) {
     return this.prisma.offer.findFirst({
       where: {
         productId,
+        ...(publicOnly ? { seller: { deletedAt: null, ...await sellingStoresWhere(this.prisma) } } : {}),
         status: 'ACTIVE',
         OR: [
           { endsAt: null },

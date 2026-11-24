@@ -3,9 +3,9 @@ import { positiveNumber, readSetting, settingKeys } from '../config/app-settings
 import { resolveSellerTerms } from '../plans/commission.util';
 import { PrismaService } from '../prisma/prisma.service';
 
-export async function assertLiveEligibility(prisma: PrismaService, sellerId: string, followersCount: number, reconnecting = false) {
+export async function assertLiveEligibility(prisma: PrismaService, sellerId: string, followersCount: number) {
   const required = positiveNumber(await readSetting(prisma, settingKeys.liveMinFollowers), 50);
-  if (!reconnecting && !(await resolveSellerTerms(prisma, sellerId)).canSell) {
+  if (!(await resolveSellerTerms(prisma, sellerId)).canSell) {
     throw new ForbiddenException({
       code: 'SUBSCRIPTION_REQUIRED',
       message: 'Para hacer lives necesitas tu plan al día. Págalo desde "Mi plan".',

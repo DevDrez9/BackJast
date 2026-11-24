@@ -1,3 +1,4 @@
+import { assertStoreActive, assertStoreVisible, pausedStores } from '../plans/store-availability';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { assertProductPrices } from './max-price.util';
 import { assertSellerArea } from '../delivery/coverage.util';
@@ -104,13 +105,14 @@ export class ProductsService {
 
   async createProduct(userId: string, dto: CreateProductDto) {
     const { variants, ...fields } = dto;
-    await assertProductPrices(this.prisma, [dto.price, ...(variants ?? []).map(({ price }) => price)]);
     // 1. Obtener el perfil de vendedor y su plan
     const seller = await this.prisma.sellerProfile.findUnique({
       where: { userId },
       include: { plan: true, storeCategory: true }
     });
     if (!seller) throw new NotFoundException('Perfil de vendedor no encontrado');
+    await assertStoreActive(this.prisma, seller.id);
+    await assertProductPrices(this.prisma, [dto.price, ...(variants ?? []).map(({ price }) => price)]);
 
     if (seller.kycStatus !== 'APPROVED') {
       throw new BadRequestException('Debes tener el KYC aprobado antes de publicar productos.');
@@ -183,7 +185,7 @@ export class ProductsService {
    * palabra — así un índice vacío o desincronizado nunca deja la búsqueda en 0
    * (fallo B1). Si Postgres sí encuentra, se avisa al índice para que se revise.
    */
-  async searchProducts(query: SearchProductDto) {
+  async searchProducts(query: SearchProductDto, admin = false) {
     const page = query.page || 1;
     const limit = query.limit || 20;
     const view = query.view ?? 'card';
@@ -205,15 +207,16 @@ export class ProductsService {
     // N2 del 19-11: las tiendas que llegaron al límite de ventas de su plan no
     // salen en el catálogo ni en la búsqueda (igual que en destacados). En la
     // página de la tienda (?sellerId) siguen, con `purchasable: false`.
-    const blockedIds = query.sellerId ? [] : [...(await salesBlockedSellers(this.prisma)).keys()];
-    if (blockedIds.length) where.sellerId = { notIn: blockedIds };
+    const paused = admin ? [] : await pausedStores(this.prisma);
+    const blockedIds = query.sellerId ? paused.map(({ id }) => id) : [...(await salesBlockedSellers(this.prisma, paused)).keys()];
+    if (blockedIds.length) where.sellerId = { notIn: blockedIds, ...(query.sellerId ? { equals: query.sellerId } : {}) };
 
     // 1) MeiliSearch (el filtro por tienda y el cursor por id van siempre por Postgres)
     let meiliMissed = false;
     // N7 del 19-11: cualquier fallo del camino de MeiliSearch (también al armar las
     // tarjetas) cae a Postgres en vez de responder 500.
     try {
-      if (q && this.searchIndex?.enabled && !query.sellerId && !idCursor) {
+      if (!admin && q && this.searchIndex?.enabled && !query.sellerId && !idCursor) {
         const offset = cursorOffset ?? (page - 1) * limit;
         const hits = await this.searchIndex.search(q, {
           limit,
@@ -321,7 +324,7 @@ export class ProductsService {
     });
   }
 
-  async getProductById(id: string) {
+  async getProductById(id: string, admin = false) {
     const product = await this.prisma.product.findUnique({
       where: { id },
       include: {
@@ -338,7 +341,8 @@ export class ProductsService {
       },
     });
 
-    if (!product || product.status !== 'ACTIVE' || product.deletedAt !== null) {
+    if (product && !product.deletedAt && !admin) await assertStoreVisible(this.prisma, product.sellerId);
+    if (!product || (!admin && (product.status !== 'ACTIVE' || product.deletedAt !== null))) {
       throw new NotFoundException('Producto no encontrado o no disponible');
     }
 
@@ -364,6 +368,7 @@ export class ProductsService {
 
   async updateProduct(userId: string, productId: string, dto: UpdateProductDto) {
     const { seller, product } = await this.findOwnProduct(userId, productId);
+    await assertStoreActive(this.prisma, seller.id);
 
     const { variants, ...fields } = dto;
     await assertProductPrices(this.prisma, [dto.price, ...(variants ?? []).map(({ price }) => price)]);
@@ -468,6 +473,7 @@ export class ProductsService {
    */
   async updateProductStatus(userId: string, productId: string, status: 'ACTIVE' | 'PAUSED') {
     const { seller, product } = await this.findOwnProduct(userId, productId);
+    if (status === 'ACTIVE') await assertStoreActive(this.prisma, seller.id);
     if (product.status === 'BANNED') {
       throw new BadRequestException('Este producto fue bloqueado por la plataforma y no se puede reactivar');
     }

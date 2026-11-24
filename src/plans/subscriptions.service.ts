@@ -1,3 +1,6 @@
+import { MeiliSearchService } from '../search/meili-search.service';
+import { ProductCacheService } from '../products/product-cache.service';
+import { resetSalesLimitCache } from './sales-limit.util';
 import { PLAN_BENEFIT_SELECT, planBenefits } from './plan-benefits.util';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -60,7 +63,15 @@ export class SubscriptionsService {
     private readonly paymentIntents: PaymentIntentsService,
     private readonly notifications: NotificationsService,
     @Optional() private readonly realtime?: RealtimeHub,
+    @Optional() private readonly search?: MeiliSearchService,
+    @Optional() private readonly productCache?: ProductCacheService,
   ) {}
+
+  private async refreshCatalog(sellerId: string | null) {
+    if (!sellerId) return;
+    resetSalesLimitCache();
+    await Promise.all([this.search?.syncStore(sellerId), this.productCache?.invalidateStore(sellerId)]);
+  }
 
   private async notify(userId: string | null | undefined, title: string, message: string) {
     if (!userId) return;
@@ -164,6 +175,7 @@ export class SubscriptionsService {
 
     if (option.billingPeriod === BillingPeriod.NONE) {
       await this.prisma.sellerProfile.update({ where: { id: seller.id }, data: { planId: option.planId } });
+      await this.refreshCatalog(seller.id);
       return { message: `Ahora estás en el plan "${option.plan.name}"`, scheduled: false, payment: null };
     }
 
@@ -388,6 +400,7 @@ export class SubscriptionsService {
   /** Pago a tiempo (webhook o verificación manual). Idempotente. */
   async handlePaid(intentId: string, payment: SubscriptionPayment): Promise<'PAID' | 'NOT_AWAITING' | 'FAILED'> {
     let sellerUserId: string | null = null;
+    let sellerId: string | null = null;
     let summary: { planName: string; end: Date | null } | null = null;
     try {
       await this.prisma.$transaction(async (tx) => {
@@ -399,6 +412,7 @@ export class SubscriptionsService {
         const intent = await tx.paymentIntent.findUnique({ where: { id: intentId }, include: { seller: { select: { userId: true } } } });
         if (!intent) throw new Error('INTENT_NOT_FOUND');
         sellerUserId = intent.seller?.userId ?? null;
+        sellerId = intent.sellerId;
         summary = await this.applyPayment(tx, intent, payment);
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (err: any) {
@@ -407,6 +421,7 @@ export class SubscriptionsService {
       return 'FAILED';
     }
     const s = summary as { planName: string; end: Date | null } | null;
+    await this.refreshCatalog(sellerId);
     await this.notify(sellerUserId, 'Plan activado', `Tu plan "${s?.planName}" está vigente${s?.end ? ` hasta el ${s.end.toISOString().slice(0, 10)}` : ''}.`);
     await emitPaymentConfirmed(this.prisma, this.realtime, intentId);
     return 'PAID';
@@ -415,6 +430,7 @@ export class SubscriptionsService {
   /** Pago tardío de un QR de suscripción vencido: se aplica igual (no hay stock que perder). */
   async reviveExpired(intentId: string, payment: SubscriptionPayment): Promise<{ ok: boolean; reason?: string }> {
     let sellerUserId: string | null = null;
+    let sellerId: string | null = null;
     try {
       await this.prisma.$transaction(async (tx) => {
         const intent = await tx.paymentIntent.findUnique({ where: { id: intentId }, include: { seller: { select: { userId: true, deletedAt: true } } } });
@@ -426,6 +442,7 @@ export class SubscriptionsService {
         });
         if (claim.count === 0) throw new Error('NOT_EXPIRED');
         sellerUserId = intent.seller.userId;
+        sellerId = intent.sellerId;
         await this.applyPayment(tx, intent, payment);
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (err: any) {
@@ -433,6 +450,7 @@ export class SubscriptionsService {
       this.logger.error(`No se pudo recuperar el pago de suscripción vencido ${intentId}`, err);
       return { ok: false, reason: 'FAILED' };
     }
+    await this.refreshCatalog(sellerId);
     await this.notify(sellerUserId, 'Plan activado', 'Tu pago llegó después de vencer el QR, pero tu plan quedó activado.');
     await emitPaymentConfirmed(this.prisma, this.realtime, intentId);
     return { ok: true };
@@ -452,23 +470,34 @@ export class SubscriptionsService {
   async expire(subscriptionId: string, now = new Date()) {
     let userId: string | null = null;
     let message = '';
+    let sellerId: string | null = null;
+    let paused = false;
     await this.prisma.$transaction(async (tx) => {
       const sub = await tx.sellerSubscription.findUnique({
         where: { id: subscriptionId },
         include: { scheduledPlanOption: { include: { plan: true } }, seller: { select: { userId: true } } },
       });
       if (!sub || !COMMISSION_SUB_STATUSES.includes(sub.status)) return;
+      const deadline = sub.status === SubStatus.GRACE ? sub.graceEndsAt : sub.currentPeriodEnd;
+      if (deadline && deadline > now) return;
       const claim = await tx.sellerSubscription.updateMany({
-        where: { id: sub.id, status: { in: COMMISSION_SUB_STATUSES } },
+        where: {
+          id: sub.id,
+          status: sub.status,
+          currentPeriodEnd: sub.currentPeriodEnd,
+          graceEndsAt: sub.graceEndsAt,
+        },
         data: { status: SubStatus.EXPIRED, graceEndsAt: null },
       });
       if (claim.count === 0) return;
       userId = sub.seller.userId;
+      sellerId = sub.sellerId;
 
       const scheduled = sub.scheduledPlanOption;
       if (scheduled && scheduled.isActive && scheduled.billingPeriod === BillingPeriod.NONE) {
         await tx.sellerProfile.update({ where: { id: sub.sellerId }, data: { planId: scheduled.planId } });
         message = `Tu suscripción terminó y pasaste al plan "${scheduled.plan.name}".`;
+        paused = !(await resolveSellerTerms(tx, sub.sellerId)).canSell;
         return;
       }
       const target = await this.fallbackPlanId(tx, sub.planId);
@@ -488,9 +517,12 @@ export class SubscriptionsService {
         });
         message = `Tu suscripción terminó. Paga el plan "${scheduled.plan.name}" desde "Mi plan" para activarlo.`;
       } else {
-        message = 'Tu suscripción terminó y tu tienda pasó al plan sin suscripción (con su comisión).';
+        message = 'Tu suscripción terminó y tu tienda pasó al plan sin suscripción.';
       }
+      paused = !(await resolveSellerTerms(tx, sub.sellerId)).canSell;
     });
+    await this.refreshCatalog(sellerId);
+    if (paused) message += " Tu tienda está pausada: ya no aparece en Jast y no puedes vender ni hacer lives hasta que pagues tu plan desde 'Mi plan'.";
     if (userId) await this.notify(userId, 'Tu plan venció', message);
   }
 
@@ -514,7 +546,7 @@ export class SubscriptionsService {
         }
         const graceEndsAt = new Date(now.getTime() + SUBSCRIPTION_GRACE_DAYS * DAY_MS);
         const moved = await this.prisma.sellerSubscription.updateMany({
-          where: { id: sub.id, status: SubStatus.ACTIVE },
+          where: { id: sub.id, status: SubStatus.ACTIVE, currentPeriodEnd: { lte: now } },
           data: { status: SubStatus.GRACE, graceEndsAt },
         });
         if (moved.count) {
@@ -582,7 +614,10 @@ export class SubscriptionsService {
     const sellers = await this.prisma.sellerProfile.findMany({ where: { deletedAt: null }, select: { id: true } });
     let granted = 0;
     for (const s of sellers) {
-      if (await grantLaunchTrial(this.prisma, s.id, now).catch(() => null)) granted++;
+      if (await grantLaunchTrial(this.prisma, s.id, now).catch(() => null)) {
+        granted++;
+        await this.refreshCatalog(s.id);
+      }
     }
     let restarted = 0;
     if (restart) {
@@ -604,10 +639,12 @@ export class SubscriptionsService {
   /** Prueba gratis de una tienda nueva (la llama UsersService al crear el perfil de vendedor). */
   async trialForNewSeller(sellerId: string, now = new Date()) {
     if (!trialOpen(now)) return null;
-    return grantLaunchTrial(this.prisma, sellerId, now).catch((err) => {
+    const trial = await grantLaunchTrial(this.prisma, sellerId, now).catch((err) => {
       this.logger.error(`No se pudo dar la prueba gratis a la tienda ${sellerId}: ${(err as Error)?.message ?? err}`);
       return null;
     });
+    if (trial) await this.refreshCatalog(sellerId);
+    return trial;
   }
 
   async list(q: ListSubscriptionsQueryDto) {
@@ -650,6 +687,7 @@ export class SubscriptionsService {
         }),
         this.prisma.sellerProfile.update({ where: { id: sellerId }, data: { planId: option.planId } }),
       ]);
+      await this.refreshCatalog(sellerId);
       return { message: `La tienda pasó al plan "${option.plan.name}"`, payment: null };
     }
 
@@ -684,6 +722,7 @@ export class SubscriptionsService {
         include: SUB_INCLUDE,
       });
     });
+    await this.refreshCatalog(sellerId);
     await this.notify(seller.userId, 'Plan asignado', `Se te asignó el plan "${option.plan.name}"${end ? ` hasta el ${end.toISOString().slice(0, 10)}` : ''}.`);
     return { message: 'Plan asignado sin cobro', subscription: sub, payment: null };
   }

@@ -1,3 +1,4 @@
+import { assertStoreActive } from '../plans/store-availability';
 import { finishHandoffChat } from '../chat/handoff-chat.util';
 import { EscrowService } from '../escrow/escrow.service';
 import { ProductCacheService } from '../products/product-cache.service';
@@ -822,7 +823,7 @@ export class OrdersService {
     };
     const seller = await resolveSellerTerms(this.prisma, access.sellerId).catch(() => null);
     // El resumen nunca tumba el listado
-    const summaryTask = this.salesSummary(access.sellerId, seller?.commissionPercentage ?? null).catch((err) => {
+    const summaryTask = seller?.canSell === false ? Promise.resolve(null) : this.salesSummary(access.sellerId, seller?.commissionPercentage ?? null).catch((err) => {
       this.logger.warn(`Resumen de ventas de ${access.sellerId}: ${err?.message ?? err}`);
       return null;
     });
@@ -893,8 +894,8 @@ export class OrdersService {
   async getSalesSummary(userId: string): Promise<SalesSummary> {
     const access = await findStoreForUser(this.prisma, userId);
     if (!access) throw new BadRequestException('No eres vendedor');
-    const seller = await resolveSellerTerms(this.prisma, access.sellerId).catch(() => null);
-    return this.salesSummary(access.sellerId, seller?.commissionPercentage ?? null);
+    const terms = await assertStoreActive(this.prisma, access.sellerId);
+    return this.salesSummary(access.sellerId, terms.commissionPercentage);
   }
 
   /**
