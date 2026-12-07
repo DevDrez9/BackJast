@@ -4,11 +4,12 @@ import type { Job } from 'bull';
 import axios from 'axios';
 import { IdentityProcessor } from './identity.processor';
 import { IdentityService, ciHashOf } from './identity.service';
-import { decide, ageAt } from './identity-provider';
+import { decide, ageAt, HttpIdentityProvider } from './identity-provider';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { encryptDeterministic } from '../utils/encryption.util';
+import { AdminIdentityController } from './identity.controller';
 
 jest.mock('axios');
 
@@ -54,7 +55,13 @@ describe('IdentityService', () => {
     prisma.$executeRaw = jest.fn();
     prisma.$transaction = jest.fn().mockImplementation(async (cb: any) => cb(prisma));
     queue = { add: jest.fn().mockResolvedValue({}) };
-    storage = { uploadFile: jest.fn().mockResolvedValue('http://storage/identity/x.jpg'), deleteFile: jest.fn() };
+    storage = {
+      uploadFile: jest.fn().mockResolvedValue('http://storage/identity/x.jpg'),
+      deleteFile: jest.fn(),
+      readFile: jest.fn(),
+      signedUrl: jest.fn(),
+      adminMediaUrl: jest.fn().mockImplementation(async (ref) => ref?.startsWith('private://') ? ref.replace('private://', 'https://signed.example/') : ref),
+    };
     const module = await Test.createTestingModule({
       providers: [
         IdentityService,
@@ -68,6 +75,33 @@ describe('IdentityService', () => {
   });
 
   afterEach(() => { process.env = originalEnv; });
+
+  it('omits media URLs from the user view and retains photo availability', async () => {
+    prisma.identityVerification.findMany.mockResolvedValue([{
+      purpose: 'RIDER', ciFrontUrl: 'private://identity/front.webp', ciBackUrl: null, selfieUrl: 'https://cdn.example/legacy.webp',
+    }]);
+    const [result] = await service.mine('u1');
+    expect(result).toEqual({ purpose: 'RIDER', hasCiFront: true, hasCiBack: false, hasSelfie: true });
+    expect(storage.adminMediaUrl).not.toHaveBeenCalled();
+  });
+
+  it('signs identity photos for admins and redacts them for support', async () => {
+    prisma.identityVerification.findUnique.mockResolvedValue({
+      id: 'v1', ciFrontUrl: 'private://identity/front.webp', ciBackUrl: 'https://cdn.example/legacy.webp', selfieUrl: 'private://identity/selfie.webp',
+    });
+    const controller = new AdminIdentityController(service);
+    await expect(controller.get('v1', { roles: ['SUPPORT'] })).resolves.toMatchObject({
+      ciFrontUrl: null, ciBackUrl: null, selfieUrl: null,
+    });
+    expect(storage.adminMediaUrl).not.toHaveBeenCalled();
+    await expect(controller.get('v1', { roles: ['ADMIN'] })).resolves.toMatchObject({
+      ciFrontUrl: 'https://signed.example/identity/front.webp',
+      ciBackUrl: 'https://cdn.example/legacy.webp',
+      selfieUrl: 'https://signed.example/identity/selfie.webp',
+    });
+    expect(storage.adminMediaUrl).toHaveBeenCalledWith('private://identity/front.webp');
+    expect(storage.adminMediaUrl).toHaveBeenCalledWith('private://identity/selfie.webp');
+  });
 
   it('exige consentimiento y guarda el CI cifrado + su HMAC (no el número en claro)', async () => {
     await expect(service.start('u1', 'RIDER', '1234567', false)).rejects.toThrow('Debes aceptar');
@@ -262,16 +296,20 @@ describe('IdentityService', () => {
   });
 
   it('DIDIT omite el gesto y compara el número base del carnet', async () => {
-    const check = jest.fn().mockResolvedValue({
-      decision: 'APPROVED', ocr: { ciNumber: '1234567-2C' }, raw: { document_type: 'ID_CARD' },
+    const ref = 'private://identity/front.webp';
+    storage.readFile.mockResolvedValue({ buffer: Buffer.from('image') });
+    const check = jest.fn(async ({ loadImage, ciFrontUrl }) => {
+      expect(await loadImage(ciFrontUrl)).toEqual(Buffer.from('image'));
+      return { decision: 'APPROVED', ocr: { ciNumber: '1234567-2C' }, raw: { document_type: 'ID_CARD' } };
     });
     Object.defineProperty(service, 'provider', { value: { name: 'DIDIT', check } });
     await service.start('u1', 'RIDER', '1234567-1B', true);
     const data = prisma.identityVerification.create.mock.calls[0][0].data;
     expect(data.livenessChallenge).toBeNull();
-    prisma.identityVerification.findUnique.mockResolvedValue({ ...data, status: 'PROCESSING' });
+    prisma.identityVerification.findUnique.mockResolvedValue({ ...data, ciFrontUrl: ref, status: 'PROCESSING' });
 
     await service.runVerification('v1');
+    expect(storage.readFile).toHaveBeenCalledWith(ref);
     expect(prisma.identityVerification.update).toHaveBeenCalledWith({
       where: { id: 'v1' },
       data: expect.objectContaining({
@@ -282,6 +320,25 @@ describe('IdentityService', () => {
     expect(prisma.identityVerification.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: 'APPROVED' }),
     }));
+  });
+
+  it('resolves private image URLs for the configured HTTP provider', async () => {
+    Object.defineProperty(service, 'provider', { value: new HttpIdentityProvider('https://identity.example/check', 'key') });
+    const ref = 'private://identity/front.webp';
+    const url = 'https://signed.example/front.webp?signature=abc';
+    const legacy = 'https://cdn.example/selfie.webp';
+    storage.signedUrl.mockResolvedValue({ url });
+    jest.mocked(axios.post).mockResolvedValue({ data: {} });
+    prisma.identityVerification.findUnique.mockResolvedValue({
+      id: 'v1', status: 'PROCESSING', purpose: 'RIDER', ciFrontUrl: ref, ciBackUrl: null, selfieUrl: legacy,
+    });
+
+    await service.runVerification('v1');
+    expect(storage.signedUrl).toHaveBeenCalledTimes(1);
+    expect(storage.signedUrl).toHaveBeenCalledWith(ref);
+    expect(axios.post).toHaveBeenCalledWith('https://identity.example/check', expect.objectContaining({
+      documentFrontUrl: url, documentBackUrl: null, selfieUrl: legacy,
+    }), expect.anything());
   });
 
   it('pasa a revisión manual únicamente cuando falla el último intento del job', async () => {

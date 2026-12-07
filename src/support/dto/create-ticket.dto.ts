@@ -3,23 +3,26 @@ import { IsIn, IsNotEmpty, IsString, IsArray, IsOptional, IsUrl, ValidateIf, Arr
 import { SupportEntityType } from '@prisma/client';
 import { ApiProperty } from '@nestjs/swagger';
 
+export const REPORT_REASONS = ['SPAM', 'CONTENIDO_INAPROPIADO', 'FRAUDE', 'ACOSO', 'OTRO'] as const;
+const CREATE_TICKET_TYPES = ['ORDER', 'REVIEW', 'GENERAL', 'USER', 'PRODUCT', 'LIVE'];
+
 export const SUPPORT_TOPICS = ['ACCOUNT', 'PAYOUT', 'RIDER', 'OTHER'] as const;
 export type SupportTopicValue = (typeof SUPPORT_TOPICS)[number];
 
 export class CreateTicketDto {
   @ApiProperty({
-    enum: ['ORDER', 'REVIEW', 'GENERAL'],
+    enum: CREATE_TICKET_TYPES,
     example: 'ORDER',
-    description: 'ORDER (disputa de una orden), REVIEW (reportar una reseña) o GENERAL (consulta sin pedido ni reseña: cuenta, cobros, repartidor, otro)',
+    description: 'Tipo de consulta, disputa o entidad reportada',
   })
-  @IsIn(['ORDER', 'REVIEW', 'GENERAL'])
+  @IsIn(CREATE_TICKET_TYPES)
   @IsNotEmpty()
   entityType: SupportEntityType;
 
   @ApiProperty({
     required: false,
     example: '3f1c2a9e-8b7d-4c6e-9a1f-2b3c4d5e6f70',
-    description: 'Id de la orden o de la reseña. Obligatorio en ORDER y REVIEW; en GENERAL se ignora',
+    description: 'Id de la entidad reportada. Obligatorio salvo en GENERAL',
   })
   @ValidateIf((o: CreateTicketDto) => o.entityType !== 'GENERAL')
   @IsString()
@@ -36,7 +39,7 @@ export class CreateTicketDto {
   @IsIn(SUPPORT_TOPICS as unknown as string[], { message: 'topic debe ser ACCOUNT, PAYOUT, RIDER u OTHER' })
   topic?: SupportTopicValue;
 
-  @ApiProperty({ example: 'El producto llegó dañado', description: 'Se le quitan etiquetas HTML y se recorta a 1000 caracteres' })
+  @ApiProperty({ example: 'SPAM: Publica enlaces engañosos', description: 'Para USER, PRODUCT y LIVE, usa SPAM, CONTENIDO_INAPROPIADO, FRAUDE, ACOSO u OTRO. Puedes añadir texto después de dos puntos.' })
   @IsString()
   @IsNotEmpty()
   @MaxLength(5000)

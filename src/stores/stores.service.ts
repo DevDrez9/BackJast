@@ -291,7 +291,7 @@ export class StoresService {
   async getPublicStore(sellerId: string, admin = false) {
     const store = await this.prisma.sellerProfile.findFirst({
       where: { id: sellerId, deletedAt: null },
-      select: PUBLIC_STORE_SELECT,
+      select: { ...PUBLIC_STORE_SELECT, userId: true },
     });
     if (!store) throw new NotFoundException('Tienda no encontrada');
 

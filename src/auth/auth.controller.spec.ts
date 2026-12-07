@@ -41,4 +41,19 @@ describe('AuthController', () => {
     expect(authService.forgotPassword).toHaveBeenCalledWith('test@test.com');
     expect(res).toEqual({ message: 'Sent' });
   });
+
+  it('stores the private KYC reference and queues OCR without returning the reference', async () => {
+    const ref = 'private://kyc/one.webp';
+    const file = { buffer: Buffer.from('image') } as Express.Multer.File;
+    authService.uploadKycToStorage = jest.fn().mockResolvedValue(ref);
+    authService.updateUserKyc = jest.fn();
+    authService.enqueueKycVerify = jest.fn();
+
+    await expect(controller.uploadKyc(file, '1234567', { userId: 'u1' })).resolves.toEqual({
+      message: 'KYC en proceso de verificación (Pendiente)',
+      userId: 'u1',
+    });
+    expect(authService.updateUserKyc).toHaveBeenCalledWith('u1', ref, '1234567');
+    expect(authService.enqueueKycVerify).toHaveBeenCalledWith('u1', '1234567', file.buffer);
+  });
 });

@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
@@ -16,6 +17,8 @@ describe('UsersService', () => {
 
   beforeEach(async () => {
     prismaService = {
+      userConsent: { findFirst: jest.fn() },
+      userBlock: { createMany: jest.fn(), deleteMany: jest.fn(), findMany: jest.fn() },
       user: {
         create: jest.fn(),
         findUnique: jest.fn(),
@@ -53,6 +56,27 @@ describe('UsersService', () => {
 
     service = module.get<UsersService>(UsersService);
     prismaService.$transaction.mockImplementation(async (cb: any) => cb(prismaService));
+  });
+
+  it('permite repetir el bloqueo y el desbloqueo', async () => {
+    const pair = { blockerId: 'alice', blockedId: 'bob' };
+    prismaService.user.findUnique.mockResolvedValue({ id: 'bob' });
+    prismaService.userBlock.createMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    prismaService.userBlock.deleteMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(service.blockUser('alice', 'bob')).resolves.toBeUndefined();
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(service.unblockUser('alice', 'bob')).resolves.toBeUndefined();
+    }
+    expect(prismaService.userBlock.createMany.mock.calls).toEqual(Array(2).fill([{ data: pair, skipDuplicates: true }]));
+    expect(prismaService.userBlock.deleteMany.mock.calls).toEqual(Array(2).fill([{ where: pair }]));
+  });
+
+  it('rechaza el autobloqueo', async () => {
+    await expect(service.blockUser('alice', 'alice')).rejects.toMatchObject({ status: 400 });
+    expect(prismaService.userBlock.createMany).not.toHaveBeenCalled();
   });
 
   describe('createUser', () => {
@@ -111,6 +135,14 @@ describe('UsersService', () => {
     });
   });
 
+  it('redacts the KYC photo from the user data export', async () => {
+    const sellerProfile = { id: 's1', kycPhotoUrl: 'private://kyc/one.webp', products: [] };
+    prismaService.user.findUnique.mockResolvedValue({ id: 'u1', sellerProfile });
+    await expect(service.exportUserData('u1')).resolves.toEqual({
+      id: 'u1', sellerProfile: { ...sellerProfile, kycPhotoUrl: null },
+    });
+  });
+
   describe('deleteAccount', () => {
     it('libera email y celular, pausa la tienda y NO devuelve datos sensibles', async () => {
       prismaService.user.findUnique.mockResolvedValue({
@@ -134,16 +166,50 @@ describe('UsersService', () => {
     });
   });
 
+  describe('consentimientos del usuario', () => {
+    const user = { userId: 'u1' };
+    const registeredAt = new Date('2026-12-06T12:00:00Z');
+
+    it('GET devuelve null para cada tipo sin historial', async () => {
+      prismaService.userConsent.findFirst.mockResolvedValue(null);
+      const controller = new UsersController(service);
+      await expect(controller.getConsents(user)).resolves.toEqual({
+        terms: null,
+        privacy: null,
+        imageUse: null,
+        currentVersions: { terms: '1.1', privacy: '1.0', imageUse: '1.1' },
+      });
+    });
+
+    it('GET devuelve la aceptación de los términos, privacidad y uso de imagen', async () => {
+      prismaService.userConsent.findFirst.mockImplementation(async ({ where, orderBy }) => {
+        expect(where.userId).toBe(user.userId);
+        expect(orderBy[0]).toEqual({ createdAt: 'desc' });
+        return { version: where.type === 'PRIVACY' ? '1.0' : '1.1', granted: true, createdAt: registeredAt };
+      });
+      const controller = new UsersController(service);
+      await expect(controller.getConsents(user)).resolves.toEqual({
+        terms: { version: '1.1', acceptedAt: registeredAt },
+        privacy: { version: '1.0', acceptedAt: registeredAt },
+        imageUse: { granted: true, version: '1.1', updatedAt: registeredAt },
+        currentVersions: { terms: '1.1', privacy: '1.0', imageUse: '1.1' },
+      });
+    });
+  });
+
   describe('getMe', () => {
     it('no expone accountNumber: lo reemplaza por hasBankAccount', async () => {
       prismaService.user.findUnique.mockResolvedValue({
         id: 'u1', email: 'a@b.com', roles: ['BUYER', 'SELLER'],
+        consents: [{ granted: true }],
         sellerProfile: { id: 's1', storeName: 'S', accountNumber: 'cifrado' },
         buyerProfile: { id: 'b1' }, deliveryProfile: null, staffMembership: null,
       });
 
       const me: any = await service.getMe('u1');
 
+      expect(me.imageUseConsent).toBe(true);
+      expect(me.consents).toBeUndefined();
       expect(me.sellerProfile.hasBankAccount).toBe(true);
       expect(me.sellerProfile.accountNumber).toBeUndefined();
       const select = prismaService.user.findUnique.mock.calls[0][0].select;

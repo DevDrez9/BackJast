@@ -25,7 +25,7 @@ export class StorageController {
   @ApiEndpoint({
     summary: 'Subir un archivo',
     description:
-      '`multipart/form-data` con `file` y `context` (products | profiles | chat | documents | categories). Devuelve la URL pública, ' +
+      '`multipart/form-data` con `file` y `context` (products | profiles | chat | categories). Devuelve la URL pública, ' +
       'que luego se manda en el endpoint correspondiente (p. ej. imageUrl de una categoría, imageUrls de un ticket).',
     auth: true,
     validation: true,

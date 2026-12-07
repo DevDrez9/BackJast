@@ -1,0 +1,8 @@
+# Override para el servidor de pruebas: el compose base fija NODE_ENV=production.
+services:
+  back:
+    environment:
+      NODE_ENV: staging
+  migrate:
+    environment:
+      NODE_ENV: staging

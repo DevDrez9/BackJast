@@ -4,6 +4,9 @@ import { ConfigService } from '@nestjs/config';
 import FormData from 'form-data';
 import { lastValueFrom } from 'rxjs';
 
+const PRIVATE_SCHEME = 'private://';
+const ADMIN_MEDIA_TTL_SEC = 600;
+
 /** 503 claro cuando el microservicio de archivos no responde (antes 500 genérico). */
 function storageUnavailable(message: string) {
   return new ServiceUnavailableException({ statusCode: 503, error: 'Service Unavailable', code: 'STORAGE_UNAVAILABLE', message });
@@ -84,18 +87,40 @@ export class StorageService {
    */
   toPublicUrl(url: string): string {
     const base = (process.env.STORAGE_PUBLIC_URL ?? '').trim().replace(/\/+$/, '');
-    if (!base || typeof url !== 'string') return url;
+    if (!base || typeof url !== 'string' || url.startsWith(PRIVATE_SCHEME)) return url;
     const i = url.indexOf('/uploads/');
     return i === -1 ? url : `${base}${url.slice(i)}`;
   }
 
+  async signedUrl(ref: string, expiresInSec?: number): Promise<{ url: string; expiresAt: string }> {
+    const reference = ref.startsWith(PRIVATE_SCHEME) ? { url: ref } : { fileId: ref };
+    try {
+      const { data } = await lastValueFrom(this.httpService.post(
+        `${this.storageUrl}/storage/signed-url`,
+        { ...reference, ...(expiresInSec === undefined ? {} : { expiresInSec }) },
+        { headers: { 'x-api-key': this.apiKey } },
+      ));
+      return data;
+    } catch {
+      throw storageUnavailable('No se pudo generar el enlace al archivo almacenado');
+    }
+  }
+
+  async adminMediaUrl(ref: string | null): Promise<string | null> {
+    return ref?.startsWith(PRIVATE_SCHEME)
+      ? (await this.signedUrl(ref, ADMIN_MEDIA_TTL_SEC)).url
+      : ref;
+  }
+
   async readFile(fileUrl: string): Promise<{ buffer: Buffer; mimetype: string }> {
     try {
-      const url = new URL(fileUrl);
+      const isPrivate = fileUrl.startsWith(PRIVATE_SCHEME);
+      const downloadUrl = isPrivate ? (await this.signedUrl(fileUrl)).url : fileUrl;
+      const url = new URL(downloadUrl);
       if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('URL de archivo inválida');
-      const local = url.pathname.startsWith('/uploads/');
+      const local = !isPrivate && url.pathname.startsWith('/uploads/');
       // Las rutas locales se sirven desde el microservicio. La nube devuelve su propia URL.
-      const target = local ? `${this.storageUrl.replace(/\/+$/, '')}${url.pathname}` : fileUrl;
+      const target = local ? `${this.storageUrl.replace(/\/+$/, '')}${url.pathname}` : downloadUrl;
       const response = await lastValueFrom(this.httpService.get<ArrayBuffer>(target, {
         responseType: 'arraybuffer',
         timeout: 60_000,
@@ -111,16 +136,28 @@ export class StorageService {
     }
   }
 
+  private fileIdFromUrl(fileUrl: string): string | undefined {
+    if (fileUrl.startsWith(PRIVATE_SCHEME)) return fileUrl.slice(PRIVATE_SCHEME.length);
+    const url = URL.parse(fileUrl);
+    if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return;
+
+    const base = URL.parse(process.env.STORAGE_PUBLIC_URL?.trim() ?? '');
+    const basePath = base ? base.pathname.replace(/\/+$/, '') + '/' : '';
+    if (base && url.origin === base.origin && url.pathname.startsWith(basePath)) {
+      return decodeURIComponent(url.pathname.slice(basePath.length).replace(/^uploads\//, ''));
+    }
+    if (url.pathname.startsWith('/uploads/')) {
+      return decodeURIComponent(url.pathname.slice('/uploads/'.length));
+    }
+  }
+
   async deleteFile(fileUrl: string): Promise<void> {
     try {
-      // Extraemos el fileId a partir de la URL
-      // ej: http://localhost:3003/uploads/products/uuid.webp -> products/uuid.webp
-      const urlParts = fileUrl.split('/uploads/');
-      if (urlParts.length !== 2) {
-        this.logger.warn(`URL de archivo inválida para borrar: ${fileUrl}`);
+      const fileId = this.fileIdFromUrl(fileUrl);
+      if (!fileId) {
+        this.logger.warn('URL de archivo inválida para borrar');
         return;
       }
-      const fileId = urlParts[1];
 
       await lastValueFrom(
         this.httpService.delete(`${this.storageUrl}/storage/delete`, {

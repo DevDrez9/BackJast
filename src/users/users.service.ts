@@ -1,4 +1,5 @@
 import { ZONE_VIEW_SELECT } from '../delivery/delivery-zones/zone.util';
+import { isPaymentsEnabled } from '../config/payments-enabled';
 import { hasPickupLocation } from '../stores/pickup-location.util';
 import { PLAN_BENEFIT_SELECT, planBenefits } from '../plans/plan-benefits.util';
 import { Injectable, ConflictException, BadRequestException, NotFoundException, Inject, Optional, Logger, OnModuleInit, UnauthorizedException } from '@nestjs/common';
@@ -7,14 +8,20 @@ import type { Cache } from 'cache-manager';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
-import { Prisma, Role, User } from '@prisma/client';
+import { ConsentType, Prisma, Role, User } from '@prisma/client';
+import { LEGAL_VERSIONS } from '../legal/legal-versions';
 import * as bcrypt from 'bcrypt';
 import { encryptDeterministic } from '../utils/encryption.util';
 import { Cron } from '@nestjs/schedule';
-import { displayNameFromEmail, normalizeDisplayName } from './display-name.util';
+import { displayNameFromEmail, normalizeDisplayName, resolveDisplayName } from './display-name.util';
 import { resolveSellerTerms } from '../plans/commission.util';
 import { grantLaunchTrial, trialOpen } from '../plans/launch-trial.util';
 import { phoneLookupVariants } from '../common/utils/phone.util';
+
+const CONSENT_ORDER: Prisma.UserConsentOrderByWithRelationInput[] = [
+  { createdAt: 'desc' },
+  { id: 'desc' },
+];
 
 @Injectable()
 export class UsersService implements OnModuleInit {
@@ -25,6 +32,36 @@ export class UsersService implements OnModuleInit {
     private storageService: StorageService,
     @Optional() @Inject(CACHE_MANAGER) private cacheManager?: Cache,
   ) {}
+
+  async blockUser(blockerId: string, blockedId: string) {
+    if (blockerId === blockedId) throw new BadRequestException('No puedes bloquearte a ti mismo');
+    const user = await this.prisma.user.findUnique({
+      where: { id: blockedId, deletedAt: null }, select: { id: true },
+    });
+    if (!user) throw new NotFoundException('Usuario no encontrado');
+
+    await this.prisma.userBlock.createMany({
+      data: { blockerId, blockedId },
+      skipDuplicates: true,
+    });
+  }
+
+  async unblockUser(blockerId: string, blockedId: string) {
+    await this.prisma.userBlock.deleteMany({ where: { blockerId, blockedId } });
+  }
+
+  async listBlockedUsers(blockerId: string) {
+    const blocks = await this.prisma.userBlock.findMany({
+      where: { blockerId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { blocked: { select: { id: true, displayName: true, email: true, profilePictureUrl: true } } },
+    });
+    return blocks.map(({ blocked }) => ({
+      id: blocked.id,
+      displayName: resolveDisplayName(blocked),
+      profilePictureUrl: blocked.profilePictureUrl,
+    }));
+  }
 
   /**
    * Rellena displayName de los usuarios que no lo tienen (cuentas creadas
@@ -70,6 +107,31 @@ export class UsersService implements OnModuleInit {
     }
   }
 
+  async getConsents(userId: string) {
+    const [terms, privacy, imageUse] = await Promise.all(
+      [ConsentType.TERMS, ConsentType.PRIVACY, ConsentType.IMAGE_USE].map((type) =>
+        this.prisma.userConsent.findFirst({
+          where: { userId, type },
+          orderBy: CONSENT_ORDER,
+          select: { version: true, granted: true, createdAt: true },
+        }),
+      ),
+    );
+
+    return {
+      terms: terms ? { version: terms.version, acceptedAt: terms.createdAt } : null,
+      privacy: privacy ? { version: privacy.version, acceptedAt: privacy.createdAt } : null,
+      imageUse: imageUse
+        ? { granted: imageUse.granted, version: imageUse.version, updatedAt: imageUse.createdAt }
+        : null,
+      currentVersions: {
+        terms: LEGAL_VERSIONS.TERMS,
+        privacy: LEGAL_VERSIONS.PRIVACY,
+        imageUse: LEGAL_VERSIONS.IMAGE_USE,
+      },
+    };
+  }
+
   /** Perfil propio completo, sin datos sensibles (hash, secreto 2FA, CI, banco). */
   async getMe(userId: string) {
     const user = await this.prisma.user.findUnique({
@@ -85,6 +147,12 @@ export class UsersService implements OnModuleInit {
         strikes: true,
         isTwoFactorEnabled: true,
         createdAt: true,
+        consents: {
+          where: { type: ConsentType.IMAGE_USE },
+          orderBy: CONSENT_ORDER,
+          take: 1,
+          select: { granted: true },
+        },
         buyerProfile: {
           select: { id: true, tierLevel: true, monthlySpentAmount: true, preferredDepartment: true, preferredCity: true },
         },
@@ -125,7 +193,7 @@ export class UsersService implements OnModuleInit {
     });
     if (!user) throw new NotFoundException('Usuario no encontrado');
 
-    const { sellerProfile, ...rest } = user;
+    const { sellerProfile, consents, ...rest } = user;
     // Comisión y límites vigentes (plan + suscripción): ver plans/commission.util.ts
     const planTerms = sellerProfile ? await resolveSellerTerms(this.prisma, sellerProfile.id).catch(() => null) : null;
     // BB1: `plan` es el plan VIGENTE (el de la suscripción activa si la hay), el
@@ -141,12 +209,14 @@ export class UsersService implements OnModuleInit {
     }
     return {
       ...rest,
+      imageUseConsent: consents[0]?.granted ?? false,
       displayName: rest.displayName ?? displayNameFromEmail(rest.email),
       sellerProfile: sellerProfile
         ? (({ accountNumber, ...sp }) => ({
             ...sp,
             planTerms,
             hasBankAccount: !!accountNumber,
+            bankAccountRequired: isPaymentsEnabled(),
             // Para vender: zona de recojo + pin (ya no hay dirección escrita)
             hasPickupLocation: hasPickupLocation(sp),
             /** @deprecated usar hasPickupLocation */
@@ -537,8 +607,8 @@ export class UsersService implements OnModuleInit {
     if (!user) throw new BadRequestException('Usuario no encontrado');
 
     // Removemos la contraseña y el secreto 2FA por seguridad
-    const { passwordHash, twoFactorSecret, ...userData } = user;
-    return userData;
+    const { passwordHash, twoFactorSecret, sellerProfile, ...userData } = user;
+    return { ...userData, sellerProfile: sellerProfile ? { ...sellerProfile, kycPhotoUrl: null } : sellerProfile };
   }
 
   async deleteAccount(userId: string) {

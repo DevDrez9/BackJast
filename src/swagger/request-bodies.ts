@@ -17,14 +17,14 @@ export class KycUploadBody {
 export class UploadSingleBody {
   @ApiProperty({ type: 'string', format: 'binary', description: 'Archivo (máx. 5 MB)' })
   file: any;
-  @ApiProperty({ enum: ['products', 'profiles', 'chat', 'documents', 'categories'], example: 'products' })
+  @ApiProperty({ enum: ['products', 'profiles', 'chat', 'categories'], example: 'products' })
   context: string;
 }
 
 export class UploadMultipleBody {
   @ApiProperty({ type: 'array', items: { type: 'string', format: 'binary' }, description: 'Hasta 5 archivos, máx. 5 MB cada uno. Campo repetido "files"' })
   files: any[];
-  @ApiProperty({ enum: ['products', 'profiles', 'chat', 'documents', 'categories'], example: 'products' })
+  @ApiProperty({ enum: ['products', 'profiles', 'chat', 'categories'], example: 'products' })
   context: string;
 }
 

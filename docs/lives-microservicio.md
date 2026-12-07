@@ -242,7 +242,7 @@ Así las ventas no se hacen por fuera y el comprador queda protegido por la rete
 | `type` | Cuándo | `data` | Qué hace el back |
 |---|---|---|---|
 | `stream.started` | Llega el primer video de la tienda | `{ playbackUrl? }` | Si el live seguía SCHEDULED, lo pasa a LIVE. Guarda `playbackUrl`. |
-| `live.stats` | Cada 15 s mientras está en vivo | `{ viewerCount, peakViewers, totalViewers, likesCount, commentsCount }` | Actualiza los contadores. Los acumulados solo suben, así que un evento atrasado no los baja. Con `viewerCount` ordena `GET /lives` y las recomendaciones. |
+| `live.stats` | Cada 15 s mientras está en vivo | `{ viewerCount, peakViewers, totalViewers, likesCount, commentsCount }` | Actualiza los contadores. Los acumulados solo suben, así que un evento atrasado no los baja. `GET /lives` usa `viewerCount * 10 + likesCount` para ordenar los lives en vivo. |
 | `stream.ended` | La tienda dejó de transmitir más de **120 s** (corte de señal), o se cerró la sala | `{ reason, viewerCount, peakViewers, totalViewers, likesCount, commentsCount }` | Pasa el live a ENDED, quita el producto fijado y guarda las estadísticas finales. |
 | `recording.ready` | La grabación (HLS/MP4) quedó lista | `{ replayUrl }` | Guarda `replayUrl`: la app muestra «Ver repetición» en los lives terminados. |
 | `comment.flagged` | Un comentario fue reportado o el filtro detectó algo grave | `{ commentId, userId, text, reason }` | Lo registra en el log. Fase 2: tickets de moderación. |

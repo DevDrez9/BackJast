@@ -1,9 +1,9 @@
 import { finishHandoffChat } from '../chat/handoff-chat.util';
 import { ProductCacheService } from '../products/product-cache.service';
 import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, SupportEntityType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { CreateTicketDto } from './dto/create-ticket.dto';
+import { CreateTicketDto, REPORT_REASONS } from './dto/create-ticket.dto';
 import { ResolveTicketDto } from './dto/resolve-ticket.dto';
 import { PaymentsService } from '../payments/payments.service';
 import { PaymentIntentsService } from '../payments/payment-intents.service';
@@ -72,6 +72,7 @@ export class SupportService {
     if (!dto.relatedEntityId) throw new BadRequestException('relatedEntityId es obligatorio');
     const relatedEntityId = dto.relatedEntityId;
 
+    const isReport = dto.entityType === 'USER' || dto.entityType === 'PRODUCT' || dto.entityType === 'LIVE';
     let coordinatedTicket: Awaited<ReturnType<PrismaService['supportTicket']['create']>> | undefined;
 
     // Si el ticket es sobre una orden, verificar permisos y duplicados
@@ -151,15 +152,16 @@ export class SupportService {
 
     const sanitizedReason = sanitizeText(dto.reason);
 
-    const ticket = coordinatedTicket ?? await this.prisma.supportTicket.create({
-      data: {
-        entityType: dto.entityType,
-        relatedEntityId,
-        reason: sanitizedReason,
-        imageUrls: dto.imageUrls ?? [],
-        creatorId: userId
-      }
-    });
+    const data = {
+      entityType: dto.entityType,
+      relatedEntityId,
+      reason: sanitizedReason,
+      imageUrls: dto.imageUrls ?? [],
+      creatorId: userId,
+    };
+    const ticket = coordinatedTicket ?? (isReport
+      ? await this.createContentReport(data)
+      : await this.prisma.supportTicket.create({ data }));
 
     try {
       await this.notificationsService.createNotification(
@@ -190,6 +192,45 @@ export class SupportService {
     }
 
     return ticket;
+  }
+
+  private async createContentReport(data: Prisma.SupportTicketUncheckedCreateInput) {
+    const { entityType, relatedEntityId, creatorId, reason } = data;
+    const category = reason.split(':', 1)[0].trim();
+    if (!REPORT_REASONS.some((value) => value === category)) {
+      throw new BadRequestException('Motivo de reporte inválido');
+    }
+    if (entityType === 'USER' && creatorId === relatedEntityId) {
+      throw new BadRequestException('No puedes reportarte a ti mismo');
+    }
+
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.prisma.$transaction(async (tx) => {
+          const where = { id: relatedEntityId, deletedAt: null };
+          const select = { id: true };
+          if (entityType === 'USER' && !await tx.user.findUnique({ where, select })) {
+            throw new NotFoundException('Usuario no encontrado');
+          }
+          if (entityType === 'PRODUCT' && !await tx.product.findUnique({ where, select })) {
+            throw new NotFoundException('Producto no encontrado');
+          }
+          if (entityType === 'LIVE' && !await tx.live.findUnique({ where: { id: relatedEntityId }, select })) {
+            throw new NotFoundException('Live no encontrado');
+          }
+          const existing = await tx.supportTicket.findFirst({
+            where: { entityType, relatedEntityId, creatorId, status: { in: ['OPEN', 'IN_PROGRESS'] }, deletedAt: null },
+            select,
+          });
+          if (existing) throw new BadRequestException('Ya reportaste esto; soporte lo está revisando');
+          return tx.supportTicket.create({ data });
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      } catch (error) {
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2034' || attempt >= 3) {
+          throw error;
+        }
+      }
+    }
   }
 
   /**
@@ -251,7 +292,7 @@ export class SupportService {
    * `related { storeName, amount, buyerEmail, title }` según su tipo.
    */
   async getTickets(
-    query: { status?: any; entityType?: 'ORDER' | 'REVIEW' | 'PAYMENT' | 'GENERAL'; page?: number; limit?: number } = {},
+    query: { status?: any; entityType?: SupportEntityType; page?: number; limit?: number } = {},
     creatorId?: string,
     withRelated = false,
   ) {
@@ -302,7 +343,7 @@ export class SupportService {
   /** Datos de la entidad de cada ticket para listar disputas sin una petición por ticket. */
   private async attachRelated<T extends { entityType: string; relatedEntityId: string }>(tickets: T[]) {
     const ids = (type: string) => tickets.filter((t) => t.entityType === type).map((t) => t.relatedEntityId);
-    const [orders, intents, reviews, creators] = await Promise.all([
+    const [orders, intents, reviews, creators, products, lives] = await Promise.all([
       this.prisma.orderTicket.findMany({
             where: { id: { in: ids('ORDER') } },
             select: {
@@ -332,9 +373,17 @@ export class SupportService {
             },
           }),
       this.prisma.user.findMany({
-            where: { id: { in: ids('GENERAL') } },
+            where: { id: { in: [...ids('GENERAL'), ...ids('USER')] } },
             select: { id: true, email: true, phone: true, displayName: true, sellerProfile: { select: { id: true, storeName: true } } },
           }),
+      ids('PRODUCT').length ? this.prisma.product.findMany({
+        where: { id: { in: ids('PRODUCT') } },
+        select: { id: true, title: true },
+      }) : [],
+      ids('LIVE').length ? this.prisma.live.findMany({
+        where: { id: { in: ids('LIVE') } },
+        select: { id: true, title: true },
+      }) : [],
     ]);
     return tickets.map((t) => {
       let related: Record<string, unknown> | null = null;
@@ -347,10 +396,12 @@ export class SupportService {
       } else if (t.entityType === 'REVIEW') {
         const r = reviews.find((x) => x.id === t.relatedEntityId);
         if (r) related = { sellerId: r.seller.id, storeName: r.seller.storeName, amount: r.order.totalAmount, buyerEmail: r.buyer.user.email, title: r.order.product.title };
-      } else if (t.entityType === 'GENERAL') {
-        // Quien escribió (si tiene tienda, su tienda: sirve para consultas de cobros)
+      } else if (t.entityType === 'PRODUCT' || t.entityType === 'LIVE') {
+        const entity = (t.entityType === 'PRODUCT' ? products : lives).find((x) => x.id === t.relatedEntityId);
+        if (entity) related = { sellerId: null, storeName: null, amount: null, buyerEmail: null, title: entity.title };
+      } else if (t.entityType === 'GENERAL' || t.entityType === 'USER') {
         const u = creators.find((x) => x.id === t.relatedEntityId);
-        if (u) related = { sellerId: u.sellerProfile?.id ?? null, storeName: u.sellerProfile?.storeName ?? null, amount: null, buyerEmail: u.email, title: null, userName: u.displayName ?? null, phone: u.phone };
+        if (u) related = { sellerId: u.sellerProfile?.id ?? null, storeName: u.sellerProfile?.storeName ?? null, amount: null, buyerEmail: u.email, title: null, userName: t.entityType === 'USER' ? resolveDisplayName(u) : u.displayName ?? null, phone: u.phone };
       }
       return { ...t, related };
     });

@@ -780,9 +780,6 @@ export class IdentityVerificationDto {
   @ApiProperty({ example: 'MANUAL', description: 'MANUAL (revisión del admin) o el proveedor configurado' }) provider: string;
   @ApiProperty(NULL_STR) providerRef: string | null;
   @ApiProperty({ enum: IdentityStatus, example: 'PENDING', description: 'PENDING (faltan fotos) → PROCESSING → MANUAL_REVIEW → APPROVED / REJECTED' }) status: IdentityStatus;
-  @ApiProperty(NULL_STR) ciFrontUrl: string | null;
-  @ApiProperty(NULL_STR) ciBackUrl: string | null;
-  @ApiProperty(NULL_STR) selfieUrl: string | null;
   @ApiProperty({ type: String, nullable: true, example: 'Muestra 3 dedos y escribe el código 4821 en un papel', description: 'Gesto + código que deben verse en la selfie' })
   livenessChallenge: string | null;
   @ApiProperty({ type: Boolean, nullable: true, example: null, description: 'El OCR del carnet coincide con el CI declarado' }) ocrMatched: boolean | null;
@@ -838,6 +835,9 @@ class SameCiDto {
 }
 
 export class IdentityAdminDetailDto extends IdentityVerificationDto {
+  @ApiProperty(NULL_STR) ciFrontUrl: string | null;
+  @ApiProperty(NULL_STR) ciBackUrl: string | null;
+  @ApiProperty(NULL_STR) selfieUrl: string | null;
   @ApiProperty({ type: String, nullable: true, example: '1234567', description: 'CI declarado (descifrado, solo admin)' }) ciNumber: string | null;
   @ApiProperty({ type: Object, nullable: true, example: { text: '…', ciNumber: '1234567' }, description: 'Resultado del OCR del anverso' }) ocrData: Record<string, unknown> | null;
   @ApiProperty({ type: () => IdentityUserDto }) user: IdentityUserDto;

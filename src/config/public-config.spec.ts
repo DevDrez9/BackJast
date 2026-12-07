@@ -4,10 +4,16 @@ import { PublicConfigController } from './public-config.module';
 
 describe('public config and delivery switch', () => {
   const original = process.env.DELIVERY_ENABLED;
-  beforeEach(() => { delete process.env.DELIVERY_ENABLED; });
+  const originalPaymentsEnabled = process.env.PAYMENTS_ENABLED;
+  beforeEach(() => {
+    delete process.env.DELIVERY_ENABLED;
+    delete process.env.PAYMENTS_ENABLED;
+  });
   afterEach(() => {
     if (original === undefined) delete process.env.DELIVERY_ENABLED;
     else process.env.DELIVERY_ENABLED = original;
+    if (originalPaymentsEnabled === undefined) delete process.env.PAYMENTS_ENABLED;
+    else process.env.PAYMENTS_ENABLED = originalPaymentsEnabled;
   });
 
   it('returns 404 with the public message when delivery is disabled', () => {
@@ -25,14 +31,42 @@ describe('public config and delivery switch', () => {
     const findUnique = jest.fn().mockResolvedValue(null);
     const controller = new PublicConfigController({ appSetting: { findUnique } } as never);
     expect(await controller.getConfig()).toMatchObject({
-      deliveryEnabled: false, marketplaceDirectBuy: false, liveMinFollowers: 50, maxProductPrice: 30000,
+      deliveryEnabled: false, paymentsEnabled: false, marketplaceDirectBuy: false, liveMinFollowers: 50, maxProductPrice: 30000,
       giftPayoutMinBs: 1000, qrTtlMinutes: { checkout: 5, coins: 10, featured: 10, subscription: 10 },
       serviceFeeTiers: expect.arrayContaining([{ upTo: null, fee: 50 }]),
     });
     process.env.DELIVERY_ENABLED = 'true';
+    process.env.PAYMENTS_ENABLED = 'true';
     findUnique.mockImplementation(({ where }: { where: { key: string } }) =>
       Promise.resolve(({ 'products.maxPrice': { value: 20000 }, 'orders.marketplaceDirectBuy': { value: true } })[where.key] ?? null),
     );
-    expect(await controller.getConfig()).toMatchObject({ deliveryEnabled: true, maxProductPrice: 20000, marketplaceDirectBuy: true });
+    expect(await controller.getConfig()).toMatchObject({ deliveryEnabled: true, paymentsEnabled: true, maxProductPrice: 20000, marketplaceDirectBuy: true });
+  });
+});
+
+describe('live gifts in public config', () => {
+  const original = process.env.LIVE_GIFTS_ENABLED;
+
+  afterEach(() => {
+    if (original === undefined) delete process.env.LIVE_GIFTS_ENABLED;
+    else process.env.LIVE_GIFTS_ENABLED = original;
+  });
+
+  it.each([
+    [undefined, false],
+    ['false', false],
+    ['TRUE', false],
+    [' true ', false],
+    ['true', true],
+  ])('maps %s to %s', async (value, enabled) => {
+    if (value === undefined) delete process.env.LIVE_GIFTS_ENABLED;
+    else process.env.LIVE_GIFTS_ENABLED = value;
+    const findUnique = jest.fn().mockResolvedValue(null);
+    const controller = new PublicConfigController({
+      appSetting: { findUnique },
+    } as never);
+    expect(await controller.getConfig()).toMatchObject({
+      liveGiftsEnabled: enabled,
+    });
   });
 });

@@ -6,10 +6,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { Public } from '../common/decorators/public.decorator';
 import { ApiEndpoint } from '../swagger';
 import { ShareConfigDto } from '../swagger/responses-pedidos';
-import { appleAppSiteAssociation, assetLinks, renderSharePage, shareConfig } from './share-links.util';
+import { appleAppSiteAssociation, assetLinks, OPEN_APP_SCRIPT_HASH, renderSharePage, shareConfig } from './share-links.util';
 
-/** CSP propia de las páginas públicas: sin scripts, imágenes de cualquier origen https. */
-const PAGE_CSP = "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+/** Autoriza el script de selección del enlace mediante su hash. */
+const PAGE_CSP = `default-src 'none'; script-src 'sha256-${OPEN_APP_SCRIPT_HASH}'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 
 /**
  * Enlaces para compartir (/p/:productId, /t/:sellerId) y archivos de
@@ -67,6 +67,8 @@ export class ShareController {
     const url = cfg.baseUrl ? `${cfg.baseUrl}/p/${encodeURIComponent(productId)}` : null;
     const html = product
       ? renderSharePage({
+          route: 'p',
+          id: productId,
           title: product.title,
           description: product.description,
           imageUrl: product.imageUrls?.[0] ?? null,
@@ -76,6 +78,8 @@ export class ShareController {
           config: cfg,
         })
       : renderSharePage({
+          route: 'p',
+          id: productId,
           title: 'Producto no disponible',
           description: 'Este producto ya no está publicado en Jast.',
           imageUrl: null,
@@ -102,6 +106,8 @@ export class ShareController {
     const url = cfg.baseUrl ? `${cfg.baseUrl}/t/${encodeURIComponent(sellerId)}` : null;
     const html = store
       ? renderSharePage({
+          route: 't',
+          id: sellerId,
           title: store.storeName,
           description: store.description ?? `Mira los productos de ${store.storeName} en Jast.`,
           imageUrl: store.logoUrl ?? store.bannerUrl ?? null,
@@ -111,6 +117,8 @@ export class ShareController {
           config: cfg,
         })
       : renderSharePage({
+          route: 't',
+          id: sellerId,
           title: 'Tienda no disponible',
           description: 'Esta tienda ya no está en Jast.',
           imageUrl: null,

@@ -1,0 +1,1 @@
+ALTER TABLE "Live" ADD COLUMN "topLikers" JSONB;

@@ -11,6 +11,7 @@ export interface IdentityCheckInput {
   selfieUrl: string;
   livenessChallenge: string | null;
   loadImage?: (url: string) => Promise<Buffer>;
+  resolveImageUrl?: (url: string) => Promise<string>;
 }
 
 export interface IdentityCheckResult {
@@ -80,14 +81,18 @@ export class HttpIdentityProvider implements IdentityProvider {
   ) {}
 
   async check(input: IdentityCheckInput): Promise<IdentityCheckResult> {
+    const resolve = (url: string | null) => url && input.resolveImageUrl ? input.resolveImageUrl(url) : url;
+    const [documentFrontUrl, documentBackUrl, selfieUrl] = await Promise.all(
+      [input.ciFrontUrl, input.ciBackUrl, input.selfieUrl].map(resolve),
+    );
     const { data } = await axios.post(
       this.url,
       {
         reference: input.verificationId,
         documentNumber: input.ciNumber,
-        documentFrontUrl: input.ciFrontUrl,
-        documentBackUrl: input.ciBackUrl,
-        selfieUrl: input.selfieUrl,
+        documentFrontUrl,
+        documentBackUrl,
+        selfieUrl,
         livenessChallenge: input.livenessChallenge,
       },
       { headers: { Authorization: `Bearer ${this.apiKey}` }, timeout: 60_000 },

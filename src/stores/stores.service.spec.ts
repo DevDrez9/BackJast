@@ -75,15 +75,20 @@ describe('StoresService', () => {
   });
 
   describe('getPublicStore', () => {
-    it('devuelve rating, total de reseñas, productos activos y oculta kycStatus', async () => {
-      (prismaService.sellerProfile as any).findFirst.mockResolvedValue({ id: 'seller1', storeName: 'S', kycStatus: 'APPROVED' });
+    it('devuelve el User.id del dueño y las estadísticas públicas de la tienda', async () => {
+      (prismaService.sellerProfile as any).findFirst.mockResolvedValue({ id: 'seller1', userId: 'owner1', storeName: 'S', kycStatus: 'APPROVED' });
       (prismaService as any).review.aggregate.mockResolvedValue({ _avg: { rating: 4.5 }, _count: 8 });
       (prismaService as any).product.count.mockResolvedValue(3);
 
       const res = await service.getPublicStore('seller1');
 
-      expect(res).toEqual(expect.objectContaining({ id: 'seller1', isVerified: true, averageRating: 4.5, totalReviews: 8, activeProducts: 3 }));
-      expect((res as any).kycStatus).toBeUndefined();
+      expect(res).toEqual(expect.objectContaining({ id: 'seller1', userId: 'owner1', isVerified: true, averageRating: 4.5, totalReviews: 8, activeProducts: 3 }));
+      const { select } = (prismaService.sellerProfile.findFirst as jest.Mock).mock.calls[0][0];
+      expect(select).toHaveProperty('userId', true);
+      expect(select).not.toHaveProperty('user');
+      expect(res).not.toHaveProperty('email');
+      expect(res).not.toHaveProperty('phone');
+      expect(res).not.toHaveProperty('kycStatus');
     });
 
     it('404 si la tienda no existe', async () => {

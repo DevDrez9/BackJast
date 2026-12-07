@@ -7,7 +7,8 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import * as bcrypt from 'bcrypt';
-import { Role } from '@prisma/client';
+import { ConsentType, Prisma, Role } from '@prisma/client';
+import { LEGAL_VERSIONS } from '../legal/legal-versions';
 import { resolveDisplayName } from '../users/display-name.util';
 import * as speakeasy from 'speakeasy';
 import * as qrcode from 'qrcode';
@@ -65,7 +66,42 @@ export class AuthService {
     return this.usersService.updateKycStatus(userId, url, ci);
   }
 
-  async register(registerDto: RegisterDto) {
+  async register(registerDto: RegisterDto, metadata?: { ip?: string; userAgent?: string }) {
+    if (registerDto.acceptTerms === false) {
+      throw new BadRequestException('Debes aceptar los términos y condiciones');
+    }
+    if (registerDto.acceptPrivacy === false) {
+      throw new BadRequestException('Debes aceptar la política de privacidad');
+    }
+
+    const consentData = {
+      granted: true,
+      ip: metadata?.ip,
+      userAgent: metadata?.userAgent?.slice(0, 300),
+    };
+    const consents: Prisma.UserConsentCreateManyUserInput[] = [
+      {
+        ...consentData,
+        type: ConsentType.TERMS,
+        version: LEGAL_VERSIONS.TERMS,
+        source: registerDto.acceptTerms === true ? 'register' : 'register_legacy',
+      },
+      {
+        ...consentData,
+        type: ConsentType.PRIVACY,
+        version: LEGAL_VERSIONS.PRIVACY,
+        source: registerDto.acceptPrivacy === true ? 'register' : 'register_legacy',
+      },
+    ];
+    if (registerDto.acceptTerms === true && registerDto.acceptPrivacy === true) {
+      consents.push({
+        ...consentData,
+        type: ConsentType.IMAGE_USE,
+        version: LEGAL_VERSIONS.IMAGE_USE,
+        source: 'register',
+      });
+    }
+
     const roles: Role[] = [Role.BUYER];
     if (registerDto.ci) {
       roles.push(Role.SELLER);
@@ -77,6 +113,7 @@ export class AuthService {
       phone: registerDto.phone,
       passwordHash: registerDto.password, // el hash se hace en el UsersService
       roles: roles,
+      consents: { createMany: { data: consents } },
     }, registerDto.ci);
 
     return this.generateTokenResponse(user);

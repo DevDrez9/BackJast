@@ -1,8 +1,17 @@
+import { runInNewContext } from 'node:vm';
 import { appleAppSiteAssociation, assetLinks, escapeHtml, renderSharePage, shareConfig } from './share-links.util';
 
 describe('enlaces para compartir', () => {
   it('sin PUBLIC_WEB_URL está desactivado', () => {
-    expect(shareConfig({} as any)).toMatchObject({ enabled: false, productUrlTemplate: null });
+    expect(shareConfig({})).toMatchObject({
+      enabled: false,
+      productUrlTemplate: null,
+      androidPackage: 'devdrez.jota_store',
+      androidStoreUrl: 'https://play.google.com/store/apps/details?id=devdrez.jota_store',
+      iosStoreUrl: null,
+    });
+    expect(shareConfig({ ANDROID_APP_PACKAGE: ' bo.jota ' }).androidStoreUrl)
+      .toBe('https://play.google.com/store/apps/details?id=bo.jota');
   });
 
   it('con PUBLIC_WEB_URL arma las plantillas', () => {
@@ -11,6 +20,7 @@ describe('enlaces para compartir', () => {
   });
 
   it('assetlinks.json solo con paquete y huella', () => {
+    expect(assetLinks({})).toEqual([]);
     expect(assetLinks({ ANDROID_APP_PACKAGE: 'bo.jota' } as any)).toEqual([]);
     const a = assetLinks({ ANDROID_APP_PACKAGE: 'bo.jota', ANDROID_SHA256_CERT_FINGERPRINTS: 'aa:bb, cc:dd' } as any);
     expect(a[0].target).toEqual({ namespace: 'android_app', package_name: 'bo.jota', sha256_cert_fingerprints: ['AA:BB', 'CC:DD'] });
@@ -23,6 +33,8 @@ describe('enlaces para compartir', () => {
 
   it('la página escapa el contenido (sin XSS) y trae Open Graph', () => {
     const html = renderSharePage({
+      route: 'p',
+      id: '1',
       title: '<script>alert(1)</script>',
       description: 'desc "x"',
       imageUrl: 'javascript:alert(1)',
@@ -31,11 +43,38 @@ describe('enlaces para compartir', () => {
       subheading: null,
       config: shareConfig({ PUBLIC_WEB_URL: 'https://jota.bo', ANDROID_STORE_URL: 'https://play.google.com/x' } as any),
     });
-    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('<script>alert(1)</script>');
     expect(html).toContain('&lt;script&gt;');
     expect(html).not.toContain('javascript:alert');
     expect(html).toContain('og:title');
     expect(html).toContain('https://play.google.com/x');
     expect(escapeHtml(`a&b'`)).toBe('a&amp;b&#39;');
+  });
+
+  it.each(['t', 'p'] as const)('abre la ruta /%s según la plataforma', (route) => {
+    const html = renderSharePage({
+      route,
+      id: 'a/b?#',
+      title: 'Jast',
+      description: '',
+      imageUrl: null,
+      canonicalUrl: null,
+      heading: 'Jast',
+      subheading: null,
+      config: shareConfig({}),
+    });
+    const deepLink = `jast://open/${route}/a%2Fb%3F%23`;
+    const intent = `intent://open/${route}/a%2Fb%3F%23#Intent;scheme=jast;package=devdrez.jota_store;` +
+      'S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Ddevdrez.jota_store;end';
+    expect(html).toContain(`href="${deepLink}" data-android-intent="${intent}">Abrir en la app Jast`);
+    expect(html).toContain('Descargar en Google Play');
+    expect(html).not.toContain('App Store');
+
+    const script = html.match(/<script>(.*?)<\/script>/)![1];
+    for (const [userAgent, href] of [['Android', intent], ['iPhone', deepLink], ['Desktop', deepLink]]) {
+      const link = { href: deepLink, dataset: { androidIntent: intent } };
+      runInNewContext(script, { navigator: { userAgent }, document: { getElementById: () => link } });
+      expect(link.href).toBe(href);
+    }
   });
 });

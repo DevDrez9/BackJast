@@ -40,6 +40,7 @@ function setup() {
     review: { groupBy: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _avg: {}, _count: 0 }) },
     chatSession: { findUnique: jest.fn(), update: jest.fn() },
     orderTicket: { findFirst: jest.fn().mockResolvedValue(null) },
+    userBlock: { findFirst: jest.fn().mockResolvedValue(null) },
     staffResponseStat: { upsert: jest.fn() },
     message: { create: jest.fn().mockImplementation(async ({ data }) => data) },
   };

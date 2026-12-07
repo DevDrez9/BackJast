@@ -493,7 +493,7 @@ export class SupportTicketEntity {
   @ApiProperty({ example: UUID, description: 'User.id que creó el ticket' }) creatorId: string;
   @ApiProperty({ type: String, nullable: true, example: null, description: 'User.id del ADMIN que lo tomó' }) supportAgentId: string | null;
   @ApiProperty({ enum: SupportEntityType, example: 'ORDER' }) entityType: SupportEntityType;
-  @ApiProperty({ example: UUID, description: 'id de la orden o reseña (en GENERAL, el id del usuario que lo creó)' }) relatedEntityId: string;
+  @ApiProperty({ example: UUID, description: 'Id de la entidad del ticket (en GENERAL, el id del usuario que lo creó)' }) relatedEntityId: string;
   @ApiProperty({ enum: ['ACCOUNT', 'PAYOUT', 'RIDER', 'OTHER'], nullable: true, example: null, description: 'Solo GENERAL: tema de la consulta' }) topic: string | null;
   @ApiProperty({ example: 'El producto llegó dañado' }) reason: string;
   @ApiProperty({ enum: SupportTicketStatus, example: 'OPEN' }) status: SupportTicketStatus;

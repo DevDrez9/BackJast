@@ -1,3 +1,4 @@
+import { CHAT_USER_BLOCKED } from './chat-blocks.util';
 import { isExpiredSuspension } from '../auth/jwt.strategy';
 import { isTokenRevoked } from '../auth/token-revocation.util';
 import {
@@ -278,6 +279,10 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
       }
     } catch (e) {
       if (e instanceof ForbiddenException) {
+        if (e.message === CHAT_USER_BLOCKED) {
+          client.emit('error', { statusCode: 403, message: CHAT_USER_BLOCKED });
+          return;
+        }
         const response = e.getResponse();
         if (typeof response === 'object' && 'code' in response && response.code === STORE_PAUSED) {
           client.emit('error', response);

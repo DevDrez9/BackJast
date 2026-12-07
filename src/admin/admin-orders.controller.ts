@@ -78,7 +78,7 @@ export class AdminOrdersController {
     summary: 'Moderar una publicación: bajarla (BANNED) o restituirla (ACTIVE)',
     description:
       '**BANNED**: sale del catálogo, del buscador y de los carritos; la tienda no la puede reactivar. Las órdenes ya pagadas siguen su curso.\\n\\n' +
-      '**ACTIVE**: solo para un producto BANNED. Si la tienda hoy no cumple las condiciones para publicar (KYC aprobado, cuenta bancaria, ' +
+      '**ACTIVE**: solo para un producto BANNED. Si la tienda hoy no cumple las condiciones para publicar (KYC aprobado, cuenta bancaria si los pagos están habilitados, ' +
       'cupo de productos activos de su plan) queda **PAUSED** y la tienda lo activa cuando pueda.\\n\\n' +
       'Se notifica a la tienda con el motivo y el cambio queda en `/admin/audit-logs` (entity PRODUCTS).',
     auth: ['ADMIN'],

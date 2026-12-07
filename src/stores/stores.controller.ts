@@ -229,7 +229,7 @@ export class StoresController {
   @ApiEndpoint({
     summary: 'Perfil público de una tienda',
     description:
-      '`sellerId` = SellerProfile.id (p. ej. `product.sellerId`). Incluye rating promedio, total de reseñas, productos activos y `followersCount`. ' +
+      '`sellerId` = SellerProfile.id (p. ej. `product.sellerId`). `userId` identifica la cuenta del dueño. Incluye rating promedio, total de reseñas, productos activos y `followersCount`. ' +
       'Los productos se listan con `GET /products?sellerId=` y las reseñas con `GET /reviews/seller/:sellerId`.',
     errors: { 404: 'Tienda no encontrada' },
   })

@@ -46,8 +46,8 @@ function safeDecrypt(value: string | null | undefined): string | null {
 
 /** Vista pública (sin cifrados ni hashes). */
 function view(v: Prisma.IdentityVerificationGetPayload<{}>) {
-  const { ciNumberEnc, ciHash, ocrData, ...rest } = v;
-  return { ...rest, hasCiFront: !!v.ciFrontUrl, hasCiBack: !!v.ciBackUrl, hasSelfie: !!v.selfieUrl };
+  const { ciNumberEnc, ciHash, ocrData, ciFrontUrl, ciBackUrl, selfieUrl, ...rest } = v;
+  return { ...rest, hasCiFront: !!ciFrontUrl, hasCiBack: !!ciBackUrl, hasSelfie: !!selfieUrl };
 }
 
 /**
@@ -402,6 +402,7 @@ export class IdentityService implements OnModuleInit {
       selfieUrl: v.selfieUrl!,
       livenessChallenge: v.livenessChallenge,
       loadImage: async (url) => (await this.storage.readFile(url)).buffer,
+      resolveImageUrl: async (url) => url.startsWith('private://') ? (await this.storage.signedUrl(url)).url : url,
     });
 
     let decision = result.decision;
@@ -530,17 +531,20 @@ export class IdentityService implements OnModuleInit {
   }
 
   /** Detalle para revisar: imágenes, número declarado, OCR y puntajes. */
-  async adminGet(id: string) {
+  async adminGet(id: string, includeMedia = true) {
     const v = await this.prisma.identityVerification.findUnique({ where: { id }, include: { user: { select: { id: true, email: true, displayName: true, phone: true } } } });
     if (!v) throw new NotFoundException('Verificación no encontrada');
     const duplicates = v.ciHash
       ? await this.prisma.identityVerification.findMany({ where: { ciHash: v.ciHash, userId: { not: v.userId } }, select: { id: true, userId: true, status: true, purpose: true } })
       : [];
+    const [ciFrontUrl, ciBackUrl, selfieUrl] = includeMedia
+      ? await Promise.all([v.ciFrontUrl, v.ciBackUrl, v.selfieUrl].map((ref) => this.storage.adminMediaUrl(ref)))
+      : [null, null, null];
     return {
       ...view(v),
-      ciFrontUrl: v.ciFrontUrl,
-      ciBackUrl: v.ciBackUrl,
-      selfieUrl: v.selfieUrl,
+      ciFrontUrl,
+      ciBackUrl,
+      selfieUrl,
       ciNumber: safeDecrypt(v.ciNumberEnc),
       ocrData: v.ocrData,
       user: v.user,

@@ -1,6 +1,7 @@
-import { Body, Controller, Get, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { UserConsentsResponseDto } from './dto/user-consents.dto';
 import { UsersService } from './users.service';
-import { ApiTags, ApiCreatedResponse, ApiOkResponse } from '@nestjs/swagger';
+import { ApiTags, ApiCreatedResponse, ApiNoContentResponse, ApiOkResponse, ApiProperty } from '@nestjs/swagger';
 import { UpdateMeDto } from './dto/update-me.dto';
 import {
   ApiEndpoint,
@@ -12,10 +13,63 @@ import {
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 
+class BlockedUserDto {
+  @ApiProperty({ format: 'uuid' }) id: string;
+  @ApiProperty() displayName: string;
+  @ApiProperty({ type: String, nullable: true }) profilePictureUrl: string | null;
+}
+
 @ApiTags('Users')
 @Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
+
+  @Post(':id/block')
+  @HttpCode(204)
+  @UseGuards(JwtAuthGuard)
+  @ApiEndpoint({
+    summary: 'Bloquear usuario',
+    description: 'Usa el User.id. Repetir la solicitud devuelve 204.',
+    auth: true,
+    errors: { 400: 'No puedes bloquearte a ti mismo', 404: 'Usuario no encontrado' },
+  })
+  @ApiNoContentResponse()
+  blockUser(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
+    return this.usersService.blockUser(user.userId, id);
+  }
+
+  @Delete(':id/block')
+  @HttpCode(204)
+  @UseGuards(JwtAuthGuard)
+  @ApiEndpoint({
+    summary: 'Desbloquear usuario',
+    description: 'Usa el User.id. Devuelve 204 aunque no exista el bloqueo.',
+    auth: true,
+  })
+  @ApiNoContentResponse()
+  unblockUser(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
+    return this.usersService.unblockUser(user.userId, id);
+  }
+
+  @Get('me/blocks')
+  @UseGuards(JwtAuthGuard)
+  @ApiEndpoint({ summary: 'Listar usuarios que bloqueé', auth: true })
+  @ApiOkResponse({ type: BlockedUserDto, isArray: true })
+  listBlockedUsers(@CurrentUser() user: { userId: string }) {
+    return this.usersService.listBlockedUsers(user.userId);
+  }
+
+  @Get('me/consents')
+  @UseGuards(JwtAuthGuard)
+  @ApiEndpoint({
+    summary: 'Consultar mis consentimientos',
+    description: 'Devuelve el último registro por tipo y las versiones vigentes. Un tipo sin historial se devuelve como null.',
+    auth: true,
+  })
+  @ApiOkResponse({ type: UserConsentsResponseDto })
+  getConsents(@CurrentUser() user: { userId: string }) {
+    return this.usersService.getConsents(user.userId);
+  }
 
   @Get('me')
   @UseGuards(JwtAuthGuard)
@@ -23,7 +77,7 @@ export class UsersController {
     summary: 'Mi perfil',
     description:
       'Datos de la cuenta + perfiles: `buyerProfile` (tier, preferencias), `sellerProfile` (tienda, kycStatus, plan, ' +
-      '`hasBankAccount`) `deliveryProfile` (repartidor) y `staffMembership` (encargado de tienda). Los perfiles que el usuario no tiene vienen en null. ' +
+      '`hasBankAccount` y `bankAccountRequired`), `deliveryProfile` (repartidor) y `staffMembership` (encargado de tienda). Los perfiles que el usuario no tiene vienen en null. ' +
       'Usarlo al iniciar la app y después de cambiar de rol.',
     auth: true,
     errors: { 404: 'Usuario no encontrado' },
@@ -58,7 +112,7 @@ export class UsersController {
       'city "Por definir", plan PARTICULAR y kycStatus UNVERIFIED, y agrega el rol SELLER.\n\n' +
       'El nuevo rol funciona desde el siguiente request (no hace falta re-loguear); el campo `roles` del JWT queda desactualizado, ' +
       'así que la UI debe refrescar con `GET /users/me`.\n\n' +
-      'Siguientes pasos para poder vender: `PATCH /stores/profile`, `POST /auth/kyc/upload` y `PATCH /stores/bank-details`.',
+      'Siguientes pasos para poder vender: `PATCH /stores/profile`, `POST /auth/kyc/upload` y, si los pagos están habilitados, `PATCH /stores/bank-details`.',
     auth: true,
     errors: { 400: 'El usuario ya tiene un perfil de vendedor' },
   })

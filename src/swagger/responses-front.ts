@@ -276,11 +276,11 @@ class TicketRelatedDto {
   @ApiProperty({ type: String, nullable: true, example: UUID }) sellerId: string | null;
   @ApiProperty({ type: String, nullable: true, example: 'Tienda Don Pepe' }) storeName: string | null;
   @ApiProperty({ type: String, nullable: true, example: '200', description: 'Orden: total de la orden; pago: total del QR; reseña: total de la orden reseñada' }) amount: string | null;
-  @ApiProperty({ type: String, nullable: true, example: 'comprador@mail.com', description: 'En GENERAL: correo de quien escribió' }) buyerEmail: string | null;
-  @ApiProperty({ type: String, nullable: true, example: 'Polera oversize', description: 'Producto (orden y reseña)' }) title: string | null;
+  @ApiProperty({ type: String, nullable: true, example: 'comprador@mail.com', description: 'En GENERAL: correo de quien escribió. En USER: correo de la cuenta reportada' }) buyerEmail: string | null;
+  @ApiProperty({ type: String, nullable: true, example: 'Polera oversize', description: 'Título del producto o live asociado' }) title: string | null;
   @ApiPropertyOptional({ type: String, example: 'Disputa del pedido #JST-06B14F02: Kettlebell 8kg rojo', description: 'Solo ORDER: título listo para mostrar' }) displayTitle?: string;
-  @ApiPropertyOptional({ type: String, nullable: true, example: 'Daniela Rojas', description: 'Solo GENERAL: nombre de quien escribió' }) userName?: string | null;
-  @ApiPropertyOptional({ type: String, example: '+59170000000', description: 'Solo GENERAL: celular de quien escribió' }) phone?: string;
+  @ApiPropertyOptional({ type: String, nullable: true, example: 'Daniela Rojas', description: 'Nombre de quien escribió (GENERAL) o de la cuenta reportada (USER)' }) userName?: string | null;
+  @ApiPropertyOptional({ type: String, example: '+59170000000', description: 'Celular de quien escribió (GENERAL) o de la cuenta reportada (USER)' }) phone?: string;
 }
 class AdminSupportTicketDto extends SupportTicketListItemDto {
   @ApiProperty({ type: () => TicketRelatedDto, nullable: true, description: 'null si la entidad ya no existe o el tipo no aplica' }) related: TicketRelatedDto | null;

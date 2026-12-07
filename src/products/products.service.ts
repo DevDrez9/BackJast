@@ -1,5 +1,6 @@
 import { assertStoreActive, assertStoreVisible, pausedStores } from '../plans/store-availability';
 import { UpdateProductDto } from './dto/update-product.dto';
+import { isPaymentsEnabled } from '../config/payments-enabled';
 import { assertProductPrices } from './max-price.util';
 import { assertSellerArea } from '../delivery/coverage.util';
 import { PUBLIC_CATEGORY_SELECT, PUBLIC_SUBCATEGORY_SELECT } from '../categories/category-select';
@@ -117,7 +118,7 @@ export class ProductsService {
     if (seller.kycStatus !== 'APPROVED') {
       throw new BadRequestException('Debes tener el KYC aprobado antes de publicar productos.');
     }
-    if (!seller.accountNumber) {
+    if (isPaymentsEnabled() && !seller.accountNumber) {
       throw new BadRequestException('Debes configurar una cuenta bancaria antes de publicar productos.');
     }
     // 19-11: solo se vende desde las ciudades con delivery (La Paz, Cochabamba, Santa Cruz)
@@ -468,7 +469,7 @@ export class ProductsService {
 
   /**
    * Pausar o reactivar un producto propio. Reactivar exige las mismas
-   * condiciones que publicar (KYC aprobado, cuenta bancaria, cupo del plan).
+   * condiciones que publicar (KYC aprobado, cuenta bancaria si hay pagos habilitados, cupo del plan).
    * Un producto BANNED por la plataforma no lo puede reactivar el vendedor.
    */
   async updateProductStatus(userId: string, productId: string, status: 'ACTIVE' | 'PAUSED') {
@@ -486,7 +487,7 @@ export class ProductsService {
       if (seller.kycStatus !== 'APPROVED') {
         throw new BadRequestException('Debes tener el KYC aprobado antes de publicar productos.');
       }
-      if (!seller.accountNumber) {
+      if (isPaymentsEnabled() && !seller.accountNumber) {
         throw new BadRequestException('Debes configurar una cuenta bancaria antes de publicar productos.');
       }
       updated = await this.prisma.$transaction(async (tx) => {
@@ -518,7 +519,7 @@ export class ProductsService {
    * - BANNED: sale del catálogo, del buscador, del carrito y de la home; el
    *   vendedor no lo puede reactivar. Las órdenes ya pagadas siguen su curso.
    * - ACTIVE: solo desde BANNED. Si la tienda hoy no cumple las condiciones
-   *   para publicar (KYC, cuenta bancaria, cupo del plan) queda PAUSED y la
+   *   para publicar (KYC, cuenta bancaria si hay pagos habilitados, cupo del plan) queda PAUSED y la
    *   tienda lo reactiva cuando pueda (no se salta las reglas del plan).
    * Se notifica a la tienda con el motivo; la auditoría HTTP guarda el cambio.
    */
@@ -542,7 +543,7 @@ export class ProductsService {
     } else {
       if (product.status !== 'BANNED') throw new BadRequestException('Solo se puede restituir un producto bajado por la plataforma');
       const seller = product.seller;
-      const canPublish = seller.kycStatus === 'APPROVED' && !!seller.accountNumber && !seller.deletedAt;
+      const canPublish = seller.kycStatus === 'APPROVED' && (!isPaymentsEnabled() || !!seller.accountNumber) && !seller.deletedAt;
       updated = await this.prisma.$transaction(async (tx) => {
         let next: 'ACTIVE' | 'PAUSED' = canPublish ? 'ACTIVE' : 'PAUSED';
         if (next === 'ACTIVE' && seller.plan?.activeProductsLimit != null) {

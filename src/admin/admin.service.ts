@@ -9,6 +9,7 @@ import { SupportService } from '../support/support.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ResolutionAction } from '../support/dto/resolve-ticket.dto';
 import { phoneSearchDigits } from '../common/utils/phone.util';
+import { StorageService } from '../storage/storage.service';
 
 /** Campos de User que el backoffice puede ver (sin hash ni secreto 2FA). */
 const ADMIN_USER_SELECT = {
@@ -100,7 +101,8 @@ export class AdminService {
     private paymentsService: PaymentsService,
     private supportService: SupportService,
     private notificationsService: NotificationsService,
-    @Inject(CACHE_MANAGER) private cacheManager: Cache
+    @Inject(CACHE_MANAGER) private cacheManager: Cache,
+    private storage: StorageService,
   ) {}
 
   // 1. Aprobación manual de KYC
@@ -120,7 +122,7 @@ export class AdminService {
       'SYSTEM'
     );
 
-    return updated;
+    return { ...updated, kycPhotoUrl: await this.storage.adminMediaUrl(updated.kycPhotoUrl) };
   }
 
   // 2. Gestión de usuarios (Ban/Unban)
@@ -226,7 +228,7 @@ export class AdminService {
   async getPendingKyc(limit: number = 50, offset: number = 0, status?: 'PENDING' | 'MANUAL_REVIEW') {
     const safeLimit = Math.min(Number(limit) || 50, 200);
     const safeOffset = Number(offset) || 0;
-    return this.prisma.sellerProfile.findMany({
+    const rows = await this.prisma.sellerProfile.findMany({
       // Incluye MANUAL_REVIEW (3 fallos de OCR): antes no aparecían en ningún listado
       where: { kycStatus: status ? status : { in: ['PENDING', 'MANUAL_REVIEW'] } },
       take: safeLimit,
@@ -234,5 +236,9 @@ export class AdminService {
       orderBy: { createdAt: 'asc' },
       include: { user: { select: { email: true, displayName: true, phone: true } } }
     });
+    return Promise.all(rows.map(async (row) => ({
+      ...row,
+      kycPhotoUrl: await this.storage.adminMediaUrl(row.kycPhotoUrl),
+    })));
   }
 }

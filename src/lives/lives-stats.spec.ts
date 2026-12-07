@@ -32,7 +32,18 @@ describe('Final live stats', () => {
       data: { viewerCount: 7, peakViewers: 12, totalViewers: 30, likesCount: 20, commentsCount: 8 },
     };
     expect(await service.handleServiceEvent(evt)).toEqual({ ok: true });
-    expect(prisma.$executeRaw).toHaveBeenCalledWith(expect.any(Array), 0, 12, 7, 30, 20, 8, live.id);
+    expect(prisma.$executeRaw).toHaveBeenCalledWith(
+      expect.any(Array),
+      0,
+      12,
+      7,
+      30,
+      20,
+      8,
+      null,
+      live.id,
+      true,
+    );
     expect(await service.handleServiceEvent(evt)).toEqual({ ok: true, duplicate: true });
     expect(redis.acquire).toHaveBeenNthCalledWith(2, 'lives:evt:evt-1', 24 * 60 * 60_000);
     expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);

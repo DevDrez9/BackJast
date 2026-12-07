@@ -117,9 +117,9 @@ export class AdminIdentityController {
 
   @Get('identity/verifications/:id')
   @ApiOkResponse({ type: IdentityAdminDetailDto })
-  @ApiEndpoint({ summary: 'Detalle para revisar: fotos, CI declarado, OCR, puntajes y el mismo CI en otras cuentas', auth: ['ADMIN', 'SUPPORT'], errors: { 404: 'Verificación no encontrada' } })
-  get(@Param('id') id: string) {
-    return this.identity.adminGet(id);
+  @ApiEndpoint({ summary: 'Detalle para revisar: fotos (solo admin), CI declarado, OCR, puntajes y el mismo CI en otras cuentas', auth: ['ADMIN', 'SUPPORT'], errors: { 404: 'Verificación no encontrada' } })
+  get(@Param('id') id: string, @CurrentUser() user: { roles: Role[] }) {
+    return this.identity.adminGet(id, user.roles.includes(Role.ADMIN));
   }
 
   @Post('identity/verifications/:id/decision')

@@ -64,7 +64,6 @@ export class TwoFactorSecretDto {
 
 export class KycUploadResponseDto {
   @ApiProperty({ example: 'KYC en proceso de verificación (Pendiente)' }) message: string;
-  @ApiProperty({ example: 'http://localhost:3003/uploads/kyc/uuid.webp' }) url: string;
   @ApiProperty({ example: UUID }) userId: string;
 }
 
@@ -434,7 +433,10 @@ class ProfilePictureDto {
   @ApiProperty({ example: 'Daniela Rojas', description: 'Nombre visible' }) displayName: string;
   @ApiProperty({ type: String, nullable: true, example: null }) profilePictureUrl: string | null;
 }
-class ChatBuyerDto {
+class ChatParticipantDto {
+  @ApiProperty({ example: UUID, format: 'uuid', description: 'User.id de la cuenta participante' }) userId: string;
+}
+class ChatBuyerDto extends ChatParticipantDto {
   @ApiProperty({ type: () => ProfilePictureDto }) user: ProfilePictureDto;
 }
 class ChatLastMessageDto {
@@ -443,7 +445,7 @@ class ChatLastMessageDto {
   @ApiProperty({ example: DATE }) createdAt: string;
   @ApiProperty({ type: String, nullable: true, example: UUID, description: 'User.id del remitente' }) senderId: string | null;
 }
-class ChatSellerDto {
+class ChatSellerDto extends ChatParticipantDto {
   @ApiProperty({ example: UUID, description: 'sellerId' }) id: string;
   @ApiProperty({ example: 'Tienda Don Pepe' }) storeName: string;
   @ApiProperty({ type: String, nullable: true, example: null }) logoUrl: string | null;
@@ -458,7 +460,7 @@ class ChatProductDto extends ProductTitleDto {
 }
 export class ChatSessionListItemDto extends ChatSessionEntity {
   @ApiProperty({ type: () => ChatProductDto }) product: ChatProductDto;
-  @ApiProperty({ type: () => ChatBuyerDto, description: 'Comprador: nombre visible y foto' }) buyer: ChatBuyerDto;
+  @ApiProperty({ type: () => ChatBuyerDto, description: 'Cuenta del comprador, nombre visible y foto' }) buyer: ChatBuyerDto;
   @ApiProperty({ type: () => ChatSellerDto }) seller: ChatSellerDto;
   @ApiProperty({ type: () => ChatStaffDto, nullable: true, description: 'Encargado que atiende la conversación' }) assignedStaff: ChatStaffDto | null;
   @ApiProperty({ type: () => ChatLastMessageDto, nullable: true, description: 'Último mensaje (null si no hay mensajes)' }) lastMessage: ChatLastMessageDto | null;
@@ -470,6 +472,11 @@ export class ChatSessionListItemDto extends ChatSessionEntity {
   })
   unreadCount: number;
   @ApiProperty({ enum: ['buyer', 'seller'], example: 'seller', description: 'Cómo participo yo en esta conversación' }) myRole: string;
+}
+
+export class ChatSessionDetailDto extends ChatSessionEntity {
+  @ApiProperty({ type: () => ChatParticipantDto }) buyer: ChatParticipantDto;
+  @ApiProperty({ type: () => ChatParticipantDto }) seller: ChatParticipantDto;
 }
 
 export class ChatUnreadSummaryDto {
@@ -671,7 +678,8 @@ class MeSellerProfileDto extends StorePrivateSettingsDto {
   @ApiProperty({ enum: KycStatus, example: 'APPROVED' }) kycStatus: KycStatus;
   @ApiProperty({ example: 0 }) kycOcrFails: number;
   @ApiProperty({ type: String, nullable: true, example: 'Banco Nacional de Bolivia' }) bankName: string | null;
-  @ApiProperty({ example: true, description: 'Si ya configuró la cuenta destino de los payouts (requisito para publicar)' }) hasBankAccount: boolean;
+  @ApiProperty({ example: true, description: 'Si ya configuró la cuenta destino de los pagos' }) hasBankAccount: boolean;
+  @ApiProperty({ example: false, description: 'Si se requiere una cuenta bancaria para publicar productos' }) bankAccountRequired: boolean;
   @ApiProperty({ type: () => IdNameDto, nullable: true }) storeCategory: IdNameDto | null;
   @ApiProperty({ type: () => IdNameDto, nullable: true }) storeSubcategory: IdNameDto | null;
   @ApiProperty({ type: () => MePlanDto }) plan: MePlanDto;
@@ -684,6 +692,9 @@ class MeStaffMembershipDto {
   @ApiProperty({ example: false }) canPrepareOrders: boolean;
 }
 export class MeResponseDto {
+  @ApiProperty({ example: false, description: 'Última decisión sobre el uso publicitario de imagen' })
+  imageUseConsent: boolean;
+
   @ApiProperty({ example: UUID }) id: string;
   @ApiProperty({ example: 'user@market.com' }) email: string;
   @ApiProperty({ example: 'Daniela Rojas', description: 'Nombre visible; editable con PATCH /users/me' }) displayName: string;
@@ -736,6 +747,7 @@ export class StoreFollowStatusDto {
 }
 
 export class PublicStoreDto extends StoreBaseDto {
+  @ApiProperty({ example: UUID, format: 'uuid', description: 'User.id del dueño de la tienda' }) userId: string;
   @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ example: true, description: 'KYC aprobado (identidad verificada)' }) isVerified: boolean;
   @ApiProperty({ example: 4.6 }) averageRating: number;

@@ -9,9 +9,13 @@ import { resolveDisplayName } from '../users/display-name.util';
 import { LivesClientService } from './lives-client.service';
 import { randomUUID } from 'node:crypto';
 import { LiveProgrammingService, LIVE_TIMEZONE } from './live-programming.service';
-import { assertLiveEligibility } from './live-eligibility';
+import {
+  assertLiveEligibility,
+  liveFollowerRequirement,
+} from './live-eligibility';
 import { SearchHistoryService } from '../search/search-history.service';
 import { interestTerms, rankLives, RECO_REASONS } from './live-recommendations.util';
+import { parseTopLikers } from './top-likers.util';
 import {
   CreateLiveDto,
   EndLiveDto,
@@ -34,6 +38,10 @@ export const MSG_LIVE_PRODUCT_NOT_OWNED = 'Solo puedes agregar productos activos
 export const MSG_LIVE_PRICE_HIGHER = 'El precio del live debe ser menor al precio normal del producto';
 export const MSG_PRODUCT_NOT_IN_CATALOG = 'El producto no está en el catálogo del live';
 export const MAX_SCHEDULED_LIVES = 20;
+
+/** Puntuación de popularidad: viewerCount * 10 + likesCount. */
+export const LIVE_FEED_SCORE = { viewerCount: 10, likesCount: 1 } as const;
+const LIVE_FEED_CANDIDATE_LIMIT = 500;
 
 const SELLER_SELECT = { id: true, storeName: true, logoUrl: true, bannerUrl: true, followersCount: true, userId: true, department: true, city: true } as const;
 const PUBLIC_SELLER = { deletedAt: null, user: { status: 'ACTIVE' as const } };
@@ -359,7 +367,11 @@ export class LivesService {
     return this.detail(liveId, actor === 'ADMIN' ? null : userId);
   }
 
-  private async closeLive(liveId: string, reason: string, stats?: Partial<Record<'viewerCount' | 'peakViewers' | 'totalViewers' | 'likesCount' | 'commentsCount', number>>) {
+  private async closeLive(
+    liveId: string,
+    reason: string,
+    stats?: Record<string, unknown>,
+  ) {
     const claim = await this.prisma.live.updateMany({
       where: { id: liveId, status: LiveStatus.LIVE },
       data: { status: LiveStatus.ENDED, endedAt: new Date(), endedReason: reason.slice(0, 200), viewerCount: 0 },
@@ -387,6 +399,16 @@ export class LivesService {
   async mine(userId: string, query: ListLivesQueryDto) {
     const seller = await this.sellerOf(userId);
     return this.list({ ...query, sellerId: seller.id }, { anyStatus: !query.status, userId, internal: true });
+  }
+
+  async eligibility(userId: string) {
+    const seller = await this.sellerOf(userId);
+    const { followersCount, required, canSell } = await liveFollowerRequirement(
+      this.prisma,
+      seller.id,
+      seller.followersCount,
+    );
+    return { followersCount, required, canSell };
   }
 
   // ------------------------------------------------------------------ espectador
@@ -451,19 +473,49 @@ export class LivesService {
           }
         : {}),
     };
+    const offset = (page - 1) * limit;
     const orderBy: Prisma.LiveOrderByWithRelationInput[] = opts.anyStatus
       ? [{ createdAt: 'desc' }]
-      : status === LiveStatus.LIVE
-        ? [{ viewerCount: 'desc' }, { startedAt: 'desc' }]
-        : status === LiveStatus.SCHEDULED
-          ? [{ scheduledAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }]
-          : [{ endedAt: 'desc' }];
-    const [rows, total] = await Promise.all([
-      this.prisma.live.findMany({ where, include: LIVE_LIST_INCLUDE, orderBy, skip: (page - 1) * limit, take: limit }),
-      this.prisma.live.count({ where }),
-    ]);
+      : status === LiveStatus.SCHEDULED
+        ? [{ scheduledAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }]
+        : [{ endedAt: 'desc' }];
+    const [rows, total] = !opts.anyStatus && status === LiveStatus.LIVE
+      ? await this.listLiveByPopularity(where, offset, limit)
+      : await Promise.all([
+          this.prisma.live.findMany({ where, include: LIVE_LIST_INCLUDE, orderBy, skip: offset, take: limit }),
+          this.prisma.live.count({ where }),
+        ]);
     const flags = await this.flags(rows, opts.userId);
     return { data: rows.map((r) => this.listView(r, flags)), meta: { total, page, limit, totalPages: Math.ceil(total / limit) } };
+  }
+
+  private async listLiveByPopularity(
+    where: Prisma.LiveWhereInput,
+    offset: number,
+    limit: number,
+  ): Promise<[LiveListRow[], number]> {
+    const candidates = await this.prisma.live.findMany({
+      where,
+      select: { id: true, viewerCount: true, likesCount: true, startedAt: true },
+      orderBy: [{ startedAt: { sort: 'desc', nulls: 'last' } }, { id: 'asc' }],
+      take: LIVE_FEED_CANDIDATE_LIMIT,
+    });
+    const score = ({ viewerCount, likesCount }: (typeof candidates)[number]) =>
+      viewerCount * LIVE_FEED_SCORE.viewerCount + likesCount * LIVE_FEED_SCORE.likesCount;
+    const startedAt = (live: (typeof candidates)[number]) =>
+      live.startedAt?.getTime() ?? Number.MIN_SAFE_INTEGER;
+    const ids = candidates
+      .sort((a, b) => score(b) - score(a) || startedAt(b) - startedAt(a))
+      .slice(offset, offset + limit)
+      .map(({ id }) => id);
+    if (!ids.length) return [[], candidates.length];
+
+    const rows = await this.prisma.live.findMany({
+      where: { ...where, id: { in: ids } },
+      include: LIVE_LIST_INCLUDE,
+    });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return [ids.flatMap((id) => byId.get(id) ?? []), candidates.length];
   }
 
   async detail(liveId: string, userId: string | null = null, admin = false) {
@@ -484,6 +536,9 @@ export class LivesService {
       commentsCount: live.commentsCount,
       endedReason: live.endedReason,
       ...(isOwner ? { giftsCoins: live.giftsCoins } : {}),
+      ...(isOwner || admin
+        ? { topLikers: parseTopLikers(live.topLikers) ?? [] }
+        : {}),
       products: this.catalogView(live.products, live.status),
     };
   }
@@ -606,6 +661,7 @@ export class LivesService {
     const total = n(d.totalViewers);
     const likes = n(d.likesCount);
     const comments = n(d.commentsCount);
+    const topLikers = parseTopLikers(d.topLikers);
     // Los contadores solo suben (un evento atrasado no los baja)
     await this.prisma.$executeRaw`
       UPDATE "Live" SET
@@ -614,8 +670,9 @@ export class LivesService {
         "totalViewers"  = GREATEST("totalViewers", ${total ?? 0}::int),
         "likesCount"    = GREATEST("likesCount", ${likes ?? 0}::int),
         "commentsCount" = GREATEST("commentsCount", ${comments ?? 0}::int),
+        "topLikers"     = COALESCE(${topLikers ? JSON.stringify(topLikers) : null}::jsonb, "topLikers"),
         "updatedAt"     = NOW()
-      WHERE "id" = ${liveId}`;
+      WHERE "id" = ${liveId} AND (${final} OR "status" = 'LIVE')`;
   }
 
   /**

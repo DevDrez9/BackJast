@@ -22,6 +22,7 @@ describe('SaleOffersService', () => {
   let service: SaleOffersService;
   let prisma: {
     chatSession: { findUnique: jest.Mock; updateMany: jest.Mock; update: jest.Mock };
+    userBlock: { findFirst: jest.Mock };
     storeStaff: { findUnique: jest.Mock };
     product: { findFirst: jest.Mock };
     saleOffer: { findUnique: jest.Mock; findUniqueOrThrow: jest.Mock; findMany: jest.Mock; updateMany: jest.Mock; create: jest.Mock };
@@ -33,6 +34,7 @@ describe('SaleOffersService', () => {
 
   beforeEach(() => {
     prisma = {
+      userBlock: { findFirst: jest.fn().mockResolvedValue(null) },
       sellerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'store' }) },
       sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
       subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },

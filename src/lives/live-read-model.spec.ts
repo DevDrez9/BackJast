@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { LivesService } from './lives.service';
 
 const live = {
+  viewerCount: 12, likesCount: 20, startedAt: new Date(1000),
   id: 'live', sellerId: 'store', title: 'Estreno', roomId: 'room', status: 'LIVE',
   seller: { id: 'store', userId: 'owner', bannerUrl: 'https://cdn.example/banner.webp', followersCount: 62 },
   _count: { products: 1 },
@@ -23,11 +24,24 @@ it('scope following requiere sesión y devuelve flags, portada y contador', asyn
   };
   const service = new LivesService(prisma as never, {} as never);
   await expect(service.list({ scope: 'following' })).rejects.toMatchObject({ status: 401 });
-  await expect(service.list({ scope: 'following' }, { userId: 'buyer' })).resolves.toMatchObject({
-    data: [{ isFollowing: true, isReminded: true, store: { bannerUrl: live.seller.bannerUrl, followersCount: 62 } }],
+  await expect(service.list({ scope: 'following', categoryId: 'category', sellerId: 'store', q: ' Estreno ' }, { userId: 'buyer' })).resolves.toMatchObject({
+    data: [{ viewerCount: 12, likesCount: 20, isFollowing: true, isReminded: true, store: { bannerUrl: live.seller.bannerUrl, followersCount: 62 } }],
   });
-  expect(prisma.live.findMany).toHaveBeenCalledWith(expect.objectContaining({
-    where: expect.objectContaining({ seller: expect.objectContaining({ followers: { some: { userId: 'buyer' } } }) }),
+  const where = expect.objectContaining({
+    status: 'LIVE',
+    categoryId: 'category',
+    sellerId: 'store',
+    seller: expect.objectContaining({ deletedAt: null, followers: { some: { userId: 'buyer' } } }),
+    AND: [{ OR: [
+      { title: { contains: 'Estreno', mode: 'insensitive' } },
+      { tags: { has: 'estreno' } },
+      { seller: { storeName: { contains: 'Estreno', mode: 'insensitive' } } },
+      { products: { some: { isActive: true, product: { title: { contains: 'Estreno', mode: 'insensitive' } } } } },
+    ] }],
+  });
+  expect(prisma.live.findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ where, take: 500 }));
+  expect(prisma.live.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    where: expect.objectContaining({ ...prisma.live.findMany.mock.calls[0][0].where, id: { in: ['live'] } }),
   }));
 });
 
@@ -69,3 +83,31 @@ it('registra viewer.left con máximo atómico, deduplicación e invalidación de
   expect(redis.deleteKey).toHaveBeenCalledWith('reco:signals:buyer');
 });
 
+
+it('ordena los lives por espectadores y corazones antes de paginar, con desempate por inicio', async () => {
+  const candidates = [
+    { id: 'fewer-likes', viewerCount: 10, likesCount: 2, startedAt: new Date(5000) },
+    { id: 'fewer-viewers', viewerCount: 9, likesCount: 5, startedAt: new Date(4000) },
+    { id: 'older-tie', viewerCount: 10, likesCount: 20, startedAt: new Date(3000) },
+    { id: 'newer-tie', viewerCount: 9, likesCount: 30, startedAt: new Date(3500) },
+    { id: 'most-popular', viewerCount: 10, likesCount: 25, startedAt: new Date(1000) },
+  ];
+  const findMany = jest.fn().mockImplementation(async ({ select, where }) => {
+    if (select) return [...candidates];
+    return candidates.filter(({ id }) => where.id.in.includes(id)).map((row) => ({ ...live, ...row }));
+  });
+  const prisma = { live: { findMany } };
+  const service = new LivesService(prisma as never, {} as never);
+
+  await expect(service.list({ limit: 3 }, { internal: true })).resolves.toMatchObject({
+    data: [
+      { id: 'most-popular', viewerCount: 10, likesCount: 25 },
+      { id: 'newer-tie', viewerCount: 9, likesCount: 30 },
+      { id: 'older-tie', viewerCount: 10, likesCount: 20 },
+    ],
+    meta: { total: 5, totalPages: 2 },
+  });
+  await expect(service.list({ page: 2, limit: 3 }, { internal: true })).resolves.toMatchObject({
+    data: [{ id: 'fewer-likes' }, { id: 'fewer-viewers' }],
+  });
+});

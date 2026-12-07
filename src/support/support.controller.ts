@@ -26,10 +26,11 @@ export class SupportController {
   @Post()
   @UseGuards(JwtAuthGuard)
   @ApiEndpoint({
-    summary: 'Crear ticket: disputar una orden, reportar una reseña o consulta general',
+    summary: 'Crear ticket: disputar una orden, reportar contenido o enviar una consulta',
     description:
       '**ORDER**: solo el comprador y con el pago HELD_IN_ESCROW; congela los fondos (orden → DISPUTED). ' +
       '**REVIEW**: el comprador o el vendedor de esa reseña. Solo un ticket abierto por entidad. ' +
+      '**USER, PRODUCT, LIVE**: requieren el id de la entidad y un motivo de reporte. Se admite un reporte abierto por usuario y entidad. ' +
       '**GENERAL**: cualquier usuario, sin `relatedEntityId` y con `topic` (ACCOUNT | PAYOUT | RIDER | OTHER); no toca órdenes ni fondos. ' +
       'Máximo 3 consultas GENERAL abiertas por usuario. Soporte la cierra con `PATCH /support/ticket/:id/resolve` (DISMISS o sin acción) y una `resolutionNote` que el usuario ve en «Mis tickets». ' +
       'La evidencia (imageUrls, máx. 10) se sube antes con `POST /storage/upload` (context=documents).',
@@ -44,9 +45,12 @@ export class SupportController {
         'Ya hay un reporte abierto para esta reseña',
         'No tienes permisos para reportar esta reseña',
         'relatedEntityId es obligatorio',
+        'Motivo de reporte inválido',
+        'No puedes reportarte a ti mismo',
+        'Ya reportaste esto; soporte lo está revisando',
         'Ya tienes 3 consultas abiertas. Espera la respuesta de soporte antes de abrir otra.',
       ],
-      404: ['Orden no encontrada', 'Reseña no encontrada'],
+      404: ['Orden no encontrada', 'Reseña no encontrada', 'Usuario no encontrado', 'Producto no encontrado', 'Live no encontrado'],
     },
   })
   @ApiCreatedResponse({ type: SupportTicketEntity })
@@ -75,7 +79,7 @@ export class SupportController {
     summary: 'Listar tickets',
     description:
       'Más recientes primero. Filtros opcionales `status` y `entityType`. Paginado `{ data, total, page, limit }` (page 1 y 50 por página por defecto). ' +
-      'Cada ticket trae `related { sellerId, storeName, amount, buyerEmail, title }` según su tipo (orden, pago o reseña) para listar sin pedir el detalle.',
+      'Cada ticket trae `related { sellerId, storeName, amount, buyerEmail, title }` según su tipo (incluye datos del usuario reportado o el título del producto o live) para listar sin pedir el detalle.',
     auth: ['ADMIN'],
     validation: true,
   })

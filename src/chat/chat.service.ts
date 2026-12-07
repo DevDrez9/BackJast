@@ -1,3 +1,4 @@
+import { assertChatNotBlocked } from './chat-blocks.util';
 import { resolveSellerTerms } from '../plans/commission.util';
 import { assertStoreActive, assertStoreVisible } from '../plans/store-availability';
 import { activeChatStage, findActiveChat } from './active-chat';
@@ -139,6 +140,7 @@ export class ChatService {
     const key = { buyerId: buyerProfile.id, sellerId: product.sellerId, productId: product.id };
     const greeting = this.filterContent(this.sanitizeContent(product.chatGreeting ?? ''));
     return this.withActiveChatRetry(async (tx) => {
+      await assertChatNotBlocked(tx, userId, [product.seller.userId]);
       await assertStoreVisible(tx, product.sellerId);
       const existing = await findActiveChat(tx, key);
       if (existing) return { ...existing, isNew: false, autoReply: null };
@@ -280,6 +282,11 @@ export class ChatService {
     if (!participant) {
       throw new BadRequestException('No tienes acceso a esta sesión');
     }
+
+    const recipientIds = participant === 'BUYER'
+      ? [session.seller.userId, ...(session.assignedStaffId ? [session.assignedStaffId] : [])]
+      : [session.buyer.userId];
+    await assertChatNotBlocked(this.prisma, senderId, recipientIds);
 
     if (participant !== 'BUYER') {
       const paidOrder = session.orderId && await this.prisma.orderTicket.findFirst({
@@ -429,9 +436,19 @@ export class ChatService {
   private async participantFilter(userId: string, role?: ChatRole): Promise<Prisma.ChatSessionWhereInput> {
     const store = role === 'buyer' ? null : await findStoreForUser(this.prisma, userId);
     const asStore: Prisma.ChatSessionWhereInput = store ? { sellerId: store.sellerId } : { seller: { userId } };
-    if (role === 'buyer') return { buyer: { userId } };
-    if (role === 'seller') return asStore;
-    return { OR: [{ buyer: { userId } }, asStore] };
+    const visibleUser = { blocksReceived: { none: { blockerId: userId } } };
+    const asBuyer: Prisma.ChatSessionWhereInput = {
+      buyer: { userId },
+      seller: { user: visibleUser },
+      OR: [{ assignedStaffId: null }, { assignedStaff: visibleUser }],
+    };
+    const asVisibleStore: Prisma.ChatSessionWhereInput = {
+      ...asStore,
+      buyer: { user: visibleUser },
+    };
+    if (role === 'buyer') return asBuyer;
+    if (role === 'seller') return asVisibleStore;
+    return { OR: [asBuyer, asVisibleStore] };
   }
 
   async getUserSessions(userId: string, filters: { stage?: ChatStage; role?: ChatRole } = {}) {
@@ -443,7 +460,7 @@ export class ChatService {
       include: {
         product: { select: { id: true, title: true, imageUrls: true } },
         buyer: { select: { userId: true, user: { select: { email: true, displayName: true, profilePictureUrl: true } } } },
-        seller: { select: { id: true, storeName: true, logoUrl: true } },
+        seller: { select: { id: true, userId: true, storeName: true, logoUrl: true } },
         assignedStaff: { select: { id: true, email: true, displayName: true } },
         saleOffers: activeSaleOffer(),
         messages: { orderBy: { createdAt: 'desc' }, take: 1, select: { content: true, kind: true, createdAt: true, senderId: true } },
@@ -459,6 +476,7 @@ export class ChatService {
     return sessions.map(({ messages, buyer, assignedStaff, saleOffers, ...s }) => ({
       ...s,
       buyer: {
+        userId: buyer.userId,
         user: { displayName: resolveDisplayName(buyer.user), profilePictureUrl: buyer.user.profilePictureUrl },
       },
       assignedStaff: assignedStaff
@@ -590,7 +608,12 @@ export class ChatService {
     const active = activeSaleOffer();
     const offer = await this.prisma.saleOffer.findFirst({ include: active.include, orderBy: active.orderBy, where: { ...active.where, chatSessionId } });
     const { buyer, seller, ...details } = session;
-    return { ...details, ...(offer ? { activeOffer: saleOfferView(offer) } : {}) };
+    return {
+      ...details,
+      buyer: { userId: buyer.userId },
+      seller: { userId: seller.userId },
+      ...(offer ? { activeOffer: saleOfferView(offer) } : {}),
+    };
   }
 
   async getSessionMessages(chatSessionId: string, userId: string, limit?: number, before?: Date) {

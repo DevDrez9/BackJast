@@ -1,6 +1,10 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
-import { ApiExcludeController, ApiTags } from '@nestjs/swagger';
+import {
+  LiveGiftsEnabledGuard,
+  isLiveGiftsEnabled,
+} from '../config/live-gifts-enabled.guard';
+import { ApiExcludeController, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { Role } from '@prisma/client';
 import type { Request } from 'express';
@@ -58,8 +62,37 @@ export class LivesController {
   @UseGuards(OptionalJwtAuthGuard)
   @ApiEndpoint({
     summary: 'Lives EN VIVO, programados o terminados',
-    description: 'Por defecto los EN VIVO (más vistos primero). `status=SCHEDULED` = próximos (fecha ascendente). `q` busca en título, tags, tienda y productos del catálogo.',
+    description: 'Por defecto muestra hasta los 500 EN VIVO más recientes que coinciden con los filtros, ordenados por `viewerCount * 10 + likesCount` y luego por inicio más reciente. Cada live incluye `viewerCount` y `likesCount`. `status=SCHEDULED` = próximos (fecha ascendente). `q` busca en título, tags, tienda y productos del catálogo.',
     validation: true,
+  })
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      required: ['data', 'meta'],
+      properties: {
+        data: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['id', 'viewerCount', 'likesCount'],
+            properties: {
+              id: { type: 'string', format: 'uuid' },
+              viewerCount: { type: 'integer', minimum: 0 },
+              likesCount: { type: 'integer', minimum: 0 },
+            },
+          },
+        },
+        meta: {
+          type: 'object',
+          properties: {
+            total: { type: 'integer' },
+            page: { type: 'integer' },
+            limit: { type: 'integer' },
+            totalPages: { type: 'integer' },
+          },
+        },
+      },
+    },
   })
   list(@Query() query: ListLivesQueryDto, @CurrentUser() user?: { userId: string }) {
     return this.lives.list(query, { userId: user?.userId });
@@ -138,7 +171,7 @@ export class LivesController {
   @Get('gifts')
   @ApiEndpoint({ summary: 'Regalos disponibles (precio en monedas, imagen, animación)' })
   giftTypes() {
-    return this.gifts.list();
+    return isLiveGiftsEnabled() ? this.gifts.list() : [];
   }
 
   @Get('me')
@@ -147,6 +180,23 @@ export class LivesController {
   @ApiEndpoint({ summary: 'Mis lives (todos los estados, o filtrados por status)', auth: ['SELLER'], validation: true })
   mine(@CurrentUser() user: any, @Query() query: ListLivesQueryDto) {
     return this.lives.mine(user.userId, query);
+  }
+
+  @Get('me/eligibility')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SELLER)
+  @ApiEndpoint({
+    summary: 'Requisitos de mi tienda para hacer lives',
+    description:
+      '`required` es 0 para tiendas exentas. `canSell` indica si el plan permite vender.',
+    auth: ['SELLER'],
+    errors: { 403: 'Necesitas una tienda para hacer lives' },
+  })
+  @ApiOkResponse({
+    schema: { example: { followersCount: 12, required: 0, canSell: true } },
+  })
+  eligibility(@CurrentUser() user: { userId: string }) {
+    return this.lives.eligibility(user.userId);
   }
 
   @Get('me/earnings')
@@ -164,7 +214,7 @@ export class LivesController {
   }
 
   @Post('me/earnings/withdraw')
-  @UseGuards(JwtAuthGuard, RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, LiveGiftsEnabledGuard)
   @Roles(Role.SELLER)
   @ApiEndpoint({ summary: 'Retirar todo el saldo disponible de regalos', auth: ['SELLER'] })
   withdraw(@CurrentUser() user: { userId: string }) {
@@ -176,7 +226,8 @@ export class LivesController {
   @Roles(Role.SELLER)
   @ApiEndpoint({
     summary: 'Crear (programar) un live',
-    description: 'Requiere el mínimo de seguidores. Queda SCHEDULED hasta POST /lives/:id/start.',
+    description:
+      'Aplica el mínimo de seguidores de la tienda. Queda SCHEDULED hasta POST /lives/:id/start.',
     auth: ['SELLER'],
     validation: true,
     errors: { 400: [MSG_LIVE_PRODUCT_NOT_OWNED, 'La fecha programada ya pasó'], 403: 'Necesitas una tienda para hacer lives' },
@@ -189,7 +240,9 @@ export class LivesController {
   @UseGuards(OptionalJwtAuthGuard)
   @ApiEndpoint({
     summary: 'Detalle del live con su catálogo',
-    description: '`products[].currentPrice` = precio que se cobra si compras ahora desde el live (precio de live solo mientras está EN VIVO). `stockAvailable` es el stock del producto (uno solo). Token opcional (`isOwner`).',
+    description:
+      '`products[].currentPrice` = precio que se cobra si compras ahora desde el live (precio de live solo mientras está EN VIVO). `stockAvailable` es el stock del producto (uno solo). Token opcional (`isOwner`). ' +
+      'El dueño y los administradores reciben `topLikers`: un arreglo de hasta 5 objetos `{ userId: string, name: string, avatarUrl: string | null, count: integer }`, o `[]` si no hay datos. Para los espectadores se omite el campo.',
     errors: { 404: 'Live no encontrado' },
   })
   detail(@CurrentUser() user: any, @Param('id', uuid) id: string) {
@@ -282,7 +335,7 @@ export class LivesController {
   }
 
   @Post(':id/gifts')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, LiveGiftsEnabledGuard)
   @ApiEndpoint({
     summary: 'Enviar un regalo',
     description: 'Descuenta las monedas y registra el regalo en una sola operación. Reintentar con el mismo `clientRequestId` no descuenta dos veces (`duplicate: true`). Devuelve el saldo nuevo.',
@@ -303,7 +356,7 @@ export class CoinsController {
   @Get('packages')
   @ApiEndpoint({ summary: 'Paquetes de monedas a la venta' })
   packages() {
-    return this.coins.listPackages();
+    return isLiveGiftsEnabled() ? this.coins.listPackages() : [];
   }
 
   @Get('wallet')
@@ -321,7 +374,7 @@ export class CoinsController {
   }
 
   @Post('purchase')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, LiveGiftsEnabledGuard)
   @ApiEndpoint({
     summary: 'Recargar monedas (QR)',
     description: 'Devuelve el QR. Al pagarse llegan los eventos `coins.credited` y `payment.confirmed` por el socket del back. Las monedas no se devuelven en dinero.',

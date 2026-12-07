@@ -1,3 +1,5 @@
+import { ValidationPipe } from '@nestjs/common';
+import { RegisterDto } from './dto/register.dto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { AuthService } from './auth.service';
 import { UsersService } from '../users/users.service';
@@ -22,6 +24,7 @@ describe('AuthService', () => {
 
   beforeEach(async () => {
     usersService = {
+      createUser: jest.fn().mockResolvedValue({ id: 'u1', email: 'test@test.com', roles: ['BUYER'] }),
       findByPhone: jest.fn(),
       findById: jest.fn(),
       findByEmail: jest.fn(),
@@ -51,6 +54,50 @@ describe('AuthService', () => {
     }).compile();
 
     service = module.get<AuthService>(AuthService);
+  });
+
+  describe('register: consentimientos', () => {
+    const registration = { email: 'test@test.com', phone: '+59170000002', password: 'Password123!' };
+    const explicit = { acceptTerms: true, acceptPrivacy: true };
+
+    it.each([{}, { imageUseConsent: true }])('registra solo los documentos para el cliente legacy con %j', async (options) => {
+      await service.register({ ...registration, ...options });
+      expect(usersService.createUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          consents: { createMany: { data: [
+            { type: 'TERMS', version: '1.1', granted: true, source: 'register_legacy' },
+            { type: 'PRIVACY', version: '1.0', granted: true, source: 'register_legacy' },
+          ] } },
+        }),
+        undefined,
+      );
+    });
+
+    it.each([
+      [{ acceptTerms: false }, 'Debes aceptar los términos y condiciones'],
+      [{ acceptPrivacy: false }, 'Debes aceptar la política de privacidad'],
+    ] as const)('rechaza el registro con %j', async (options, message) => {
+      await expect(service.register({ ...registration, ...options })).rejects.toMatchObject({
+        status: 400,
+        message,
+      });
+      expect(usersService.createUser).not.toHaveBeenCalled();
+    });
+
+    it.each([{}, { imageUseConsent: false }])('registra la cláusula 7 junto con ambos documentos para %j', async (options) => {
+      const pipe = new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true });
+      const dto = await pipe.transform({ ...registration, ...explicit, ...options }, { type: 'body', metatype: RegisterDto });
+      const ip = '192.0.2.1';
+      await service.register(dto, { ip, userAgent: 'a'.repeat(301) });
+
+      const [{ consents }] = (usersService.createUser as jest.Mock).mock.calls[0];
+      const metadata = { granted: true, source: 'register', ip, userAgent: 'a'.repeat(300) };
+      expect(consents.createMany.data).toEqual([
+        { ...metadata, type: 'TERMS', version: '1.1' },
+        { ...metadata, type: 'PRIVACY', version: '1.0' },
+        { ...metadata, type: 'IMAGE_USE', version: '1.1' },
+      ]);
+    });
   });
 
   describe('login', () => {

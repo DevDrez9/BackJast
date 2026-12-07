@@ -2,8 +2,10 @@ import { ApiOkResponse } from '@nestjs/swagger';
 import { Public } from '../common/decorators/public.decorator';
 import { Controller, Get, Module } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { DEFAULT_QR_TTL, positiveNumber, readSetting, settingKeys } from './app-settings';
+import { DEFAULT_QR_TTL, nonNegativeNumber, positiveNumber, readSetting, settingKeys } from './app-settings';
+import { isPaymentsEnabled } from './payments-enabled';
 import { isDeliveryEnabled } from './delivery-enabled.guard';
+import { isLiveGiftsEnabled } from './live-gifts-enabled.guard';
 import { readServiceFeeTiers } from '../orders/service-fee.util';
 
 @Controller('config')
@@ -18,6 +20,8 @@ export class PublicConfigController {
       properties: {
         marketplaceDirectBuy: { type: 'boolean', default: false },
         deliveryEnabled: { type: 'boolean' },
+        paymentsEnabled: { type: 'boolean', default: false },
+        liveGiftsEnabled: { type: 'boolean', default: false },
         liveMinFollowers: { type: 'number' },
         maxProductPrice: { type: 'number' },
         giftPayoutMinBs: { type: 'number' },
@@ -45,7 +49,9 @@ export class PublicConfigController {
     return {
       marketplaceDirectBuy: directBuy === true,
       deliveryEnabled: isDeliveryEnabled(),
-      liveMinFollowers: positiveNumber(followers, 50),
+      paymentsEnabled: isPaymentsEnabled(),
+      liveGiftsEnabled: isLiveGiftsEnabled(),
+      liveMinFollowers: nonNegativeNumber(followers, 50),
       maxProductPrice: positiveNumber(price, 30000),
       serviceFeeTiers: tiers,
       qrTtlMinutes: {

@@ -1,9 +1,28 @@
-import { IsEmail, IsNotEmpty, IsString, MinLength, MaxLength, IsOptional, IsPhoneNumber, Matches } from 'class-validator';
+import { IsBoolean, IsEmail, IsNotEmpty, IsString, MinLength, MaxLength, IsOptional, IsPhoneNumber, Matches } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { NormalizePhone } from '../../common/decorators/phone.decorator';
 
 export class RegisterDto {
+  @ApiProperty({ required: false, description: 'Aceptación de los términos y condiciones, incluida la autorización de uso de imagen de la cláusula 7 de la versión 1.1' })
+  @IsOptional()
+  @IsBoolean()
+  acceptTerms?: boolean;
+
+  @ApiProperty({ required: false, description: 'Aceptación de la política de privacidad' })
+  @IsOptional()
+  @IsBoolean()
+  acceptPrivacy?: boolean;
+
+  @ApiProperty({
+    required: false,
+    deprecated: true,
+    description: 'Campo obsoleto. Si se envía, el registro ignora su valor.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  imageUseConsent?: boolean;
+
   @ApiProperty({ example: 'user@market.com' })
   @IsEmail({}, { message: 'Debe ser un correo electrónico válido' })
   email: string;

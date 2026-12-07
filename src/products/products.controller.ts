@@ -90,7 +90,7 @@ export class ProductsController {
   @ApiEndpoint({
     summary: 'Publicar un producto',
     description:
-      'Requisitos del vendedor: kycStatus=APPROVED y cuenta bancaria configurada (`PATCH /stores/bank-details`). ' +
+      'Requisitos del vendedor: kycStatus=APPROVED y, si los pagos están habilitados, cuenta bancaria configurada (`PATCH /stores/bank-details`). ' +
       'Respeta el límite de productos activos del plan. Las imágenes (máx. 5) se suben antes con `POST /storage/upload-multiple` (context=products).\n\n' +
       '`costPrice` (opcional) = valor de compra / capital por unidad: es privado del dueño y permite ver la ganancia real ' +
       '(`unitProfit` en la respuesta, `profit` en `GET /orders/my-sales` y `GET /stores/me/earnings`).',
@@ -178,7 +178,7 @@ export class ProductsController {
     summary: 'Pausar o reactivar mi producto',
     description:
       'PAUSED lo oculta del catálogo sin perder nada (imágenes, stock, reseñas). ACTIVE lo vuelve a publicar y exige lo mismo que publicar: ' +
-      'KYC aprobado, cuenta bancaria y cupo en el plan. Un producto BANNED por la plataforma no se puede reactivar.',
+      'KYC aprobado, cuenta bancaria si los pagos están habilitados y cupo en el plan. Un producto BANNED por la plataforma no se puede reactivar.',
     auth: ['SELLER'],
     validation: true,
     errors: {

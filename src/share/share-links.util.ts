@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 /**
  * Enlaces públicos para compartir productos y tiendas (/p/:id, /t/:sellerId)
  * y archivos de verificación de App Links (Android) / Universal Links (iOS).
@@ -14,8 +16,8 @@ export interface ShareConfig {
   baseUrl: string | null;
   productUrlTemplate: string | null;
   storeUrlTemplate: string | null;
-  androidPackage: string | null;
-  androidStoreUrl: string | null;
+  androidPackage: string;
+  androidStoreUrl: string;
   iosAppIds: string[];
   iosStoreUrl: string | null;
 }
@@ -29,13 +31,15 @@ const list = (v: string | undefined) =>
 export function shareConfig(env: NodeJS.ProcessEnv = process.env): ShareConfig {
   const base = (env.PUBLIC_WEB_URL ?? '').trim().replace(/\/+$/, '');
   const enabled = /^https?:\/\//.test(base);
+  const androidPackage = env.ANDROID_APP_PACKAGE?.trim() || 'devdrez.jota_store';
   return {
     enabled,
     baseUrl: enabled ? base : null,
     productUrlTemplate: enabled ? `${base}/p/{productId}` : null,
     storeUrlTemplate: enabled ? `${base}/t/{sellerId}` : null,
-    androidPackage: env.ANDROID_APP_PACKAGE?.trim() || null,
-    androidStoreUrl: env.ANDROID_STORE_URL?.trim() || null,
+    androidPackage,
+    androidStoreUrl: env.ANDROID_STORE_URL?.trim() ||
+      `https://play.google.com/store/apps/details?id=${encodeURIComponent(androidPackage)}`,
     iosAppIds: list(env.IOS_APP_IDS),
     iosStoreUrl: env.IOS_STORE_URL?.trim() || null,
   };
@@ -70,6 +74,8 @@ export function escapeHtml(s: string | null | undefined): string {
 }
 
 export interface SharePageInput {
+  route: 'p' | 't';
+  id: string;
   title: string;
   description: string;
   imageUrl: string | null;
@@ -79,15 +85,22 @@ export interface SharePageInput {
   config: ShareConfig;
 }
 
-/** Página mínima: metadatos Open Graph (vista previa en WhatsApp/Facebook) + botones de la app. Sin JS. */
+const OPEN_APP_SCRIPT = "if (/Android/i.test(navigator.userAgent)) { const link = document.getElementById('open-app'); link.href = link.dataset.androidIntent; }";
+export const OPEN_APP_SCRIPT_HASH = createHash('sha256').update(OPEN_APP_SCRIPT).digest('base64');
+
+/** Página mínima con metadatos Open Graph y botones de la app. */
 export function renderSharePage(p: SharePageInput): string {
   const t = escapeHtml(p.title);
   const d = escapeHtml(p.description.slice(0, 200));
   const img = p.imageUrl && /^https?:\/\//.test(p.imageUrl) ? escapeHtml(p.imageUrl) : null;
   const url = p.canonicalUrl ? escapeHtml(p.canonicalUrl) : null;
+  const appPath = `open/${p.route}/${encodeURIComponent(p.id)}`;
+  const intent = `intent://${appPath}#Intent;scheme=jast;package=${encodeURIComponent(p.config.androidPackage)};` +
+    `S.browser_fallback_url=${encodeURIComponent(p.config.androidStoreUrl)};end`;
   const buttons = [
-    p.config.androidStoreUrl ? `<a class="btn" href="${escapeHtml(p.config.androidStoreUrl)}">Descargar para Android</a>` : '',
-    p.config.iosStoreUrl ? `<a class="btn alt" href="${escapeHtml(p.config.iosStoreUrl)}">Descargar para iPhone</a>` : '',
+    `<a class="btn" id="open-app" href="${escapeHtml(`jast://${appPath}`)}" data-android-intent="${escapeHtml(intent)}">Abrir en la app Jast</a>`,
+    `<a class="btn alt" href="${escapeHtml(p.config.androidStoreUrl)}">Descargar en Google Play</a>`,
+    p.config.iosStoreUrl ? `<a class="btn alt" href="${escapeHtml(p.config.iosStoreUrl)}">Descargar en App Store</a>` : '',
   ].join('');
   return `<!doctype html>
 <html lang="es">
@@ -113,8 +126,7 @@ ${url ? `<meta property="og:url" content="${url}"><link rel="canonical" href="${
   .btns { display: grid; gap: 10px; margin-top: 24px; }
   .btn { display: block; text-align: center; padding: 14px; border-radius: 10px; background: #1b1b1b; color: #fff; text-decoration: none; font-weight: 600; }
   .btn.alt { background: #fff; color: #1b1b1b; border: 1px solid #ccc; }
-  .note { font-size: 13px; color: #777; margin-top: 18px; }
-  @media (prefers-color-scheme: dark) { body { background: #121212; color: #eee; } p, .note { color: #aaa; } .btn { background: #eee; color: #121212; } .btn.alt { background: #121212; color: #eee; border-color: #444; } }
+  @media (prefers-color-scheme: dark) { body { background: #121212; color: #eee; } p { color: #aaa; } .btn { background: #eee; color: #121212; } .btn.alt { background: #121212; color: #eee; border-color: #444; } }
 </style>
 </head>
 <body>
@@ -123,8 +135,8 @@ ${img ? `<img src="${img}" alt="">` : ''}
 <h1>${escapeHtml(p.heading)}</h1>
 ${p.subheading ? `<p>${escapeHtml(p.subheading)}</p>` : ''}
 <div class="btns">${buttons}</div>
-<p class="note">Si tienes la app Jast instalada, este enlace se abre directamente en la app.</p>
 </main>
+<script>${OPEN_APP_SCRIPT}</script>
 </body>
 </html>`;
 }

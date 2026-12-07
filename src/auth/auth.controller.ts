@@ -1,4 +1,5 @@
-import { Controller, Post, Body, HttpCode, HttpStatus, UseInterceptors, UploadedFile, BadRequestException, UseGuards } from '@nestjs/common';
+import { Controller, Post, Body, HttpCode, HttpStatus, UseInterceptors, UploadedFile, BadRequestException, UseGuards, Req } from '@nestjs/common';
+import type { Request } from 'express';
 import { AuthGuard } from '@nestjs/passport';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { AuthService } from './auth.service';
@@ -37,11 +38,17 @@ export class AuthController {
       'nombre provisional `Tienda-<timestamp>`, plan PARTICULAR y kycStatus UNVERIFIED.\n\n' +
       'Devuelve directamente la sesión (no hace falta llamar a /auth/login después).',
     validation: true,
-    errors: { 409: 'El correo electrónico, celular o carnet de identidad ya están registrados' },
+    errors: {
+      400: ['Debes aceptar los términos y condiciones', 'Debes aceptar la política de privacidad'],
+      409: 'El correo electrónico, celular o carnet de identidad ya están registrados',
+    },
   })
   @ApiCreatedResponse({ type: AuthResponseDto })
-  register(@Body() registerDto: RegisterDto) {
-    return this.authService.register(registerDto);
+  register(@Body() registerDto: RegisterDto, @Req() request: Request) {
+    return this.authService.register(registerDto, {
+      ip: request.ip,
+      userAgent: request.get('user-agent'),
+    });
   }
 
   @Throttle({ default: { limit: 5, ttl: 60000 } }) // Solo 5 intentos de login por minuto
@@ -112,7 +119,7 @@ export class AuthController {
     // Enviar a cola de OCR
     await this.authService.enqueueKycVerify(user.userId, ci, file.buffer);
 
-    return { message: 'KYC en proceso de verificación (Pendiente)', url, userId: user.userId };
+    return { message: 'KYC en proceso de verificación (Pendiente)', userId: user.userId };
   }
 
   @Post('2fa/generate')

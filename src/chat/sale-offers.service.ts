@@ -1,3 +1,4 @@
+import { assertChatNotBlocked } from './chat-blocks.util';
 import { assertStoreActive } from '../plans/store-availability';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -50,6 +51,7 @@ export class SaleOffersService {
 
   async create(sessionId: string, userId: string, { quantity, variantId, size }: CreateSaleOfferDto) {
     const session = await this.session(sessionId, userId, true);
+    await assertChatNotBlocked(this.prisma, userId, [session.buyer.userId]);
     await assertStoreActive(this.prisma, session.sellerId);
     const [ttl, tiers] = await Promise.all([
       readSetting(this.prisma, settingKeys.saleOfferTtlHours), readServiceFeeTiers(this.prisma),

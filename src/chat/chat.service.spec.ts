@@ -10,6 +10,7 @@ describe('ChatService', () => {
 
   beforeEach(async () => {
     const prismaMock: any = {
+      userBlock: { findFirst: jest.fn().mockResolvedValue(null) },
       sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
       subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
       chatSession: {
@@ -49,6 +50,28 @@ describe('ChatService', () => {
 
     service = module.get<ChatService>(ChatService);
     prisma = module.get<PrismaService>(PrismaService);
+  });
+
+  it.each([
+    ['buyer-user', 'seller-user'],
+    ['seller-user', 'buyer-user'],
+  ])('rechaza mensajes de %s cuando existe un bloqueo con %s', async (senderId, recipientId) => {
+    prisma.chatSession.findUnique.mockResolvedValue({
+      id: 'chat', buyer: { userId: 'buyer-user' }, seller: { userId: 'seller-user' },
+    });
+    prisma.userBlock.findFirst.mockResolvedValue({ id: 'block' });
+
+    await expect(service.saveMessage('chat', senderId, 'Hola')).rejects.toMatchObject({
+      status: 403, message: 'No puedes enviar mensajes a este usuario',
+    });
+    expect(prisma.userBlock.findFirst).toHaveBeenCalledWith({
+      where: { OR: [
+        { blockerId: senderId, blockedId: { in: [recipientId] } },
+        { blockedId: senderId, blockerId: { in: [recipientId] } },
+      ] },
+      select: { id: true },
+    });
+    expect(prisma.message.create).not.toHaveBeenCalled();
   });
 
   describe('filtro de contactos', () => {
@@ -481,31 +504,39 @@ describe('ChatService', () => {
 
       await service.getUserSessions('staff1', { role: 'seller' });
 
-      expect(prisma.chatSession.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { sellerId: 'seller1' } }));
+      expect(prisma.chatSession.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { sellerId: 'seller1', buyer: { user: { blocksReceived: { none: { blockerId: 'staff1' } } } } } }));
     });
   });
 
   describe('getUserSessions (filtros por etapa y rol)', () => {
+    const visibleUser = { blocksReceived: { none: { blockerId: 'user1' } } };
+    const buyerFilter = {
+      buyer: { userId: 'user1' },
+      seller: { user: visibleUser },
+      OR: [{ assignedStaffId: null }, { assignedStaff: visibleUser }],
+    };
+    const sellerFilter = { seller: { userId: 'user1' }, buyer: { user: visibleUser } };
+
     beforeEach(() => prisma.chatSession.findMany.mockResolvedValue([]));
 
     it('sin filtros trae sesiones como comprador o vendedor', async () => {
       await service.getUserSessions('user1');
       expect(prisma.chatSession.findMany).toHaveBeenCalledWith(expect.objectContaining({
-        where: { OR: [{ buyer: { userId: 'user1' } }, { seller: { userId: 'user1' } }] },
+        where: { OR: [buyerFilter, sellerFilter] },
       }));
     });
 
     it('filtra por rol vendedor y etapa', async () => {
       await service.getUserSessions('user1', { role: 'seller', stage: 'POR_CONCRETAR' as any });
       expect(prisma.chatSession.findMany).toHaveBeenCalledWith(expect.objectContaining({
-        where: { seller: { userId: 'user1' }, stage: 'POR_CONCRETAR' },
+        where: { ...sellerFilter, stage: 'POR_CONCRETAR' },
       }));
     });
 
     it('filtra por rol comprador', async () => {
       await service.getUserSessions('user1', { role: 'buyer' });
       expect(prisma.chatSession.findMany).toHaveBeenCalledWith(expect.objectContaining({
-        where: { buyer: { userId: 'user1' } },
+        where: buyerFilter,
       }));
     });
   });
@@ -521,7 +552,7 @@ describe('ChatService', () => {
 
       expect(prisma.chatSession.groupBy).toHaveBeenCalledWith({
         by: ['stage'],
-        where: { seller: { userId: 'user1' } },
+        where: { seller: { userId: 'user1' }, buyer: { user: { blocksReceived: { none: { blockerId: 'user1' } } } } },
         _count: { _all: true },
       });
       expect(result).toEqual({
@@ -552,11 +583,26 @@ describe('ChatService', () => {
     });
   });
 
+  it('devuelve los User.id de los participantes en el detalle de sesión', async () => {
+    prisma.chatSession.findUnique.mockResolvedValue({
+      id: 'chat1', stage: 'CONSULTA_NUEVA', buyerId: 'buyerProfile1', sellerId: 'sellerProfile1',
+      buyer: { userId: 'buyer1', contactName: 'Comprador' },
+      seller: { userId: 'owner1', bankAccount: '123456' },
+    });
+    prisma.saleOffer = { findFirst: jest.fn().mockResolvedValue(null) };
+
+    await expect(service.getSessionDetail('chat1', 'buyer1')).resolves.toEqual({
+      id: 'chat1', stage: 'CONSULTA_NUEVA', buyerId: 'buyerProfile1', sellerId: 'sellerProfile1',
+      buyer: { userId: 'buyer1' },
+      seller: { userId: 'owner1' },
+    });
+  });
+
   describe('bandeja: último mensaje, no leídos y marcar como leído', () => {
     const session = (id: string, buyerUserId: string, last: any = null) => ({
       id,
       buyer: { userId: buyerUserId, user: { email: 'daniela.rojas@gmail.com', displayName: null, profilePictureUrl: null } },
-      seller: { id: 'seller1', storeName: 'Tienda', logoUrl: null },
+      seller: { id: 'seller1', userId: 'owner1', storeName: 'Tienda', logoUrl: null },
       product: { id: 'p1', title: 'Polera', imageUrls: [] },
       assignedStaff: null,
       messages: last ? [last] : [],
@@ -575,7 +621,13 @@ describe('ChatService', () => {
       const res: any = await service.getUserSessions('user1');
 
       expect(res[0]).toEqual(expect.objectContaining({ id: 'c1', unreadCount: 3, myRole: 'seller', lastMessage: expect.objectContaining({ content: 'Hola' }) }));
-      expect(res[0].buyer).toEqual({ user: { displayName: 'Daniela Rojas', profilePictureUrl: null } });
+      expect(res[0].buyer).toEqual({ userId: 'otroComprador', user: { displayName: 'Daniela Rojas', profilePictureUrl: null } });
+      expect(res[0].seller).toEqual({ id: 'seller1', userId: 'owner1', storeName: 'Tienda', logoUrl: null });
+      expect(prisma.chatSession.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        include: expect.objectContaining({
+          seller: { select: expect.objectContaining({ userId: true }) },
+        }),
+      }));
       expect(res[1]).toEqual(expect.objectContaining({ id: 'c2', unreadCount: 1, myRole: 'buyer', lastMessage: null }));
       expect(res[0].messages).toBeUndefined();
     });

@@ -1,3 +1,4 @@
+import { CHAT_USER_BLOCKED } from './chat-blocks.util';
 import { SaleOffersService } from './sale-offers.service';
 import { CreateSaleOfferDto, SaleOfferDto } from './dto/sale-offer.dto';
 import { OpenChatSessionDto, PaySaleOfferDto } from '../swagger/responses';
@@ -9,7 +10,7 @@ import { ChatGateway } from './chat.gateway';
 import { ApiTags, ApiOkResponse, ApiCreatedResponse } from '@nestjs/swagger';
 import {
   ApiEndpoint,
-  ChatSessionEntity,
+  ChatSessionDetailDto,
   ChatSessionListItemDto,
   ChatSessionCountsDto,
   MessageEntity,
@@ -55,7 +56,7 @@ export class ChatController {
         'El comprador ya no está disponible',
         'Envía productId (comprador) u orderId (tienda)',
       ],
-      403: 'Solo la tienda de la orden (dueño o encargado) puede iniciar este chat',
+      403: ['Solo la tienda de la orden (dueño o encargado) puede iniciar este chat', CHAT_USER_BLOCKED],
       404: ['Producto no encontrado', 'Orden no encontrada'],
     },
   })
@@ -74,7 +75,7 @@ export class ChatController {
     summary: 'Listar mis conversaciones',
     description:
       'Ordenadas por actividad (updatedAt desc). Filtros opcionales: `role=buyer|seller` y `stage`. Los encargados de tienda ' +
-      '(STORE_MANAGER) ven todas las conversaciones de su tienda con `role=seller`; `assignedStaff` indica quién la atiende. ' +
+      '(STORE_MANAGER) ven las conversaciones de su tienda con `role=seller`. `assignedStaff` indica quién la atiende. Se ocultan las conversaciones con usuarios que bloqueaste. ' +
       'Pestañas del vendedor: CONSULTA_NUEVA = "Nuevo chat", POR_CONCRETAR = "En negociación" (al responder la tienda o emitir una tarjeta), ' +
       'VENTA_CONCLUIDA = "Venta concretada" (automático al pagarse una orden). No hay evento WS de cambio de etapa: refrescar la lista.\n\n' +
       'Cada conversación trae `lastMessage` (o null), `unreadCount` (mensajes del otro lado posteriores a mi última lectura), `myRole` ' +
@@ -112,12 +113,14 @@ export class ChatController {
   }
 
   @Get('sessions/:sessionId')
-  @ApiOkResponse({ type: ChatSessionEntity })
+  @ApiEndpoint({ summary: 'Detalle de la conversación', auth: true })
+  @ApiOkResponse({ type: ChatSessionDetailDto })
   getSession(@Param('sessionId') sessionId: string, @CurrentUser() user: { userId: string }) {
     return this.chatService.getSessionDetail(sessionId, user.userId);
   }
 
   @Post('sessions/:sessionId/offers')
+  @ApiEndpoint({ summary: 'Enviar una tarjeta de venta', auth: true, errors: { 403: CHAT_USER_BLOCKED } })
   @ApiCreatedResponse({ type: SaleOfferDto })
   createOffer(@Param('sessionId') sessionId: string, @CurrentUser() user: { userId: string }, @Body() dto: CreateSaleOfferDto) {
     return this.saleOffers.create(sessionId, user.userId, dto);
@@ -170,6 +173,7 @@ export class ChatController {
     throttle: '20 solicitudes / 10 s',
     errors: {
       400: ['No tienes acceso a esta sesión', 'El mensaje no puede estar vacío'],
+      403: CHAT_USER_BLOCKED,
       404: 'Sesión de chat no encontrada',
     },
   })
@@ -181,6 +185,7 @@ export class ChatController {
 
   @Post(':sessionId/location')
   @Throttle({ default: { limit: 20, ttl: 10000 } })
+  @ApiEndpoint({ summary: 'Compartir ubicación en el chat', auth: true, errors: { 403: CHAT_USER_BLOCKED } })
   @ApiCreatedResponse({ type: MessageEntity })
   async sendLocation(@Param('sessionId') sessionId: string, @CurrentUser() user: any, @Body() dto: SendLocationDto) {
     const { message } = await this.chatGateway.deliverMessage(user.userId, sessionId, dto.label?.trim() || 'Ubicación compartida', dto);

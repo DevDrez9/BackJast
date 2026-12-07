@@ -6,17 +6,21 @@ import { SupportService } from '../support/support.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { NotFoundException } from '@nestjs/common';
+import { StorageService } from '../storage/storage.service';
 
 describe('AdminService', () => {
   let service: AdminService;
   let prisma: any;
   let support: any;
+  const adminMediaUrl = jest.fn();
 
   beforeEach(async () => {
+    adminMediaUrl.mockReset();
     prisma = {
       orderTicket: { findUnique: jest.fn() },
       supportTicket: { findFirst: jest.fn(), create: jest.fn() },
       user: { findUnique: jest.fn(), update: jest.fn() },
+      sellerProfile: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
     };
     support = { resolveTicket: jest.fn().mockResolvedValue({ id: 't1', status: 'RESOLVED' }) };
 
@@ -28,10 +32,31 @@ describe('AdminService', () => {
         { provide: SupportService, useValue: support },
         { provide: NotificationsService, useValue: { createNotification: jest.fn() } },
         { provide: CACHE_MANAGER, useValue: { del: jest.fn() } },
+        { provide: StorageService, useValue: { adminMediaUrl } },
       ],
     }).compile();
 
     service = module.get(AdminService);
+  });
+
+  it('signs private KYC photos in the review queue without changing stored references', async () => {
+    const rows = [{ id: 's1', kycPhotoUrl: 'private://kyc/one.webp' }, { id: 's2', kycPhotoUrl: null }];
+    prisma.sellerProfile.findMany.mockResolvedValue(rows);
+    adminMediaUrl.mockResolvedValueOnce('https://cdn.example/signed').mockResolvedValueOnce(null);
+    await expect(service.getPendingKyc()).resolves.toEqual([
+      { id: 's1', kycPhotoUrl: 'https://cdn.example/signed' }, rows[1],
+    ]);
+    expect(adminMediaUrl).toHaveBeenCalledWith('private://kyc/one.webp');
+    expect(rows[0].kycPhotoUrl).toBe('private://kyc/one.webp');
+  });
+
+  it('signs the KYC photo in the admin status response', async () => {
+    const seller = { id: 's1', userId: 'u1', kycPhotoUrl: 'private://kyc/one.webp' };
+    prisma.sellerProfile.findUnique.mockResolvedValue(seller);
+    prisma.sellerProfile.update.mockResolvedValue({ ...seller, kycStatus: 'APPROVED' });
+    adminMediaUrl.mockResolvedValue('https://cdn.example/signed');
+    await expect(service.updateKycStatus('s1', 'APPROVED')).resolves.toMatchObject({ kycPhotoUrl: 'https://cdn.example/signed' });
+    expect(adminMediaUrl).toHaveBeenCalledWith(seller.kycPhotoUrl);
   });
 
   describe('resolveDispute', () => {

@@ -1,0 +1,52 @@
+# Detras de Cloudflare Tunnel: cloudflared -> http://caddy:80. TLS lo termina Cloudflare.
+{
+	auto_https off
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+# Sitio publico (politica de privacidad, eliminar cuenta) para las tiendas.
+http://www.buyjastsell.app {
+	redir https://buyjastsell.app{uri} permanent
+}
+
+http://buyjastsell.app {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		Content-Security-Policy "default-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'"
+		-Server
+	}
+	root * /srv/site
+	try_files {path} {path}/index.html
+	file_server
+	handle_errors {
+		respond "Pagina no encontrada" 404
+	}
+}
+
+http://{$API_DOMAIN}, :80 {
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	request_body {
+		max_size 26MiB
+	}
+
+	# IP real del cliente: la pone Cloudflare. El back confia en 1 salto (Caddy).
+	reverse_proxy back:4000 {
+		header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+		header_up X-Forwarded-Proto https
+	}
+}

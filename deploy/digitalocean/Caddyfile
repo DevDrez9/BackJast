@@ -1,0 +1,28 @@
+{$API_DOMAIN} {
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# Hasta 5 archivos de 5 MiB, con margen para el formulario multipart.
+	request_body {
+		max_size 26MiB
+	}
+
+	reverse_proxy back:4000 {
+		header_up X-Forwarded-For {http.request.remote.host}
+		header_up X-Forwarded-Proto {http.request.scheme}
+	}
+}
+
+# Solo para el driver local, con un volumen persistente y APP_URL público.
+# archivos.example.com {
+# 	@uploads path /uploads/*
+# 	reverse_proxy @uploads imgejast:3003
+# 	respond 404
+# }

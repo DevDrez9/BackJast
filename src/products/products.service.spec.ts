@@ -83,6 +83,13 @@ describe('ProductsService', () => {
   });
 
   describe('createProduct', () => {
+    const originalPaymentsEnabled = process.env.PAYMENTS_ENABLED;
+
+    beforeEach(() => { delete process.env.PAYMENTS_ENABLED; });
+    afterEach(() => {
+      if (originalPaymentsEnabled === undefined) delete process.env.PAYMENTS_ENABLED;
+      else process.env.PAYMENTS_ENABLED = originalPaymentsEnabled;
+    });
     it('should fail if seller not found', async () => {
       jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue(null);
       await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow(NotFoundException);
@@ -93,9 +100,13 @@ describe('ProductsService', () => {
       await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow(BadRequestException);
     });
 
-    it('should fail if no account number', async () => {
+    it('responde 400 sin cuenta bancaria con pagos habilitados', async () => {
+      process.env.PAYMENTS_ENABLED = 'true';
       jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ kycStatus: 'APPROVED', accountNumber: null } as any);
-      await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow(BadRequestException);
+      await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toMatchObject({
+        status: 400,
+        message: 'Debes configurar una cuenta bancaria antes de publicar productos.',
+      });
     });
 
     it('should fail if product limit reached', async () => {
@@ -107,9 +118,9 @@ describe('ProductsService', () => {
       await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow(BadRequestException);
     });
 
-    it('guarda chatGreeting al crear y devuelve el dato', async () => {
-      jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ 
-        id: 'seller-id', kycStatus: 'APPROVED', accountNumber: '123', 
+    it('publica sin cuenta bancaria con pagos deshabilitados y conserva chatGreeting', async () => {
+      jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({
+        id: 'seller-id', kycStatus: 'APPROVED', accountNumber: null,
         plan: { activeProductsLimit: 5, options: [{ billingPeriod: 'NONE', isActive: true, commissionPercentage: 5 }] } 
       } as any);
       jest.spyOn(prismaService.product, 'count').mockResolvedValue(4);
