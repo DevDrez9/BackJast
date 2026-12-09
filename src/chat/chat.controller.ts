@@ -77,7 +77,7 @@ export class ChatController {
       'Ordenadas por actividad (updatedAt desc). Filtros opcionales: `role=buyer|seller` y `stage`. Los encargados de tienda ' +
       '(STORE_MANAGER) ven las conversaciones de su tienda con `role=seller`. `assignedStaff` indica quién la atiende. Se ocultan las conversaciones con usuarios que bloqueaste. ' +
       'Pestañas del vendedor: CONSULTA_NUEVA = "Nuevo chat", POR_CONCRETAR = "En negociación" (al responder la tienda o emitir una tarjeta), ' +
-      'VENTA_CONCLUIDA = "Venta concretada" (automático al pagarse una orden). No hay evento WS de cambio de etapa: refrescar la lista.\n\n' +
+      'VENTA_CONCLUIDA = "Venta concretada" (pago de una orden o confirmación manual de la tienda). Refrescar la lista tras un cambio de etapa.\n\n' +
       'Cada conversación trae `lastMessage` (o null), `unreadCount` (mensajes del otro lado posteriores a mi última lectura), `myRole` ' +
       'y el nombre visible del comprador (`buyer.user.displayName`). Marcar como leída con `POST /chat/sessions/:id/read`.',
     auth: true,
@@ -167,6 +167,7 @@ export class ChatController {
     description:
       'Mismo efecto que el evento Socket.IO `sendMessage`: filtro de contenido (suspensión a los 3 strikes y baneo a los 5), métricas de respuesta, ' +
       'evento `newMessage` a la sala de la sesión (y `storeMessage` / `inboxMessage` a la bandeja del destinatario) y notificación si no está conectado. ' +
+      'Con fromLiveClaim=true, un mensaje del comprador solicita el QR vigente de la tienda, como máximo una vez cada 10 minutos por chat. ' +
       'Usarlo solo cuando el socket está caído.',
     auth: true,
     validation: true,
@@ -179,8 +180,44 @@ export class ChatController {
   })
   @ApiCreatedResponse({ type: MessageEntity })
   async sendMessage(@Param('sessionId') sessionId: string, @CurrentUser() user: any, @Body() dto: SendMessageBodyDto) {
-    const { message } = await this.chatGateway.deliverMessage(user.userId, sessionId, dto.content);
+    const { message } = await this.chatGateway.deliverMessage(user.userId, sessionId, dto.content, undefined, dto.fromLiveClaim);
     return message;
+  }
+
+  @Post('sessions/:sessionId/payment-qr')
+  @Throttle({ default: { limit: 20, ttl: 10000 } })
+  @ApiEndpoint({
+    summary: 'Compartir el QR de cobro de la tienda en el chat',
+    description: 'El dueño o encargado envía un mensaje PAYMENT_QR con meta { imageUrl, expiresAt }. Se emite por newMessage.',
+    auth: true,
+    errors: {
+      400: 'No tienes acceso a esta sesión',
+      403: ['Solo la tienda puede enviar su QR de cobro', CHAT_USER_BLOCKED],
+      404: 'Sesión de chat no encontrada',
+      409: ['Primero sube tu QR de cobro', 'Tu QR de cobro venció, sube uno nuevo'],
+    },
+  })
+  @ApiCreatedResponse({ type: MessageEntity })
+  sendPaymentQr(@Param('sessionId') sessionId: string, @CurrentUser() user: { userId: string }) {
+    return this.chatGateway.deliverPaymentQr(user.userId, sessionId);
+  }
+
+  @Post('sessions/:sessionId/mark-paid')
+  @HttpCode(HttpStatus.OK)
+  @ApiEndpoint({
+    summary: 'Marcar el pedido como pagado en el chat',
+    description: 'El dueño o encargado pasa el chat a VENTA_CONCLUIDA y envía un mensaje SYSTEM. Repetir la solicitud devuelve la sesión sin duplicar el mensaje.',
+    auth: true,
+    errors: {
+      400: 'No tienes acceso a esta sesión',
+      403: 'Solo la tienda puede marcar el pedido como pagado',
+      404: 'Sesión no encontrada',
+      409: 'No puedes marcar como pagado un chat cerrado por disputa',
+    },
+  })
+  @ApiOkResponse({ type: ChatSessionDetailDto })
+  markPaid(@Param('sessionId') sessionId: string, @CurrentUser() user: { userId: string }) {
+    return this.chatService.markPaid(sessionId, user.userId);
   }
 
   @Post(':sessionId/location')

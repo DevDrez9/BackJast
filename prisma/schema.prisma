@@ -243,6 +243,8 @@ model SellerProfile {
   storeName          String       @unique
   logoUrl            String?
   bannerUrl          String?
+  paymentQrUrl       String?
+  paymentQrExpiresAt DateTime?
   // "Sobre la tienda" (perfil público)
   description        String?
   storeCategoryId    String?
@@ -1080,6 +1082,7 @@ enum MessageKind {
   SYSTEM
   LOCATION
   SALE_OFFER
+  PAYMENT_QR
 }
 
 model Message {

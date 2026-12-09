@@ -7,7 +7,7 @@ import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { NotificationsService } from '../notifications/notifications.service';
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException, Inject, Logger, Optional } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Inject, Logger, Optional } from '@nestjs/common';
 import { ChatStage, DeliveryType, MessageKind, PaymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ChatRole } from './dto/list-chat-sessions.dto';
@@ -18,8 +18,16 @@ import { buildAutoReplyText } from './auto-reply';
 import { resolveDisplayName } from '../users/display-name.util';
 
 /** Tipos de mensaje que cuentan como "no leído" para cada lado. */
-const UNREAD_FOR_BUYER: MessageKind[] = [MessageKind.SELLER, MessageKind.STAFF, MessageKind.AUTO_REPLY, MessageKind.SYSTEM, MessageKind.SALE_OFFER];
+const UNREAD_FOR_BUYER: MessageKind[] = [MessageKind.SELLER, MessageKind.STAFF, MessageKind.AUTO_REPLY, MessageKind.SYSTEM, MessageKind.SALE_OFFER, MessageKind.PAYMENT_QR];
 const UNREAD_FOR_STORE: MessageKind[] = [MessageKind.BUYER];
+const PAYMENT_QR_CONTENT = 'QR de pago';
+const AUTO_PAYMENT_QR_INTERVAL_MS = 10 * 60 * 1000;
+type MessageLocation = { lat: number; lng: number; label?: string };
+
+function currentPaymentQr(store: { paymentQrUrl: string | null; paymentQrExpiresAt: Date | null }, now: Date) {
+  if (!store.paymentQrUrl || !store.paymentQrExpiresAt || store.paymentQrExpiresAt <= now) return null;
+  return { imageUrl: store.paymentQrUrl, expiresAt: store.paymentQrExpiresAt.toISOString() };
+}
 
 const CHAT_AMOUNT = /\b(?:(?:Bs|BOB)\.?\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:Bs|BOB|bolivianos?)\b)/;
 const CHAT_DATE = /(?<![\d./+-])(?:(?:0?[1-9]|[12]\d|3[01])[-/.](?:0?[1-9]|1[0-2])[-/.](?:19|20)\d{2}|(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01]))(?![\d/-]|\.\d)/;
@@ -272,7 +280,20 @@ export class ChatService {
    * mensaje guardado como el id del usuario destinatario (para poder
    * notificarlo si no está conectado).
    */
-  async saveMessage(chatSessionId: string, senderId: string, rawContent: string, location?: { lat: number; lng: number; label?: string }) {
+  saveMessage(chatSessionId: string, senderId: string, rawContent: string, location?: MessageLocation, fromLiveClaim = false) {
+    return this.persistMessage(chatSessionId, senderId, rawContent, { location, fromLiveClaim });
+  }
+
+  sendPaymentQr(chatSessionId: string, senderId: string) {
+    return this.persistMessage(chatSessionId, senderId, PAYMENT_QR_CONTENT, { paymentQr: true });
+  }
+
+  private async persistMessage(
+    chatSessionId: string,
+    senderId: string,
+    rawContent: string,
+    { location, fromLiveClaim, paymentQr }: { location?: MessageLocation; fromLiveClaim?: boolean; paymentQr?: boolean },
+  ) {
     const session = await this.prisma.chatSession.findUnique({
       where: { id: chatSessionId },
       include: { buyer: true, seller: true },
@@ -282,11 +303,20 @@ export class ChatService {
     if (!participant) {
       throw new BadRequestException('No tienes acceso a esta sesión');
     }
+    if (paymentQr && participant === 'BUYER') throw new ForbiddenException('Solo la tienda puede enviar su QR de cobro');
 
     const recipientIds = participant === 'BUYER'
       ? [session.seller.userId, ...(session.assignedStaffId ? [session.assignedStaffId] : [])]
       : [session.buyer.userId];
     await assertChatNotBlocked(this.prisma, senderId, recipientIds);
+
+    const qrMeta = paymentQr ? currentPaymentQr(session.seller, new Date()) : null;
+    if (paymentQr && !qrMeta) {
+      if (!session.seller.paymentQrUrl || !session.seller.paymentQrExpiresAt) {
+        throw new ConflictException('Primero sube tu QR de cobro');
+      }
+      throw new ConflictException('Tu QR de cobro venció, sube uno nuevo');
+    }
 
     if (participant !== 'BUYER') {
       const paidOrder = session.orderId && await this.prisma.orderTicket.findFirst({
@@ -305,12 +335,12 @@ export class ChatService {
       throw new BadRequestException('El mensaje no puede estar vacío');
     }
 
-    const finalContent = this.filterContent(content);
+    const finalContent = paymentQr ? content : this.filterContent(content);
     const isFlagged = finalContent !== content;
 
     const now = new Date();
     const kind: MessageKind =
-      location ? MessageKind.LOCATION : participant === 'BUYER' ? MessageKind.BUYER : participant === 'STAFF' ? MessageKind.STAFF : MessageKind.SELLER;
+      qrMeta ? MessageKind.PAYMENT_QR : location ? MessageKind.LOCATION : participant === 'BUYER' ? MessageKind.BUYER : participant === 'STAFF' ? MessageKind.STAFF : MessageKind.SELLER;
 
     // Métricas: una respuesta de la tienda que atiende una cola del comprador
     // registra su tiempo de respuesta (desde el primer mensaje sin responder).
@@ -322,7 +352,7 @@ export class ChatService {
 
     // Todo lo que muta datos (strike, baneo, mensaje, contador, métricas) va
     // en una sola transacción.
-    const { message, sanction } = await this.prisma.$transaction(async (tx) => {
+    const { message, sanction, automaticPaymentQr } = await this.prisma.$transaction(async (tx) => {
       let sanction: { status: 'BANNED' | 'SUSPENDED'; suspendedUntil: Date | null } | undefined;
 
       // Si detectamos infracciones, penalizamos al remitente
@@ -347,6 +377,7 @@ export class ChatService {
           kind,
           content: finalContent,
           flaggedByFilter: isFlagged,
+          ...(qrMeta ? { meta: qrMeta } : {}),
           ...(location ? { meta: { lat: location.lat, lng: location.lng, label: location.label && this.sanitizeContent(location.label) ? finalContent : null } } : {}),
           responseTimeSec,
         },
@@ -388,7 +419,11 @@ export class ChatService {
         });
       }
 
-      return { message: createdMessage, sanction };
+      // El update del chat serializa los envíos simultáneos que reclaman el QR.
+      const automaticPaymentQr = fromLiveClaim && kind === MessageKind.BUYER
+        ? await this.createAutomaticPaymentQr(tx, chatSessionId, session.sellerId)
+        : null;
+      return { message: createdMessage, sanction, automaticPaymentQr };
     });
 
     const recipientUserId = participant === 'BUYER' ? session.seller.userId : session.buyer.userId;
@@ -399,7 +434,74 @@ export class ChatService {
       await this.notifications?.createNotification(senderId, 'Cuenta restringida', 'Tu cuenta fue restringida' + duration + ' por compartir datos de contacto en el chat.', 'CHAT')
         .catch((error) => this.logger.warn('No se pudo notificar la sanción del chat', error));
     }
-    return { message: { ...message, showDisclaimer: isFlagged }, recipientUserId, senderWasBanned: !!sanction, sellerId: session.sellerId, participant };
+    return {
+      message: { ...message, showDisclaimer: isFlagged },
+      recipientUserId,
+      senderWasBanned: !!sanction,
+      sellerId: session.sellerId,
+      participant,
+      automaticPaymentQr: automaticPaymentQr
+        ? { message: { ...automaticPaymentQr, showDisclaimer: false }, recipientUserId: session.buyer.userId }
+        : null,
+    };
+  }
+
+  private async createAutomaticPaymentQr(tx: Prisma.TransactionClient, chatSessionId: string, sellerId: string) {
+    const store = await tx.sellerProfile.findUnique({
+      where: { id: sellerId },
+      select: { paymentQrUrl: true, paymentQrExpiresAt: true },
+    });
+    const now = new Date();
+    const meta = store && currentPaymentQr(store, now);
+    if (!meta) return null;
+    const recent = await tx.message.findFirst({
+      where: {
+        chatSessionId,
+        kind: MessageKind.PAYMENT_QR,
+        senderId: null,
+        createdAt: { gt: new Date(now.getTime() - AUTO_PAYMENT_QR_INTERVAL_MS) },
+      },
+      select: { id: true },
+    });
+    if (recent) return null;
+
+    await tx.chatSession.update({ where: { id: chatSessionId }, data: { messageCount: { increment: 1 } } });
+    await tx.chatSession.updateMany({
+      where: { id: chatSessionId, stage: ChatStage.CONSULTA_NUEVA },
+      data: { stage: ChatStage.POR_CONCRETAR },
+    });
+    return tx.message.create({
+      data: { chatSessionId, senderId: null, kind: MessageKind.PAYMENT_QR, content: PAYMENT_QR_CONTENT, meta, createdAt: now },
+    });
+  }
+
+  async markPaid(chatSessionId: string, userId: string) {
+    const session = await this.getSessionForUser(chatSessionId, userId);
+    if (session.buyer.userId === userId) throw new ForbiddenException('Solo la tienda puede marcar el pedido como pagado');
+
+    const message = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.chatSession.updateMany({
+        where: { id: chatSessionId, stage: activeChatStage },
+        data: { stage: ChatStage.VENTA_CONCLUIDA, messageCount: { increment: 1 } },
+      });
+      if (!updated.count) {
+        const current = await tx.chatSession.findUnique({ where: { id: chatSessionId }, select: { stage: true } });
+        if (current?.stage === ChatStage.CERRADO_DISPUTA) {
+          throw new ConflictException('No puedes marcar como pagado un chat cerrado por disputa');
+        }
+        return null;
+      }
+      return tx.message.create({
+        data: { chatSessionId, kind: MessageKind.SYSTEM, content: 'La tienda marcó este pedido como pagado' },
+      });
+    });
+
+    if (message) {
+      this.realtime?.emitToRoom(chatSessionId, 'newMessage', message);
+      this.realtime?.emitToUser(session.buyer.userId, 'inboxMessage', message);
+      this.realtime?.emitToStore(session.sellerId, 'storeMessage', message);
+    }
+    return this.getSessionDetail(chatSessionId, userId);
   }
 
   async getMessages(chatSessionId: string, limit = 50, before?: Date) {
@@ -463,7 +565,7 @@ export class ChatService {
         seller: { select: { id: true, userId: true, storeName: true, logoUrl: true } },
         assignedStaff: { select: { id: true, email: true, displayName: true } },
         saleOffers: activeSaleOffer(),
-        messages: { orderBy: { createdAt: 'desc' }, take: 1, select: { content: true, kind: true, createdAt: true, senderId: true } },
+        messages: { orderBy: { createdAt: 'desc' }, take: 1, select: { content: true, kind: true, createdAt: true, senderId: true, meta: true } },
       },
       orderBy: { updatedAt: 'desc' },
     });

@@ -9,6 +9,7 @@ import type { Cache } from 'cache-manager';
 import { UpdateBankDetailsDto } from './dto/update-bank-details.dto';
 import { TopRatedStoresDto } from './dto/top-rated-stores.dto';
 import { UpdateStoreProfileDto } from './dto/update-store-profile.dto';
+import { PaymentQrDto, UpdatePaymentQrDto } from './dto/payment-qr.dto';
 import { CatalogQueryDto } from './dto/catalog-query.dto';
 import { BolivianDepartment, PaymentStatus, Prisma } from '@prisma/client';
 import { encryptDeterministic, decrypt } from '../utils/encryption.util';
@@ -17,6 +18,16 @@ import { PaymentsService } from '../payments/payments.service';
 import { StorageService } from '../storage/storage.service';
 import { RedisService } from '../common/redis/redis.service';
 import { productCardSelect, toProductCards } from '../products/product-card';
+
+const paymentQrSelect = { paymentQrUrl: true, paymentQrExpiresAt: true } as const;
+
+function paymentQrView(store: { paymentQrUrl: string | null; paymentQrExpiresAt: Date | null }): PaymentQrDto {
+  return {
+    imageUrl: store.paymentQrUrl,
+    expiresAt: store.paymentQrExpiresAt?.toISOString() ?? null,
+    expired: !!store.paymentQrExpiresAt && store.paymentQrExpiresAt.getTime() <= Date.now(),
+  };
+}
 
 /** Datos públicos de una tienda (nada de KYC ni banco). */
 const PUBLIC_STORE_SELECT = {
@@ -170,6 +181,43 @@ export class StoresService {
   }
 
   /** El vendedor edita el perfil público de su tienda. */
+  async getPaymentQr(userId: string) {
+    const store = await this.prisma.sellerProfile.findUnique({ where: { userId }, select: paymentQrSelect });
+    if (!store) throw new NotFoundException('Perfil de vendedor no encontrado');
+    return paymentQrView(store);
+  }
+
+  async updatePaymentQr(userId: string, dto: UpdatePaymentQrDto) {
+    const expiresAt = new Date(dto.expiresAt);
+    const now = new Date();
+    const maximum = new Date(now);
+    maximum.setUTCFullYear(now.getUTCFullYear() + 2);
+    if (maximum.getUTCMonth() !== now.getUTCMonth()) maximum.setUTCDate(0);
+    if (!Number.isFinite(expiresAt.getTime()) || expiresAt <= now || expiresAt > maximum) {
+      throw new BadRequestException('El vencimiento debe ser futuro y como máximo a 2 años');
+    }
+    return paymentQrView(await this.writePaymentQr(userId, dto.imageUrl, expiresAt));
+  }
+
+  async deletePaymentQr(userId: string) {
+    await this.writePaymentQr(userId, null, null);
+  }
+
+  private async writePaymentQr(userId: string, paymentQrUrl: string | null, paymentQrExpiresAt: Date | null) {
+    try {
+      return await this.prisma.sellerProfile.update({
+        where: { userId },
+        data: { paymentQrUrl, paymentQrExpiresAt },
+        select: paymentQrSelect,
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+        throw new NotFoundException('Perfil de vendedor no encontrado');
+      }
+      throw error;
+    }
+  }
+
   async updateStoreProfile(userId: string, dto: UpdateStoreProfileDto) {
     const seller = await this.prisma.sellerProfile.findUnique({ where: { userId } });
     if (!seller) throw new NotFoundException('Perfil de vendedor no encontrado');

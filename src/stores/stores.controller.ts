@@ -1,14 +1,15 @@
-import { Controller, Get, Post, Header, Patch, Delete, Body, Param, UseGuards, UseInterceptors, Query, Optional, ParseUUIDPipe, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Header, Patch, Put, Delete, Body, Param, UseGuards, UseInterceptors, Query, Optional, ParseUUIDPipe, BadRequestException, HttpCode } from '@nestjs/common';
 import { CacheInterceptor, CacheTTL } from '@nestjs/cache-manager';
 import { StoresService } from './stores.service';
 import { UpdateBankDetailsDto } from './dto/update-bank-details.dto';
 import { TopRatedStoresDto } from './dto/top-rated-stores.dto';
 import { UpdateStoreProfileDto } from './dto/update-store-profile.dto';
+import { PaymentQrDto, UpdatePaymentQrDto } from './dto/payment-qr.dto';
 import { CatalogQueryDto } from './dto/catalog-query.dto';
 import { EarningsQueryDto } from './dto/earnings-query.dto';
 import { EarningsService, MSG_EARNINGS_OWNER_ONLY } from './earnings.service';
 import { MSG_EARNINGS_REPORT_BENEFIT } from '../plans/plan-benefits.util';
-import { ApiTags, ApiOkResponse, ApiCreatedResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOkResponse, ApiCreatedResponse, ApiNoContentResponse } from '@nestjs/swagger';
 import {
   ApiEndpoint,
   TopRatedStoreDto,
@@ -117,6 +118,34 @@ export class StoresController {
   @ApiOkResponse({ type: [PublicSubscriptionPlanDto] })
   getSubscriptionPlans() {
     return this.storesService.getSubscriptionPlans();
+  }
+
+  @Get('me/payment-qr')
+  @ApiEndpoint({ summary: 'Consultar el QR de cobro de mi tienda', auth: ['SELLER'], errors: { 404: 'Perfil de vendedor no encontrado' } })
+  @ApiOkResponse({ type: PaymentQrDto })
+  getPaymentQr(@CurrentUser() user: { userId: string }) {
+    return this.storesService.getPaymentQr(user.userId);
+  }
+
+  @Put('me/payment-qr')
+  @ApiEndpoint({
+    summary: 'Guardar el QR de cobro de mi tienda',
+    description: 'Subir la imagen antes con POST /storage/upload (context=profiles).',
+    auth: ['SELLER'],
+    validation: true,
+    errors: { 400: 'El vencimiento debe ser futuro y como máximo a 2 años', 404: 'Perfil de vendedor no encontrado' },
+  })
+  @ApiOkResponse({ type: PaymentQrDto })
+  updatePaymentQr(@CurrentUser() user: { userId: string }, @Body() dto: UpdatePaymentQrDto) {
+    return this.storesService.updatePaymentQr(user.userId, dto);
+  }
+
+  @Delete('me/payment-qr')
+  @HttpCode(204)
+  @ApiEndpoint({ summary: 'Quitar el QR de cobro de mi tienda', auth: ['SELLER'], errors: { 404: 'Perfil de vendedor no encontrado' } })
+  @ApiNoContentResponse()
+  async deletePaymentQr(@CurrentUser() user: { userId: string }) {
+    await this.storesService.deletePaymentQr(user.userId);
   }
 
   @Patch('profile')

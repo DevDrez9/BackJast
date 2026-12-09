@@ -269,7 +269,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
         return;
       }
 
-      const { senderWasBanned } = await this.deliverMessage(userId, dto.chatSessionId, dto.content);
+      const { senderWasBanned } = await this.deliverMessage(userId, dto.chatSessionId, dto.content, undefined, dto.fromLiveClaim);
 
       // Si el envío disparó una sanción, cerramos forzosamente la
       // conexión actual del remitente.
@@ -301,11 +301,34 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
    * suspendido o baneado se cierran todos sus sockets. Lanza los errores de
    * ChatService (404 sesión, 400 sin acceso / vacío).
    */
-  async deliverMessage(userId: string, chatSessionId: string, content: string, location?: { lat: number; lng: number; label?: string }) {
-    const result = location
-      ? await this.chatService.saveMessage(chatSessionId, userId, content, location)
+  async deliverMessage(userId: string, chatSessionId: string, content: string, location?: { lat: number; lng: number; label?: string }, fromLiveClaim?: boolean) {
+    const result = location || fromLiveClaim
+      ? await this.chatService.saveMessage(chatSessionId, userId, content, location, fromLiveClaim)
       : await this.chatService.saveMessage(chatSessionId, userId, content);
-    const { message: savedMessage, recipientUserId, senderWasBanned, sellerId, participant } = result;
+    const delivery = this.publishMessage(chatSessionId, result);
+    const automaticDelivery = result.automaticPaymentQr && this.publishMessage(chatSessionId, {
+      ...result.automaticPaymentQr,
+      sellerId: result.sellerId,
+      participant: 'SELLER',
+    });
+    await Promise.all([delivery, automaticDelivery]);
+
+    if (result.senderWasBanned) this.realtimeHub?.disconnectUser(userId);
+    return result;
+  }
+
+  async deliverPaymentQr(userId: string, chatSessionId: string) {
+    const result = await this.chatService.sendPaymentQr(chatSessionId, userId);
+    await this.publishMessage(chatSessionId, result);
+    return result.message;
+  }
+
+  private async publishMessage(
+    chatSessionId: string,
+    { message: savedMessage, recipientUserId, sellerId, participant }: Pick<
+      Awaited<ReturnType<ChatService['saveMessage']>>, 'message' | 'recipientUserId' | 'sellerId' | 'participant'
+    >,
+  ) {
 
     this.server?.to(chatSessionId).emit('newMessage', savedMessage);
     if (participant === 'BUYER') {
@@ -330,8 +353,5 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
         this.logger.error(`No se pudo notificar al usuario ${recipientUserId}`, notifyError);
       }
     }
-
-    if (senderWasBanned) this.realtimeHub?.disconnectUser(userId);
-    return result;
   }
 }

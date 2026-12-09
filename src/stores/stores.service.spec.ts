@@ -47,6 +47,35 @@ describe('StoresService', () => {
     expect(service).toBeDefined();
   });
 
+  describe('updatePaymentQr', () => {
+    const imageUrl = 'https://images.example.com/qr.webp';
+
+    beforeEach(() => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-09T12:00:00.000Z'));
+    });
+
+    afterEach(() => jest.useRealTimers());
+
+    it.each(['invalid', '2026-12-09T11:59:59.999Z', '2026-12-09T12:00:00.000Z', '2028-12-09T12:00:00.001Z'])(
+      'rechaza el vencimiento %s',
+      async (expiresAt) => {
+        await expect(service.updatePaymentQr('user1', { imageUrl, expiresAt })).rejects.toBeInstanceOf(BadRequestException);
+        expect(prismaService.sellerProfile.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('guarda y devuelve el vencimiento en el límite de dos años', async () => {
+      const expiresAt = '2028-12-09T12:00:00.000Z';
+      (prismaService.sellerProfile.update as jest.Mock).mockResolvedValue({ paymentQrUrl: imageUrl, paymentQrExpiresAt: new Date(expiresAt) });
+      await expect(service.updatePaymentQr('user1', { imageUrl, expiresAt })).resolves.toEqual({ imageUrl, expiresAt, expired: false });
+      expect(prismaService.sellerProfile.update).toHaveBeenCalledWith({
+        where: { userId: 'user1' },
+        data: { paymentQrUrl: imageUrl, paymentQrExpiresAt: new Date(expiresAt) },
+        select: { paymentQrUrl: true, paymentQrExpiresAt: true },
+      });
+    });
+  });
+
   describe('updateStoreProfile', () => {
     it('actualiza nombre y ciudad devolviendo solo datos públicos', async () => {
       (prismaService.sellerProfile.findUnique as jest.Mock).mockResolvedValue({ id: 'seller1', department: 'LA_PAZ', storeCategoryId: null, storeSubcategoryId: null });

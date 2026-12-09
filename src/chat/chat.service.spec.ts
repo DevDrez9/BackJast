@@ -25,7 +25,7 @@ describe('ChatService', () => {
       supportTicket: { findFirst: jest.fn().mockResolvedValue(null) },
       buyerProfile: { findUnique: jest.fn() },
       product: { findUnique: jest.fn() },
-      message: { create: jest.fn(), findMany: jest.fn() },
+      message: { create: jest.fn(), findMany: jest.fn(), findFirst: jest.fn() },
       user: { update: jest.fn(), updateMany: jest.fn() },
       // Sin tienda/encargado por defecto: el usuario no es staff
       sellerProfile: { findUnique: jest.fn().mockImplementation(async ({ where }) => where.id ? { id: where.id } : null) },
@@ -50,6 +50,93 @@ describe('ChatService', () => {
 
     service = module.get<ChatService>(ChatService);
     prisma = module.get<PrismaService>(PrismaService);
+  });
+
+  describe('QR de cobro y confirmación manual', () => {
+    const imageUrl = 'https://images.example.com/qr.webp';
+    const now = new Date('2026-12-09T12:00:00.000Z');
+    const expiresAt = new Date('2026-12-10T12:00:00.000Z');
+    const session = {
+      id: 'chat',
+      sellerId: 'store',
+      orderId: null,
+      stage: 'POR_CONCRETAR',
+      seller: { userId: 'owner', paymentQrUrl: imageUrl, paymentQrExpiresAt: expiresAt },
+      buyer: { userId: 'buyer' },
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers().setSystemTime(now);
+      prisma.chatSession.findUnique.mockResolvedValue(session);
+      prisma.message.create.mockImplementation(({ data }) => ({ id: 'message', ...data }));
+    });
+
+    afterEach(() => jest.useRealTimers());
+
+    it.each([
+      [null, null, 'Primero sube tu QR de cobro'],
+      [imageUrl, now, 'Tu QR de cobro venció, sube uno nuevo'],
+    ])('devuelve 409 para un QR ausente o vencido', async (paymentQrUrl, paymentQrExpiresAt, message) => {
+      prisma.chatSession.findUnique.mockResolvedValue({
+        ...session,
+        seller: { userId: 'owner', paymentQrUrl, paymentQrExpiresAt },
+      });
+      await expect(service.sendPaymentQr('chat', 'owner')).rejects.toMatchObject({ status: 409, message });
+      expect(prisma.message.create).not.toHaveBeenCalled();
+    });
+
+    it('marca pagado un chat sin orden y no duplica el mensaje al repetir', async () => {
+      const concluded = { ...session, stage: 'VENTA_CONCLUIDA' };
+      prisma.chatSession.updateMany.mockResolvedValueOnce({ count: 1 });
+      prisma.chatSession.findUnique.mockResolvedValueOnce(session).mockResolvedValue(concluded);
+      jest.spyOn(service, 'getSessionDetail').mockResolvedValue(concluded);
+
+      await expect(service.markPaid('chat', 'owner')).resolves.toMatchObject({ stage: 'VENTA_CONCLUIDA', orderId: null });
+      await expect(service.markPaid('chat', 'owner')).resolves.toMatchObject({ stage: 'VENTA_CONCLUIDA', orderId: null });
+      expect(prisma.message.create).toHaveBeenCalledTimes(1);
+      expect(prisma.message.create).toHaveBeenCalledWith({
+        data: { chatSessionId: 'chat', kind: 'SYSTEM', content: 'La tienda marcó este pedido como pagado' },
+      });
+    });
+
+    it('devuelve 409 si el chat está cerrado por disputa', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue({ ...session, stage: 'CERRADO_DISPUTA' });
+      await expect(service.markPaid('chat', 'owner')).rejects.toMatchObject({ status: 409 });
+      expect(prisma.message.create).not.toHaveBeenCalled();
+    });
+
+    it.each([null, now])('guarda solo el texto con un QR ausente o vencido', async (paymentQrExpiresAt) => {
+      prisma.sellerProfile.findUnique.mockResolvedValue({ paymentQrUrl: paymentQrExpiresAt ? imageUrl : null, paymentQrExpiresAt });
+      const result = await service.saveMessage('chat', 'buyer', 'Quiero uno', undefined, true);
+      expect(result.automaticPaymentQr).toBeNull();
+      expect(prisma.message.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('envía el QR vigente y espera diez minutos para volver a enviarlo', async () => {
+      prisma.sellerProfile.findUnique.mockResolvedValue(session.seller);
+      prisma.message.findFirst.mockImplementation(({ where }) =>
+        now > where.createdAt.gt ? { id: 'recent-qr' } : null,
+      );
+      prisma.message.findFirst.mockResolvedValueOnce(null);
+
+      const claim = () => service.saveMessage('chat', 'buyer', 'Quiero uno', undefined, true);
+      await expect(claim()).resolves.toMatchObject({
+        message: { kind: 'BUYER' },
+        automaticPaymentQr: {
+          recipientUserId: 'buyer',
+          message: { kind: 'PAYMENT_QR', content: 'QR de pago', senderId: null, meta: { imageUrl, expiresAt: expiresAt.toISOString() } },
+        },
+      });
+      expect(prisma.message.findFirst).toHaveBeenCalledWith({
+        where: { chatSessionId: 'chat', kind: 'PAYMENT_QR', senderId: null, createdAt: { gt: new Date(now.getTime() - 600_000) } },
+        select: { id: true },
+      });
+      jest.setSystemTime(now.getTime() + 599_999);
+      await expect(claim()).resolves.toMatchObject({ automaticPaymentQr: null });
+      jest.setSystemTime(now.getTime() + 600_000);
+      await expect(claim()).resolves.toMatchObject({ automaticPaymentQr: { message: { kind: 'PAYMENT_QR' } } });
+      expect(prisma.message.create).toHaveBeenCalledTimes(5);
+    });
   });
 
   it.each([
