@@ -8,7 +8,7 @@ describe('enlaces para compartir', () => {
       productUrlTemplate: null,
       androidPackage: 'devdrez.jota_store',
       androidStoreUrl: 'https://play.google.com/store/apps/details?id=devdrez.jota_store',
-      iosStoreUrl: null,
+      iosStoreUrl: 'https://apps.apple.com/app/id6844052607',
     });
     expect(shareConfig({ ANDROID_APP_PACKAGE: ' bo.jota ' }).androidStoreUrl)
       .toBe('https://play.google.com/store/apps/details?id=bo.jota');
@@ -68,7 +68,7 @@ describe('enlaces para compartir', () => {
       'S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Ddevdrez.jota_store;end';
     expect(html).toContain(`href="${deepLink}" data-android-intent="${intent}">Abrir en la app Jast`);
     expect(html).toContain('Descargar en Google Play');
-    expect(html).not.toContain('App Store');
+    expect(html).toContain('Descargar en App Store');
 
     const script = html.match(/<script>(.*?)<\/script>/)![1];
     for (const [userAgent, href] of [['Android', intent], ['iPhone', deepLink], ['Desktop', deepLink]]) {

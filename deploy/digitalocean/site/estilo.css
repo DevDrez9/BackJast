@@ -16,3 +16,6 @@ h2 { font-size: 20px; margin: 32px 0 8px; }
 table { border-collapse: collapse; width: 100%; font-size: 15px; }
 th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); margin-top: 48px; padding-top: 16px; }
+.botones-tienda { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+.botones-tienda a { border: 1px solid var(--accent); border-radius: 10px; padding: 10px 16px; font-weight: 600; text-decoration: none; }
+.botones-tienda a:hover, .botones-tienda a:focus-visible { text-decoration: underline; }

@@ -141,5 +141,5 @@ export class ShareConfigDto {
   @ApiProperty({ type: String, nullable: true, example: 'bo.jota.store' }) androidPackage: string | null;
   @ApiProperty({ type: String, nullable: true, example: 'https://play.google.com/store/apps/details?id=bo.jota.store' }) androidStoreUrl: string | null;
   @ApiProperty({ type: [String], example: ['ABCDE12345.bo.jota.store'] }) iosAppIds: string[];
-  @ApiPropertyOptional({ type: String, nullable: true, example: null }) iosStoreUrl: string | null;
+  @ApiProperty({ example: 'https://apps.apple.com/app/id6844052607' }) iosStoreUrl: string;
 }

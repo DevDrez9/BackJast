@@ -1,12 +1,12 @@
 import { assertStoreVisible } from '../plans/store-availability';
-import { Controller, Get, Param, Res } from '@nestjs/common';
+import { Controller, Get, Headers, Param, Res } from '@nestjs/common';
 import { ApiExcludeEndpoint, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PrismaService } from '../prisma/prisma.service';
 import { Public } from '../common/decorators/public.decorator';
 import { ApiEndpoint } from '../swagger';
 import { ShareConfigDto } from '../swagger/responses-pedidos';
-import { appleAppSiteAssociation, assetLinks, OPEN_APP_SCRIPT_HASH, renderSharePage, shareConfig } from './share-links.util';
+import { appleAppSiteAssociation, assetLinks, OPEN_APP_SCRIPT_HASH, renderDownloadPage, renderSharePage, shareConfig } from './share-links.util';
 
 /** Autoriza el script de selección del enlace mediante su hash. */
 const PAGE_CSP = `default-src 'none'; script-src 'sha256-${OPEN_APP_SCRIPT_HASH}'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
@@ -34,6 +34,25 @@ export class ShareController {
   @ApiOkResponse({ type: ShareConfigDto })
   config() {
     return shareConfig();
+  }
+
+  @Public()
+  @Get(['app', 'descargar'])
+  @ApiExcludeEndpoint()
+  downloadPage(@Headers('user-agent') userAgent: string | undefined, @Res() res: Response) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.vary('User-Agent');
+
+    const config = shareConfig();
+    const enabled = process.env.APP_DOWNLOADS_ENABLED === 'true';
+    if (enabled && userAgent) {
+      const isIos = /iPhone|iPad|iPod/i.test(userAgent) ||
+        (/Macintosh/i.test(userAgent) && /Mobile/i.test(userAgent));
+      if (isIos) return res.redirect(302, config.iosStoreUrl);
+      if (/Android/i.test(userAgent)) return res.redirect(302, config.androidStoreUrl);
+    }
+
+    return res.status(200).type('text/html; charset=utf-8').send(renderDownloadPage(enabled, config));
   }
 
   @Public()

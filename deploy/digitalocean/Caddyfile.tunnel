@@ -21,9 +21,18 @@ http://buyjastsell.app {
 		Content-Security-Policy "default-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'"
 		-Server
 	}
-	root * /srv/site
-	try_files {path} {path}/index.html
-	file_server
+	@app_download path /app /app/ /descargar /descargar/
+	handle @app_download {
+		reverse_proxy back:4000 {
+			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up X-Forwarded-Proto https
+		}
+	}
+	handle {
+		root * /srv/site
+		try_files {path} {path}/index.html
+		file_server
+	}
 	handle_errors {
 		respond "Pagina no encontrada" 404
 	}

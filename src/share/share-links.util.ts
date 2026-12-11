@@ -9,7 +9,10 @@ import { createHash } from 'node:crypto';
  *   Sin él, los enlaces se desactivan (`enabled: false`) para que el front no muestre "Compartir".
  * - ANDROID_APP_PACKAGE y ANDROID_SHA256_CERT_FINGERPRINTS (separados por coma) → assetlinks.json
  * - IOS_APP_IDS (TEAMID.bundle.id, separados por coma) → apple-app-site-association
- * - ANDROID_STORE_URL / IOS_STORE_URL: botones "Descargar la app" de la página pública.
+ * - ANDROID_STORE_URL / IOS_STORE_URL: enlaces a las tiendas. IOS_STORE_URL
+ *   usa https://apps.apple.com/app/id6844052607 por defecto.
+ * - APP_DOWNLOADS_ENABLED: true activa las descargas en /app y /descargar.
+ *   Por defecto es false y se muestra la página de próximo lanzamiento.
  */
 export interface ShareConfig {
   enabled: boolean;
@@ -19,7 +22,7 @@ export interface ShareConfig {
   androidPackage: string;
   androidStoreUrl: string;
   iosAppIds: string[];
-  iosStoreUrl: string | null;
+  iosStoreUrl: string;
 }
 
 const list = (v: string | undefined) =>
@@ -41,7 +44,7 @@ export function shareConfig(env: NodeJS.ProcessEnv = process.env): ShareConfig {
     androidStoreUrl: env.ANDROID_STORE_URL?.trim() ||
       `https://play.google.com/store/apps/details?id=${encodeURIComponent(androidPackage)}`,
     iosAppIds: list(env.IOS_APP_IDS),
-    iosStoreUrl: env.IOS_STORE_URL?.trim() || null,
+    iosStoreUrl: env.IOS_STORE_URL?.trim() || 'https://apps.apple.com/app/id6844052607',
   };
 }
 
@@ -73,6 +76,30 @@ export function escapeHtml(s: string | null | undefined): string {
   return (s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
+export function renderDownloadPage(enabled: boolean, config: ShareConfig): string {
+  return `<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Descargar Jast</title>
+<link rel="stylesheet" href="/estilo.css">
+</head>
+<body>
+<header class="top"><div><a class="marca" href="https://buyjastsell.app">Jast</a></div></header>
+<main>
+<h1>${enabled ? 'Descargar Jast' : 'Jast llega muy pronto'}</h1>
+<p>Compra y vende en Bolivia</p>
+${enabled ? `<div class="botones-tienda">
+<a href="${escapeHtml(config.iosStoreUrl)}">Descargar en App Store</a>
+<a href="${escapeHtml(config.androidStoreUrl)}">Descargar en Google Play</a>
+</div>` : '<p>Muy pronto en App Store y Google Play</p>'}
+<footer><a href="mailto:soporte@buyjastsell.app">soporte@buyjastsell.app</a></footer>
+</main>
+</body>
+</html>`;
+}
+
 export interface SharePageInput {
   route: 'p' | 't';
   id: string;
@@ -100,7 +127,7 @@ export function renderSharePage(p: SharePageInput): string {
   const buttons = [
     `<a class="btn" id="open-app" href="${escapeHtml(`jast://${appPath}`)}" data-android-intent="${escapeHtml(intent)}">Abrir en la app Jast</a>`,
     `<a class="btn alt" href="${escapeHtml(p.config.androidStoreUrl)}">Descargar en Google Play</a>`,
-    p.config.iosStoreUrl ? `<a class="btn alt" href="${escapeHtml(p.config.iosStoreUrl)}">Descargar en App Store</a>` : '',
+    `<a class="btn alt" href="${escapeHtml(p.config.iosStoreUrl)}">Descargar en App Store</a>`,
   ].join('');
   return `<!doctype html>
 <html lang="es">
