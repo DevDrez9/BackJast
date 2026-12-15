@@ -1083,6 +1083,7 @@ enum MessageKind {
   LOCATION
   SALE_OFFER
   PAYMENT_QR
+  PAYMENT_PROOF
 }
 
 model Message {

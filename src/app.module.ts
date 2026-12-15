@@ -104,7 +104,7 @@ import { LivesModule } from './lives/lives.module';
         return {
           throttlers: [{
             ttl: 60000, // 60 segundos
-            limit: 100, // max 100 peticiones por IP
+            limit: 300, // max 300 peticiones por IP
           }],
           storage: new ThrottlerStorageRedisService(redisUrl),
         };

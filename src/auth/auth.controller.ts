@@ -51,7 +51,7 @@ export class AuthController {
     });
   }
 
-  @Throttle({ default: { limit: 5, ttl: 60000 } }) // Solo 5 intentos de login por minuto
+  @Throttle({ default: { limit: 20, ttl: 60000 } }) // 20 intentos de login por minuto por IP (WiFi compartido en eventos)
   @Post('login')
   @HttpCode(HttpStatus.OK)
   @ApiEndpoint({

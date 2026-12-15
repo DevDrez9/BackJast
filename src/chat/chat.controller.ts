@@ -18,6 +18,7 @@ import {
   ChatReadResponseDto,
 } from '../swagger';
 import { SendMessageBodyDto } from './dto/send-message.dto';
+import { SendPaymentProofDto } from './dto/send-payment-proof.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CreateChatSessionDto } from './dto/create-chat-session.dto';
@@ -200,6 +201,23 @@ export class ChatController {
   @ApiCreatedResponse({ type: MessageEntity })
   sendPaymentQr(@Param('sessionId') sessionId: string, @CurrentUser() user: { userId: string }) {
     return this.chatGateway.deliverPaymentQr(user.userId, sessionId);
+  }
+
+  @Post('sessions/:sessionId/payment-proof')
+  @Throttle({ default: { limit: 20, ttl: 10000 } })
+  @ApiEndpoint({
+    summary: 'Enviar un comprobante de pago en el chat',
+    description: 'El comprador envía un mensaje PAYMENT_PROOF con meta { imageUrl }. Se emite por newMessage.',
+    auth: true,
+    errors: {
+      400: 'La imagen del comprobante no es válida',
+      403: ['Solo el comprador puede enviar el comprobante', CHAT_USER_BLOCKED],
+      404: 'Sesión de chat no encontrada',
+    },
+  })
+  @ApiCreatedResponse({ type: MessageEntity })
+  sendPaymentProof(@Param('sessionId') sessionId: string, @CurrentUser() user: { userId: string }, @Body() dto: SendPaymentProofDto) {
+    return this.chatGateway.deliverPaymentProof(user.userId, sessionId, dto.imageUrl);
   }
 
   @Post('sessions/:sessionId/mark-paid')

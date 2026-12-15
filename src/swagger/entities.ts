@@ -464,11 +464,11 @@ export class MessageEntity {
   content: string;
   @ApiProperty({ example: false }) flaggedByFilter: boolean;
   @ApiPropertyOptional({ example: true }) showDisclaimer?: boolean;
-  @ApiProperty({ type: Object, nullable: true, description: 'Para PAYMENT_QR contiene imageUrl y expiresAt (ISO 8601)' }) meta: Record<string, unknown> | null;
+  @ApiProperty({ type: Object, nullable: true, description: 'Para PAYMENT_QR contiene imageUrl y expiresAt (ISO 8601). Para PAYMENT_PROOF contiene imageUrl' }) meta: Record<string, unknown> | null;
   @ApiProperty({ example: DATE }) createdAt: string;
   @ApiProperty({ example: UUID }) chatSessionId: string;
   @ApiProperty({ type: String, nullable: true, example: UUID, description: 'User.id del remitente (null en AUTO_REPLY)' }) senderId: string | null;
-  @ApiProperty({ enum: ['BUYER', 'SELLER', 'STAFF', 'AUTO_REPLY', 'SYSTEM', 'LOCATION', 'SALE_OFFER', 'PAYMENT_QR'], example: 'BUYER', description: 'El QR automático del live tiene senderId null' }) kind: string;
+  @ApiProperty({ enum: ['BUYER', 'SELLER', 'STAFF', 'AUTO_REPLY', 'SYSTEM', 'LOCATION', 'SALE_OFFER', 'PAYMENT_QR', 'PAYMENT_PROOF'], example: 'BUYER', description: 'El QR automático del live tiene senderId null' }) kind: string;
   @ApiProperty({ type: Number, nullable: true, example: 95, description: 'Segundos que tardó la tienda en responder (solo respuestas que atendieron una cola del comprador)' }) responseTimeSec: number | null;
 }
 

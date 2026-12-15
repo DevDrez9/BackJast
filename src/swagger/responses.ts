@@ -441,8 +441,8 @@ class ChatBuyerDto extends ChatParticipantDto {
 }
 class ChatLastMessageDto {
   @ApiProperty({ example: 'Hola, ¿sigue disponible?' }) content: string;
-  @ApiProperty({ enum: ['BUYER', 'SELLER', 'STAFF', 'AUTO_REPLY', 'SYSTEM', 'LOCATION', 'SALE_OFFER', 'PAYMENT_QR'], example: 'BUYER' }) kind: string;
-  @ApiProperty({ type: Object, nullable: true, description: 'Para PAYMENT_QR contiene imageUrl y expiresAt (ISO 8601)' }) meta: Record<string, unknown> | null;
+  @ApiProperty({ enum: ['BUYER', 'SELLER', 'STAFF', 'AUTO_REPLY', 'SYSTEM', 'LOCATION', 'SALE_OFFER', 'PAYMENT_QR', 'PAYMENT_PROOF'], example: 'BUYER' }) kind: string;
+  @ApiProperty({ type: Object, nullable: true, description: 'Para PAYMENT_QR contiene imageUrl y expiresAt (ISO 8601). Para PAYMENT_PROOF contiene imageUrl' }) meta: Record<string, unknown> | null;
   @ApiProperty({ example: DATE }) createdAt: string;
   @ApiProperty({ type: String, nullable: true, example: UUID, description: 'User.id del remitente' }) senderId: string | null;
 }

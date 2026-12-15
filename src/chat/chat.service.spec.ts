@@ -52,6 +52,56 @@ describe('ChatService', () => {
     prisma = module.get<PrismaService>(PrismaService);
   });
 
+  describe('comprobante de pago', () => {
+    const base = 'https://cdn.example.com/media';
+    const imageUrl = base + '/uploads/chat/proof.webp';
+    const session = { id: 'chat', sellerId: 'store', seller: { userId: 'owner' }, buyer: { userId: 'buyer' } };
+
+    beforeEach(() => {
+      jest.replaceProperty(process, 'env', { ...process.env, STORAGE_PUBLIC_URL: base + '/' });
+      prisma.chatSession.findUnique.mockResolvedValue(session);
+      prisma.message.create.mockImplementation(({ data }) => ({ id: 'message', ...data }));
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it.each([imageUrl, base + '/chat/proof.webp'])('guarda el comprobante del comprador sin filtrar el texto (%s)', async (url) => {
+      const filter = jest.spyOn(service, 'filterContent');
+      await expect(service.sendPaymentProof('chat', 'buyer', url)).resolves.toMatchObject({
+        message: { kind: 'PAYMENT_PROOF', senderId: 'buyer', content: 'Comprobante de pago', meta: { imageUrl: url }, showDisclaimer: false },
+        recipientUserId: 'owner',
+        participant: 'BUYER',
+      });
+      expect(filter).not.toHaveBeenCalled();
+    });
+
+    it.each(['owner', 'staff', 'other'])('rechaza a %s con 403', async (userId) => {
+      if (userId === 'staff') prisma.storeStaff.findUnique.mockResolvedValue({ sellerId: 'store', isActive: true });
+      await expect(service.sendPaymentProof('chat', userId, imageUrl)).rejects.toMatchObject({
+        status: 403, message: 'Solo el comprador puede enviar el comprobante',
+      });
+      expect(prisma.message.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'https://cdn.example.com.evil.example/media/uploads/chat/proof.webp',
+      'https://cdn.example.com/uploads/chat/proof.webp',
+      base + '/uploads/products/proof.webp',
+      imageUrl.replace('https:', 'http:'),
+    ])('rechaza una URL ajena a las subidas del chat (%s)', async (url) => {
+      await expect(service.sendPaymentProof('chat', 'buyer', url)).rejects.toMatchObject({
+        status: 400, message: 'La imagen del comprobante no es válida',
+      });
+      expect(prisma.message.create).not.toHaveBeenCalled();
+    });
+
+    it('incluye PAYMENT_PROOF en los no leídos de la tienda', async () => {
+      prisma.chatSession.findMany.mockResolvedValue([session]);
+      prisma.$queryRaw.mockResolvedValue([{ id: 'chat', count: 1 }]);
+      await expect(service.getUnreadSummary('owner')).resolves.toEqual({ conversations: 1, messages: 1 });
+      expect(prisma.$queryRaw.mock.calls[0]).toContainEqual(expect.objectContaining({ values: ['BUYER', 'PAYMENT_PROOF'] }));
+    });
+  });
+
   describe('QR de cobro y confirmación manual', () => {
     const imageUrl = 'https://images.example.com/qr.webp';
     const now = new Date('2026-12-09T12:00:00.000Z');

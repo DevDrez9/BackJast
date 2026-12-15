@@ -323,6 +323,12 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     return result.message;
   }
 
+  async deliverPaymentProof(userId: string, chatSessionId: string, imageUrl: string) {
+    const result = await this.chatService.sendPaymentProof(chatSessionId, userId, imageUrl);
+    await this.publishMessage(chatSessionId, result);
+    return result.message;
+  }
+
   private async publishMessage(
     chatSessionId: string,
     { message: savedMessage, recipientUserId, sellerId, participant }: Pick<

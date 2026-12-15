@@ -19,10 +19,19 @@ import { resolveDisplayName } from '../users/display-name.util';
 
 /** Tipos de mensaje que cuentan como "no leído" para cada lado. */
 const UNREAD_FOR_BUYER: MessageKind[] = [MessageKind.SELLER, MessageKind.STAFF, MessageKind.AUTO_REPLY, MessageKind.SYSTEM, MessageKind.SALE_OFFER, MessageKind.PAYMENT_QR];
-const UNREAD_FOR_STORE: MessageKind[] = [MessageKind.BUYER];
+const UNREAD_FOR_STORE: MessageKind[] = [MessageKind.BUYER, MessageKind.PAYMENT_PROOF];
+const PAYMENT_PROOF_CONTENT = 'Comprobante de pago';
 const PAYMENT_QR_CONTENT = 'QR de pago';
 const AUTO_PAYMENT_QR_INTERVAL_MS = 10 * 60 * 1000;
 type MessageLocation = { lat: number; lng: number; label?: string };
+
+function isChatUpload(imageUrl: string): boolean {
+  const base = URL.parse(process.env.STORAGE_PUBLIC_URL?.trim() ?? '');
+  const url = URL.parse(imageUrl);
+  if (!base || !url || url.protocol !== 'https:' || url.origin !== base.origin || url.username || url.password) return false;
+  const prefix = base.pathname.replace(/\/+$/, '') + '/';
+  return url.pathname.startsWith(prefix) && /^(?:uploads\/)?chat\/.*[^/]$/.test(url.pathname.slice(prefix.length));
+}
 
 function currentPaymentQr(store: { paymentQrUrl: string | null; paymentQrExpiresAt: Date | null }, now: Date) {
   if (!store.paymentQrUrl || !store.paymentQrExpiresAt || store.paymentQrExpiresAt <= now) return null;
@@ -288,11 +297,20 @@ export class ChatService {
     return this.persistMessage(chatSessionId, senderId, PAYMENT_QR_CONTENT, { paymentQr: true });
   }
 
+  sendPaymentProof(chatSessionId: string, senderId: string, imageUrl: string) {
+    return this.persistMessage(chatSessionId, senderId, PAYMENT_PROOF_CONTENT, { paymentProof: { imageUrl } });
+  }
+
   private async persistMessage(
     chatSessionId: string,
     senderId: string,
     rawContent: string,
-    { location, fromLiveClaim, paymentQr }: { location?: MessageLocation; fromLiveClaim?: boolean; paymentQr?: boolean },
+    { location, fromLiveClaim, paymentQr, paymentProof }: {
+      location?: MessageLocation;
+      fromLiveClaim?: boolean;
+      paymentQr?: boolean;
+      paymentProof?: { imageUrl: string };
+    },
   ) {
     const session = await this.prisma.chatSession.findUnique({
       where: { id: chatSessionId },
@@ -300,6 +318,7 @@ export class ChatService {
     });
     if (!session) throw new NotFoundException('Sesión de chat no encontrada');
     const participant = await this.resolveParticipant(session, senderId);
+    if (paymentProof && participant !== 'BUYER') throw new ForbiddenException('Solo el comprador puede enviar el comprobante');
     if (!participant) {
       throw new BadRequestException('No tienes acceso a esta sesión');
     }
@@ -309,6 +328,10 @@ export class ChatService {
       ? [session.seller.userId, ...(session.assignedStaffId ? [session.assignedStaffId] : [])]
       : [session.buyer.userId];
     await assertChatNotBlocked(this.prisma, senderId, recipientIds);
+
+    if (paymentProof && !isChatUpload(paymentProof.imageUrl)) {
+      throw new BadRequestException('La imagen del comprobante no es válida');
+    }
 
     const qrMeta = paymentQr ? currentPaymentQr(session.seller, new Date()) : null;
     if (paymentQr && !qrMeta) {
@@ -335,11 +358,12 @@ export class ChatService {
       throw new BadRequestException('El mensaje no puede estar vacío');
     }
 
-    const finalContent = paymentQr ? content : this.filterContent(content);
+    const finalContent = paymentQr || paymentProof ? content : this.filterContent(content);
     const isFlagged = finalContent !== content;
 
     const now = new Date();
     const kind: MessageKind =
+      paymentProof ? MessageKind.PAYMENT_PROOF :
       qrMeta ? MessageKind.PAYMENT_QR : location ? MessageKind.LOCATION : participant === 'BUYER' ? MessageKind.BUYER : participant === 'STAFF' ? MessageKind.STAFF : MessageKind.SELLER;
 
     // Métricas: una respuesta de la tienda que atiende una cola del comprador
@@ -377,7 +401,7 @@ export class ChatService {
           kind,
           content: finalContent,
           flaggedByFilter: isFlagged,
-          ...(qrMeta ? { meta: qrMeta } : {}),
+          ...(paymentProof ? { meta: paymentProof } : qrMeta ? { meta: qrMeta } : {}),
           ...(location ? { meta: { lat: location.lat, lng: location.lng, label: location.label && this.sanitizeContent(location.label) ? finalContent : null } } : {}),
           responseTimeSec,
         },
