@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { pausedStores } from './store-availability';
-import { resolveSellerTerms } from './commission.util';
+import { resolveSellerTermsMany } from './commission.util';
 
 /**
  * Tiendas que llegaron al límite de ventas de su plan en el mes (BN1 del 30-10):
@@ -71,12 +71,18 @@ async function compute(prisma: any): Promise<Map<string, SalesBlock>> {
     GROUP BY p."sellerId"
     HAVING COUNT(*) >= ${minLimit}`;
 
-  for (const row of rows) {
-    const terms = await resolveSellerTerms(prisma, row.sellerId).catch(() => null);
-    const limit = terms?.salesLimitPerPeriod ?? null;
-    if (limit === null || row.n < limit) continue;
-    const seller = await prisma.sellerProfile.findUnique({ where: { id: row.sellerId }, select: { storeName: true } });
-    out.set(row.sellerId, { storeName: seller?.storeName ?? null, message: salesLimitMessage(seller?.storeName ?? null), reason: STORE_SALES_LIMIT });
+  const terms = await resolveSellerTermsMany(prisma, rows.map(r => r.sellerId));
+  const blocked = rows.filter(row => {
+    const limit = terms.get(row.sellerId)?.salesLimitPerPeriod;
+    return limit != null && row.n >= limit;
+  });
+  if (!blocked.length) return out;
+  const sellers = await prisma.sellerProfile.findMany({
+    where: { id: { in: blocked.map(r => r.sellerId) } },
+    select: { id: true, storeName: true },
+  });
+  for (const { id, storeName } of sellers) {
+    out.set(id, { storeName, message: salesLimitMessage(storeName), reason: STORE_SALES_LIMIT });
   }
   return out;
 }
@@ -87,9 +93,9 @@ async function salesAtLimit(prisma: any): Promise<Map<string, SalesBlock>> {
   if (cache && Date.now() - cache.at < ttl) return cache.value;
   if (!prisma?.$queryRaw || !prisma?.subscriptionPlan?.aggregate) return new Map();
   if (!inflight) {
-    inflight = compute(prisma)
+    const request = compute(prisma)
       .then((value) => {
-        cache = { at: Date.now(), value };
+        if (inflight === request) cache = { at: Date.now(), value };
         return value;
       })
       .catch((err) => {
@@ -97,8 +103,9 @@ async function salesAtLimit(prisma: any): Promise<Map<string, SalesBlock>> {
         return new Map<string, SalesBlock>();
       })
       .finally(() => {
-        inflight = null;
+        if (inflight === request) inflight = null;
       });
+    inflight = request;
   }
   return inflight;
 }

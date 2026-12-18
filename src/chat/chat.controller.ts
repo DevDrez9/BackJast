@@ -113,6 +113,18 @@ export class ChatController {
     return this.chatService.getUnreadSummary(user.userId, query.role);
   }
 
+  @Post('sessions/:sessionId/archive')
+  @HttpCode(200)
+  archive(@Param('sessionId') id: string, @CurrentUser() user: { userId: string }) {
+    return this.chatService.setArchived(id, user.userId, true);
+  }
+
+  @Post('sessions/:sessionId/unarchive')
+  @HttpCode(200)
+  unarchive(@Param('sessionId') id: string, @CurrentUser() user: { userId: string }) {
+    return this.chatService.setArchived(id, user.userId, false);
+  }
+
   @Get('sessions/:sessionId')
   @ApiEndpoint({ summary: 'Detalle de la conversación', auth: true })
   @ApiOkResponse({ type: ChatSessionDetailDto })

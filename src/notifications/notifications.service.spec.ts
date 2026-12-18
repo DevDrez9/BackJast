@@ -84,6 +84,13 @@ describe('NotificationsService', () => {
     });
   });
 
+  it('soporte: no manda correo, solo notificación en la plataforma', async () => {
+    (prismaService.user.findUnique as jest.Mock).mockResolvedValue({ id: '1', email: 'ana@mail.com' });
+    await service.createNotification('1', 'Nueva consulta de soporte', 'Consulta T-1', 'SUPPORT', '/admin/support');
+    expect(emailQueue.add).not.toHaveBeenCalled();
+    expect(prismaService.notification.create).toHaveBeenCalled();
+  });
+
   describe('getUnread', () => {
     it('should return unread notifications with pagination', async () => {
       const mockNotifications = [{ id: '1', userId: '1', isRead: false }];
@@ -93,7 +100,7 @@ describe('NotificationsService', () => {
       const result = await service.getUnread('1', 1, 20);
       expect(result).toEqual({ items: mockNotifications, page: 1, limit: 20, total: 1 });
       expect(prismaService.notification.findMany).toHaveBeenCalledWith({
-        where: { userId: '1', isRead: false },
+        where: { userId: '1', isRead: false, OR: [{ link: null }, { link: { notIn: ['/identity', '/auth/kyc', '/store/verify-identity'] } }] },
         orderBy: { createdAt: 'desc' },
         skip: 0,
         take: 20,

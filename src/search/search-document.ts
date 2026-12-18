@@ -15,7 +15,7 @@ export const PRODUCTS_PRIMARY_KEY = 'id';
 export const PRODUCTS_INDEX_SETTINGS = {
   // Orden = prioridad de relevancia
   searchableAttributes: ['title', 'subcategoryName', 'categoryName', 'storeName', 'description'],
-  filterableAttributes: ['department', 'city', 'categoryId', 'subcategoryId', 'sellerId'],
+  filterableAttributes: ['audience', 'department', 'city', 'categoryId', 'subcategoryId', 'sellerId'],
   sortableAttributes: ['publishedAt', 'viewCount', 'price'],
   // Lo que devuelve Meili: solo el id (los datos se leen de Postgres)
   displayedAttributes: ['id'],
@@ -28,6 +28,7 @@ export const SEARCH_DOCUMENT_INCLUDE = {
 } as const;
 
 export type SearchableProduct = {
+  audience?: string | null;
   id: string;
   title: string;
   description: string;
@@ -43,6 +44,7 @@ export type SearchableProduct = {
 };
 
 export type ProductSearchDocument = {
+  audience: string | null;
   id: string;
   title: string;
   description: string;
@@ -61,6 +63,7 @@ export type ProductSearchDocument = {
 
 export function toSearchDocument(p: SearchableProduct): ProductSearchDocument {
   return {
+    audience: p.audience ?? null,
     id: p.id,
     title: p.title,
     description: p.description,

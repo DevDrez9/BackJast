@@ -6,6 +6,11 @@ export const CHAT_ROLES = ['buyer', 'seller'] as const;
 export type ChatRole = (typeof CHAT_ROLES)[number];
 
 export class ListChatSessionsQueryDto {
+  @ApiPropertyOptional({ enum: ['true', 'false'] })
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  archived?: 'true' | 'false';
+
   @ApiPropertyOptional({
     enum: ChatStage,
     description: 'Filtra por etapa: CONSULTA_NUEVA (nuevo chat), POR_CONCRETAR (en negociación), VENTA_CONCLUIDA (venta concretada), CERRADO_DISPUTA',

@@ -1,3 +1,4 @@
+import { invalidateStore } from './invalidate-store';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { BillingPeriod, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -81,7 +82,7 @@ export class PlansService {
       throw new BadRequestException('El plan por defecto debe tener una opción NONE (solo comisión)');
     }
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const result = await this.prisma.$transaction(async (tx) => {
         await this.assertFallback(tx, dto.fallbackPlanId);
         if (dto.isDefault) await tx.subscriptionPlan.updateMany({ where: { isDefault: true }, data: { isDefault: false } });
         return tx.subscriptionPlan.create({
@@ -104,6 +105,8 @@ export class PlansService {
           include: { options: ACTIVE_OPTIONS },
         });
       });
+      invalidateStore(this.prisma);
+      return result;
     } catch (err: any) {
       if (err?.code === 'P2002') throw new ConflictException('Ya existe un plan con ese código');
       throw err;
@@ -112,7 +115,7 @@ export class PlansService {
 
   async update(id: string, dto: UpdatePlanDto) {
     const plan = await this.get(id);
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       if (dto.fallbackPlanId !== undefined) await this.assertFallback(tx, dto.fallbackPlanId, id);
       if (dto.isDefault === true) {
         if (!plan.options.some((o) => o.isActive && o.billingPeriod === BillingPeriod.NONE)) {
@@ -144,6 +147,8 @@ export class PlansService {
         include: { options: ACTIVE_OPTIONS },
       });
     });
+    invalidateStore(this.prisma);
+    return result;
   }
 
   /**
@@ -153,11 +158,13 @@ export class PlansService {
   async upsertOption(planId: string, dto: PlanOptionInputDto) {
     assertOptionShape(dto);
     await this.get(planId);
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       await tx.planOption.updateMany({ where: { planId, billingPeriod: dto.billingPeriod, isActive: true }, data: { isActive: false } });
       await tx.planOption.create({ data: { planId, billingPeriod: dto.billingPeriod, price: dto.price, commissionPercentage: dto.commissionPercentage } });
       return tx.subscriptionPlan.findUnique({ where: { id: planId }, include: { options: ACTIVE_OPTIONS } });
     });
+    invalidateStore(this.prisma);
+    return result;
   }
 
   async deactivateOption(planId: string, optionId: string) {
@@ -170,6 +177,7 @@ export class PlansService {
       if (usedAsFallback) throw new BadRequestException('Este plan es respaldo de otros planes: necesita su opción NONE');
     }
     await this.prisma.planOption.update({ where: { id: optionId }, data: { isActive: false } });
+    invalidateStore(this.prisma);
     return this.get(planId);
   }
 
@@ -180,6 +188,7 @@ export class PlansService {
     const usedAsFallback = await this.prisma.subscriptionPlan.count({ where: { fallbackPlanId: id, deletedAt: null } });
     if (usedAsFallback) throw new BadRequestException('Este plan es respaldo de otros planes');
     await this.prisma.subscriptionPlan.update({ where: { id }, data: { deletedAt: new Date(), isActive: false, isPublic: false } });
+    invalidateStore(this.prisma);
     return { message: 'Plan eliminado' };
   }
 

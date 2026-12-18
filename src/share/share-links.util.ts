@@ -61,13 +61,13 @@ export function assetLinks(env: NodeJS.ProcessEnv = process.env) {
   ];
 }
 
-/** /.well-known/apple-app-site-association (Universal Links) para /p/* y /t/*. */
+/** /.well-known/apple-app-site-association (Universal Links) para productos, tiendas y lives. */
 export function appleAppSiteAssociation(env: NodeJS.ProcessEnv = process.env) {
   const ids = list(env.IOS_APP_IDS);
   return {
     applinks: {
       apps: [],
-      details: ids.map((appID) => ({ appID, appIDs: [appID], paths: ['/p/*', '/t/*'], components: [{ '/': '/p/*' }, { '/': '/t/*' }] })),
+      details: ids.map((appID) => ({ appID, appIDs: [appID], paths: ['/p/*', '/t/*', '/l/*'], components: [{ '/': '/p/*' }, { '/': '/t/*' }, { '/': '/l/*' }] })),
     },
   };
 }
@@ -101,7 +101,7 @@ ${enabled ? `<div class="botones-tienda">
 }
 
 export interface SharePageInput {
-  route: 'p' | 't';
+  route: 'p' | 't' | 'l';
   id: string;
   title: string;
   description: string;
@@ -112,7 +112,21 @@ export interface SharePageInput {
   config: ShareConfig;
 }
 
-const OPEN_APP_SCRIPT = "if (/Android/i.test(navigator.userAgent)) { const link = document.getElementById('open-app'); link.href = link.dataset.androidIntent; }";
+export const PREVIEW_BOT = /WhatsApp|facebookexternalhit|Facebot|Twitterbot|TelegramBot|Slackbot|Discordbot|LinkedInBot|Googlebot/i;
+
+// Al final del HTML se intenta abrir la app una sola vez. En iOS no hay
+// segunda navegación si la página sigue visible.
+const OPEN_APP_SCRIPT = `(() => {
+  const ua = navigator.userAgent;
+  if (${PREVIEW_BOT}.test(ua)) return;
+  const link = document.getElementById('open-app');
+  if (/Android/i.test(ua)) {
+    link.href = link.dataset.androidIntent;
+    location.assign(link.href);
+  } else if (/iPhone|iPad|iPod/i.test(ua)) {
+    location.assign(link.href);
+  }
+})();`;
 export const OPEN_APP_SCRIPT_HASH = createHash('sha256').update(OPEN_APP_SCRIPT).digest('base64');
 
 /** Página mínima con metadatos Open Graph y botones de la app. */

@@ -34,6 +34,7 @@ describe('ChatService — la tienda abre el chat desde una orden', () => {
   it('dueño: crea la sesión vinculada a la orden y avisa al comprador', async () => {
     const res: any = await service.createSessionForStoreOrder('owner', 'o1');
     expect(prisma.chatSession.create).toHaveBeenCalledWith({
+      include: expect.objectContaining({ buyer: expect.any(Object), seller: expect.any(Object) }),
       data: { buyerId: 'b1', sellerId: 's1', productId: 'p1', orderId: 'o1', stage: 'VENTA_CONCLUIDA' },
     });
     expect(res).toMatchObject({ id: 'c1', isNew: true, autoReply: null });

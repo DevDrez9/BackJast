@@ -92,7 +92,7 @@ export class AuthController {
       '`multipart/form-data` con `file` (imagen) y `ci`. Guarda la foto, pone kycStatus=PENDING y encola un OCR en segundo plano ' +
       'que busca el número de CI en la imagen. Si el OCR falla 3 veces el estado pasa a MANUAL_REVIEW.\n\n' +
       'La aprobación final (APPROVED / REJECTED) la hace un ADMIN con `PATCH /admin/kyc/:sellerId`; el vendedor recibe una notificación. ' +
-      'Publicar productos exige kycStatus=APPROVED.',
+      'Publicar productos exige kycStatus=APPROVED solo si sellerIdentityRequired es true.',
     auth: ['SELLER'],
     throttle: '3 solicitudes / hora',
     errors: {
@@ -109,8 +109,11 @@ export class AuthController {
     @Body('ci') ci: string,
     @CurrentUser() user: any,
   ) {
-    if (!file) throw new BadRequestException('El archivo es obligatorio');
     if (!ci) throw new BadRequestException('El CI es obligatorio en el body');
+    if (await this.authService.saveCiIfOptional(user.userId, ci)) {
+      return { message: 'No se requiere verificación de identidad', userId: user.userId };
+    }
+    if (!file) throw new BadRequestException('El archivo es obligatorio');
 
     // Guardar imagen y estado como PENDING
     const url = await this.authService.uploadKycToStorage(file, ci, user.userId);

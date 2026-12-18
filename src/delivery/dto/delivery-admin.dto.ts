@@ -1,22 +1,24 @@
+import { NormalizeEmail } from '../../common/decorators/email.decorator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { BolivianDepartment, DeliveryStatus, DeliveryType, RiderEmployment, RiderType } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean, IsDateString, IsEmail, IsEnum, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional,
-  IsPhoneNumber, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, MinLength,
+  IsString, IsUUID, Length, Matches, Max, MaxLength, Min, MinLength,
 } from 'class-validator';
 import { CanonicalCity } from '../../common/decorators/canonical-city.decorator';
-import { NormalizePhone } from '../../common/decorators/phone.decorator';
+import { IsAccountPhone, NormalizePhone } from '../../common/decorators/phone.decorator';
 
 export class CreateRiderDto {
   @ApiProperty({ example: 'repartidor1@mail.com' })
+  @NormalizeEmail()
   @IsEmail()
   email: string;
 
   @ApiProperty({ example: '70000001', description: 'Es el usuario del login: se guarda como +591XXXXXXXX' })
   @NormalizePhone()
   @IsString()
-  @IsPhoneNumber(undefined, { message: 'Formato de número telefónico inválido' })
+  @IsAccountPhone()
   phone: string;
 
   @ApiProperty({ example: 'ClaveSegura123' })

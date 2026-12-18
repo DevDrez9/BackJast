@@ -50,12 +50,15 @@ describe('ProductsService.adminSetStatus (moderación)', () => {
     expect(res.status).toBe('ACTIVE');
   });
 
-  it('restituir sin cupo en el plan o sin KYC: queda PAUSED (no se salta el plan)', async () => {
+  it('restituir sin cupo en el plan o sin KYC obligatorio: queda PAUSED (no se salta el plan)', async () => {
     prisma.product.findUnique.mockResolvedValue(product({ status: 'BANNED', seller: seller({ plan: { activeProductsLimit: 2 } }) }));
     prisma.product.count.mockResolvedValue(2);
     let res: any = await service.adminSetStatus('p1', 'ACTIVE', 'Revisado');
     expect(res.status).toBe('PAUSED');
     prisma.product.findUnique.mockResolvedValue(product({ status: 'BANNED', seller: seller({ kycStatus: 'PENDING' }) }));
+    prisma.appSetting = { findUnique: jest.fn().mockResolvedValueOnce({ value: false }).mockResolvedValueOnce({ value: true }) };
+    res = await service.adminSetStatus('p1', 'ACTIVE', 'Revisado');
+    expect(res.status).toBe('ACTIVE');
     res = await service.adminSetStatus('p1', 'ACTIVE', 'Revisado');
     expect(res.status).toBe('PAUSED');
     expect(notifications.createNotification).toHaveBeenLastCalledWith('sellerUser', 'Publicación restituida', expect.stringContaining('quedó pausado'), 'SYSTEM', '/products/p1');

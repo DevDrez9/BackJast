@@ -1,4 +1,4 @@
-import { assertStoreVisible } from '../plans/store-availability';
+import { assertPublicStoreVisible } from '../plans/store-availability';
 import { Controller, Get, Headers, Param, Res } from '@nestjs/common';
 import { ApiExcludeEndpoint, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
@@ -12,10 +12,10 @@ import { appleAppSiteAssociation, assetLinks, OPEN_APP_SCRIPT_HASH, renderDownlo
 const PAGE_CSP = `default-src 'none'; script-src 'sha256-${OPEN_APP_SCRIPT_HASH}'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 
 /**
- * Enlaces para compartir (/p/:productId, /t/:sellerId) y archivos de
+ * Enlaces para compartir (/p/:productId, /t/:sellerId, /l/:liveId) y archivos de
  * verificación de App Links / Universal Links. Se sirven en la raíz del
  * dominio de PUBLIC_WEB_URL (el dominio o su proxy debe apuntar al back para
- * /p/*, /t/* y /.well-known/*).
+ * /p/*, /t/*, /l/* y /.well-known/*).
  */
 @ApiTags('Compartir')
 @Controller()
@@ -82,7 +82,7 @@ export class ShareController {
         select: { id: true, sellerId: true, title: true, description: true, price: true, imageUrls: true, city: true, seller: { select: { storeName: true } } },
       })
       .catch(() => null);
-    if (product) await assertStoreVisible(this.prisma, product.sellerId);
+    if (product) await assertPublicStoreVisible(this.prisma, product.sellerId);
     const url = cfg.baseUrl ? `${cfg.baseUrl}/p/${encodeURIComponent(productId)}` : null;
     const html = product
       ? renderSharePage({
@@ -121,7 +121,7 @@ export class ShareController {
         select: { id: true, storeName: true, description: true, logoUrl: true, bannerUrl: true, city: true },
       })
       .catch(() => null);
-    if (store) await assertStoreVisible(this.prisma, store.id);
+    if (store) await assertPublicStoreVisible(this.prisma, store.id);
     const url = cfg.baseUrl ? `${cfg.baseUrl}/t/${encodeURIComponent(sellerId)}` : null;
     const html = store
       ? renderSharePage({
@@ -147,6 +147,58 @@ export class ShareController {
           config: cfg,
         });
     this.sendPage(res, html, store ? 200 : 404);
+  }
+
+  @Public()
+  @Get('l/:liveId')
+  @ApiExcludeEndpoint()
+  async livePage(@Param('liveId') liveId: string, @Res() res: Response) {
+    const cfg = shareConfig();
+    const live = await this.prisma.live
+      .findFirst({
+        where: { id: liveId, seller: { deletedAt: null } },
+        select: {
+          sellerId: true, title: true, description: true, coverUrl: true,
+          status: true, scheduledAt: true, seller: { select: { storeName: true } },
+        },
+      })
+      .catch(() => null);
+    const page = {
+      route: 'l' as const,
+      id: liveId,
+      canonicalUrl: cfg.baseUrl ? `${cfg.baseUrl}/l/${encodeURIComponent(liveId)}` : null,
+      config: cfg,
+    };
+    const visible = live && await assertPublicStoreVisible(this.prisma, live.sellerId).then(() => true, () => false);
+    if (!live || !visible) {
+      return this.sendPage(res, renderSharePage({
+        ...page,
+        title: 'Live no disponible',
+        description: 'Este live ya no está disponible en Jast.',
+        imageUrl: null,
+        heading: 'Este live ya no está disponible',
+        subheading: 'Descarga Jast para ver otros lives.',
+      }), 404);
+    }
+
+    let status = 'Este live ya terminó';
+    if (live.status === 'LIVE') status = 'En vivo ahora';
+    if (live.status === 'SCHEDULED') {
+      status = live.scheduledAt
+        ? `Programado para ${live.scheduledAt.toLocaleString('es-BO', {
+            timeZone: 'America/La_Paz', dateStyle: 'medium', timeStyle: 'short',
+          })}`
+        : 'Programado';
+    }
+    this.sendPage(res, renderSharePage({
+      ...page,
+      ...(live.status === 'ENDED' ? { route: 't' as const, id: live.sellerId } : {}),
+      title: live.title,
+      description: live.description ?? live.title,
+      imageUrl: live.coverUrl,
+      heading: live.title,
+      subheading: [live.seller.storeName, status].filter(Boolean).join(' · '),
+    }), 200);
   }
 
   private sendPage(res: Response, html: string, status: number) {

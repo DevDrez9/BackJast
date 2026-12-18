@@ -1,8 +1,19 @@
-import { assertStoreVisible, sellingStoresWhere } from '../plans/store-availability';
+import { storeCategories, withCategories } from './store-categories';
+import { ProductCacheService } from '../products/product-cache.service';
+import { LivesClientService } from '../lives/lives-client.service';
+import { Logger } from '@nestjs/common';
+
+import { invalidateStore } from '../plans/invalidate-store';
+import { SearchStoresQueryDto } from './dto/search-stores.dto';
+import { resolveDisplayName } from '../users/display-name.util';
+import { FollowersQueryDto } from './dto/followers.dto';
+import { recountFollowers } from './recount-followers';
+import { assertStoreVisible, assertPublicStoreVisible, sellingStoresWhere } from '../plans/store-availability';
 import { loadActiveZone, ZONE_VIEW_SELECT } from '../delivery/delivery-zones/zone.util';
 import { assertSellerArea } from '../delivery/coverage.util';
 import { planBenefits } from '../plans/plan-benefits.util';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Inject, Optional } from '@nestjs/common';
+import { isSellerIdentityRequired } from '../config/app-settings';
 import { PrismaService } from '../prisma/prisma.service';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
@@ -42,8 +53,22 @@ const PUBLIC_STORE_SELECT = {
   kycStatus: true,
   createdAt: true,
   viewCount: true,
+  ...storeCategories,
   storeCategory: { select: { id: true, name: true } },
   storeSubcategory: { select: { id: true, name: true } },
+} as const;
+
+const OWNER_STORE_SELECT = {
+  ...PUBLIC_STORE_SELECT,
+  pickupZoneId: true,
+  pickupZone: { select: ZONE_VIEW_SELECT },
+  pickupReference: true,
+  pickupLat: true,
+  pickupLng: true,
+  pickupPhone: true,
+  pickupHours: true,
+  autoReplyEnabled: true,
+  autoReplyTemplate: true,
 } as const;
 
 @Injectable()
@@ -54,7 +79,31 @@ export class StoresService {
     private paymentsService: PaymentsService,
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
     @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly catalog?: ProductCacheService,
+    @Optional() private readonly rooms?: LivesClientService,
   ) {}
+
+  async liveWords(userId: string, words?: string[]) {
+    const seller = await this.prisma.sellerProfile.findFirst({
+      where: { userId, deletedAt: null }, select: { id: true, liveBlockedWords: true },
+    });
+    if (!seller) throw new NotFoundException('Tienda no encontrada');
+    if (!words) return { words: seller.liveBlockedWords };
+    const normalized = [...new Set(words.map(word => word.trim().toLowerCase()))];
+    await this.prisma.sellerProfile.update({ where: { id: seller.id }, data: { liveBlockedWords: normalized } });
+    const lives = await this.prisma.live.findMany({
+      where: { sellerId: seller.id, status: 'LIVE', roomId: { not: null } }, select: { roomId: true },
+    });
+    for (const { roomId } of lives) {
+      if (!roomId) continue;
+      try {
+        await this.rooms?.setBlockedWords(roomId, normalized);
+      } catch (error) {
+        Logger.warn('No se actualizaron las palabras de la sala ' + roomId + ': ' + String(error), StoresService.name);
+      }
+    }
+    return { words: normalized };
+  }
 
   async updateBankDetails(userId: string, dto: UpdateBankDetailsDto) {
     const seller = await this.prisma.sellerProfile.findUnique({ where: { userId } });
@@ -121,7 +170,75 @@ export class StoresService {
     };
   }
 
+  private async storeRatings(sellerIds: string[]) {
+    const ratings = await this.prisma.review.groupBy({
+      by: ['sellerId'],
+      where: { sellerId: { in: sellerIds }, deletedAt: null },
+      _avg: { rating: true },
+      _count: { _all: true },
+    });
+    return new Map(ratings.map((r) => [r.sellerId, r]));
+  }
+
+  private async visibleStoresWhere(): Promise<Prisma.SellerProfileWhereInput> {
+    return {
+      deletedAt: null,
+      user: { status: 'ACTIVE' },
+      ...(await isSellerIdentityRequired(this.prisma) ? { kycStatus: 'APPROVED' as const } : {}),
+      ...await sellingStoresWhere(this.prisma),
+    };
+  }
+
+  async searchStores({ q = '', categoryId, limit = 20, cursor = 0 }: SearchStoresQueryDto) {
+    const visible = await this.visibleStoresWhere();
+    // Mantener el AND de sellingStoresWhere y tratar los comodines de LIKE como texto.
+    const words = q.split(/\s+/).filter(Boolean).map((word) => ({
+      storeName: { contains: word.replace(/[\\%_]/g, (c) => '\\' + c), mode: 'insensitive' as const },
+    }));
+    const candidates = await this.prisma.sellerProfile.findMany({
+      where: { AND: [visible, ...words, ...(categoryId ? [{ categoryLinks: { some: { categoryId, category: { deletedAt: null } } } }] : [])] },
+      select: { id: true, storeName: true, followersCount: true },
+    });
+    if (cursor >= candidates.length) return { data: [], nextCursor: null };
+
+    const ratings = await this.storeRatings(candidates.map((s) => s.id));
+    const prefix = q.toLowerCase();
+    const starts = (name: string) => Number(name.toLowerCase().startsWith(prefix));
+    const average = (id: string) => ratings.get(id)?._avg.rating ?? 0;
+    candidates.sort((a, b) =>
+      starts(b.storeName) - starts(a.storeName) ||
+      b.followersCount - a.followersCount ||
+      average(b.id) - average(a.id) ||
+      a.id.localeCompare(b.id),
+    );
+
+    // Cargar el perfil público completo únicamente para la página solicitada.
+    const ids = candidates.slice(cursor, cursor + limit).map((s) => s.id);
+    const stores = await this.prisma.sellerProfile.findMany({
+      where: { AND: [visible, { id: { in: ids } }] },
+      select: PUBLIC_STORE_SELECT,
+    });
+    const byId = new Map(stores.map((s) => [s.id, s]));
+    const data = ids.flatMap((sellerId) => {
+      const store = byId.get(sellerId);
+      if (!store) return [];
+      const { storeName, logoUrl, bannerUrl, followersCount, city, department } = store;
+      return [{
+        sellerId, storeName, logoUrl, bannerUrl, followersCount, city, department, categories: withCategories(store).categories,
+        averageRating: average(sellerId),
+        totalReviews: ratings.get(sellerId)?._count._all ?? 0,
+      }];
+    });
+    return { data, nextCursor: cursor + limit < candidates.length ? cursor + limit : null };
+  }
+
   async getTopRatedStores(query: TopRatedStoresDto) {
+    const ranking = await this.topRatedRanking(query);
+    if (ranking.length || !query.city) return ranking;
+    return this.topRatedRanking({ ...query, city: undefined });
+  }
+
+  private async topRatedRanking(query: TopRatedStoresDto) {
     const MIN_REVIEWS = 3;
     const limit = query.limit ?? 20;
 
@@ -141,34 +258,29 @@ export class StoresService {
 
     const sellers = await this.prisma.sellerProfile.findMany({
       where: {
-        deletedAt: null,
-        kycStatus: 'APPROVED',
-        ...await sellingStoresWhere(this.prisma),
+        ...await this.visibleStoresWhere(),
         ...(query.city ? { city: { equals: query.city, mode: 'insensitive' as const } } : {}),
+        ...(query.categoryId ? { categoryLinks: { some: { categoryId: query.categoryId, category: { deletedAt: null } } } } : {}),
         ...(candidateIds ? { id: { in: candidateIds } } : {}),
         ...(query.department ? { department: query.department } : {}),
       },
-      select: { id: true, storeName: true, logoUrl: true, bannerUrl: true, city: true, department: true },
+      select: { id: true, storeName: true, logoUrl: true, bannerUrl: true, followersCount: true, city: true, department: true, categoryLinks: PUBLIC_STORE_SELECT.categoryLinks },
     });
     if (sellers.length === 0) return [];
 
     const sellerIds = sellers.map((s) => s.id);
-    const ratings = await this.prisma.review.groupBy({
-      by: ['sellerId'],
-      where: { sellerId: { in: sellerIds }, deletedAt: null },
-      _avg: { rating: true },
-      _count: { _all: true },
-    });
-    const ratingMap = new Map(ratings.map((r) => [r.sellerId, r]));
+    const ratingMap = await this.storeRatings(sellerIds);
 
     return sellers
       .map((s) => {
         const r = ratingMap.get(s.id);
         return {
           sellerId: s.id,
+          categories: withCategories(s).categories,
           storeName: s.storeName,
           logoUrl: s.logoUrl,
           bannerUrl: s.bannerUrl,
+          followersCount: s.followersCount,
           city: s.city,
           department: s.department,
           averageRating: r?._avg.rating ?? 0,
@@ -223,8 +335,16 @@ export class StoresService {
     if (!seller) throw new NotFoundException('Perfil de vendedor no encontrado');
     if (Object.keys(dto).length === 0) throw new BadRequestException('No enviaste ningún cambio');
 
+    const { categoryIds, ...fields } = dto;
+    const ids = categoryIds ?? (dto.storeCategoryId ? [dto.storeCategoryId] : dto.storeCategoryId === null ? [] : undefined);
+    if (categoryIds) {
+      const count = await this.prisma.category.count({ where: { id: { in: categoryIds }, deletedAt: null } });
+      if (count !== categoryIds.length) throw new NotFoundException('Categoría no encontrada');
+      fields.storeCategoryId = categoryIds[0];
+    }
+    dto = fields;
     const categoryId = dto.storeCategoryId ?? seller.storeCategoryId;
-    if (dto.storeCategoryId) {
+    if (!categoryIds && dto.storeCategoryId) {
       const cat = await this.prisma.category.findUnique({ where: { id: dto.storeCategoryId } });
       if (!cat || cat.deletedAt) throw new NotFoundException('Categoría no encontrada');
     }
@@ -258,29 +378,20 @@ export class StoresService {
         where: { id: seller.id },
         data: {
           ...dto,
+          ...(ids ? { categoryLinks: { deleteMany: {}, create: ids.map((categoryId, position) => ({ categoryId, position })) } } : {}),
           ...(zoneLocation ?? {}),
           ...(dto.storeName ? { storeName: dto.storeName.trim() } : {}),
           ...(dto.description !== undefined ? { description: dto.description.replace(/<[^>]*>/g, '').trim() || null } : {}),
         },
-        select: {
-          ...PUBLIC_STORE_SELECT,
-          pickupZoneId: true,
-          pickupZone: { select: ZONE_VIEW_SELECT },
-          pickupReference: true,
-          pickupLat: true,
-          pickupLng: true,
-          pickupPhone: true,
-          pickupHours: true,
-          autoReplyEnabled: true,
-          autoReplyTemplate: true,
-        },
+        select: OWNER_STORE_SELECT,
       });
+      invalidateStore(this.prisma, seller.id);
       const obsolete = new Set([seller.logoUrl, seller.bannerUrl].filter((url) => url && url !== updated.logoUrl && url !== updated.bannerUrl));
       for (const url of obsolete) {
         if (url) void this.storageService.deleteFile(url).catch(() => undefined);
       }
       await this.invalidatePublicStore(seller.id);
-      return updated;
+      return withCategories(updated);
     } catch (error: any) {
       if (error.code === 'P2002') throw new ConflictException('Ya existe una tienda con ese nombre');
       throw error;
@@ -288,7 +399,62 @@ export class StoresService {
   }
 
   private invalidatePublicStore(sellerId: string) {
+    if (this.catalog) return this.catalog.invalidateStore(sellerId);
     return this.cacheManager.del(`/stores/${sellerId}`);
+  }
+
+  async getStoreProfile(userId: string) {
+    const profile = await this.prisma.sellerProfile.findFirst({
+      where: { userId, deletedAt: null }, select: OWNER_STORE_SELECT,
+    });
+    if (!profile) throw new NotFoundException('Perfil de vendedor no encontrado');
+    return withCategories(profile);
+  }
+
+  async followers(userId: string, { cursor, limit = 20 }: FollowersQueryDto) {
+    const owner = await this.prisma.sellerProfile.findFirst({
+      where: { userId, deletedAt: null }, select: { id: true },
+    });
+    if (!owner) throw new NotFoundException('Perfil de vendedor no encontrado');
+    const where = { sellerId: owner.id, user: { deletedAt: null } };
+    const page: Prisma.StoreFollowWhereInput = { ...where };
+    if (cursor) {
+      const [iso, id, extra] = Buffer.from(cursor, 'base64url').toString().split('|');
+      const createdAt = new Date(iso);
+      if (!id || extra !== undefined || !Number.isFinite(createdAt.getTime())) throw new BadRequestException('Cursor inválido');
+      page.OR = [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: id } }];
+    }
+    const [rows, total] = await Promise.all([
+      this.prisma.storeFollow.findMany({
+        where: page, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: limit + 1,
+        select: { id: true, createdAt: true, user: { select: {
+          id: true, email: true, displayName: true, profilePictureUrl: true,
+        } } },
+      }),
+      this.prisma.storeFollow.count({ where }),
+    ]);
+    const visible = rows.slice(0, limit);
+    const stores = visible.length ? await this.prisma.sellerProfile.findMany({
+      where: {
+        userId: { in: visible.map(row => row.user.id) }, deletedAt: null,
+        user: { status: 'ACTIVE' }, ...await sellingStoresWhere(this.prisma),
+      },
+      select: {
+        userId: true, id: true, storeName: true, logoUrl: true, followersCount: true,
+        followers: { where: { userId }, select: { userId: true }, take: 1 },
+      },
+    }) : [];
+    const byUser = new Map(stores.map(({ userId, followers, ...store }) =>
+      [userId, { ...store, isFollowing: followers.length > 0 }] as const));
+    const last = visible[visible.length - 1];
+    return {
+      items: visible.map(({ user, createdAt }) => ({
+        userId: user.id, displayName: resolveDisplayName(user), avatarUrl: user.profilePictureUrl,
+        followedAt: createdAt, store: byUser.get(user.id) ?? null,
+      })),
+      nextCursor: rows.length > limit ? Buffer.from(last.createdAt.toISOString() + '|' + last.id).toString('base64url') : null,
+      total,
+    };
   }
 
   async getFollowStatus(userId: string, sellerId: string) {
@@ -297,31 +463,32 @@ export class StoresService {
       select: { followersCount: true, followers: { where: { userId }, select: { userId: true }, take: 1 } },
     });
     if (!store) throw new NotFoundException('Tienda no encontrada');
-    await assertStoreVisible(this.prisma, sellerId);
+    await assertPublicStoreVisible(this.prisma, sellerId);
     return { isFollowing: store.followers.length > 0, followersCount: store.followersCount };
   }
 
   async setFollowing(userId: string, sellerId: string, following: boolean) {
     const result = await this.prisma.$transaction(async (tx) => {
+      // Serializa el seguimiento con la baja de la cuenta.
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR SHARE`;
       const [user, store] = await Promise.all([
-        tx.user.findUnique({ where: { id: userId }, select: { status: true } }),
+        tx.user.findUnique({ where: { id: userId }, select: { status: true, deletedAt: true } }),
         tx.sellerProfile.findFirst({ where: { id: sellerId, deletedAt: null }, select: { userId: true } }),
       ]);
-      if (user?.status !== 'ACTIVE') throw new ForbiddenException('Tu cuenta debe estar activa');
+      if (user?.status !== 'ACTIVE' || user.deletedAt) throw new ForbiddenException('Tu cuenta debe estar activa');
       if (!store) throw new NotFoundException('Tienda no encontrada');
       if (following) await assertStoreVisible(tx, sellerId);
       if (store.userId === userId) throw new BadRequestException('No puedes seguir tu propia tienda');
-      const change = following
-        ? await tx.storeFollow.createMany({ data: [{ userId, sellerId }], skipDuplicates: true })
-        : await tx.storeFollow.deleteMany({ where: { userId, sellerId } });
-      const where = { id: sellerId };
-      const select = { followersCount: true };
-      const { followersCount } = change.count
-        ? await tx.sellerProfile.update({ where, select, data: { followersCount: { increment: following ? 1 : -1 } } })
-        : await tx.sellerProfile.findUniqueOrThrow({ where, select });
-      return { followersCount, changed: change.count > 0 };
+      if (following) {
+        await tx.storeFollow.createMany({ data: [{ userId, sellerId }], skipDuplicates: true });
+      } else {
+        await tx.storeFollow.deleteMany({ where: { userId, sellerId } });
+      }
+      const followersCount = await recountFollowers(tx, sellerId);
+      return { followersCount };
     });
-    if (result.changed) await this.invalidatePublicStore(sellerId);
+    await this.invalidatePublicStore(sellerId);
+    await this.redis?.deleteKey(`market:signals:${userId}`);
     await this.redis?.deleteKey(`reco:signals:${userId}`);
     return { isFollowing: following, followersCount: result.followersCount };
   }
@@ -332,7 +499,7 @@ export class StoresService {
       orderBy: { createdAt: 'desc' },
       select: { seller: { select: PUBLIC_STORE_SELECT } },
     });
-    return { data: rows.map(({ seller: { kycStatus, ...seller } }) => ({ ...seller, isVerified: kycStatus === 'APPROVED', isFollowing: true })) };
+    return { data: rows.map(({ seller: { kycStatus, ...seller } }) => ({ ...withCategories(seller), isVerified: kycStatus === 'APPROVED', isFollowing: true })) };
   }
 
   /** Perfil público de una tienda con su resumen de reseñas y cantidad de productos activos. */
@@ -343,12 +510,12 @@ export class StoresService {
     });
     if (!store) throw new NotFoundException('Tienda no encontrada');
 
-    if (!admin) await assertStoreVisible(this.prisma, sellerId);
+    if (!admin) await assertPublicStoreVisible(this.prisma, sellerId);
     const [rating, activeProducts] = await Promise.all([
       this.prisma.review.aggregate({ where: { sellerId, deletedAt: null }, _avg: { rating: true }, _count: true }),
       this.prisma.product.count({ where: { sellerId, status: 'ACTIVE', deletedAt: null } }),
     ]);
-    const { kycStatus, ...rest } = store;
+    const { kycStatus, ...rest } = withCategories(store);
     return {
       ...rest,
       isVerified: kycStatus === 'APPROVED',
@@ -377,7 +544,7 @@ export class StoresService {
     const store = await this.prisma.sellerProfile.findFirst({ where: { id: sellerId, deletedAt: null }, select: { id: true } });
     if (!store) throw new NotFoundException('Tienda no encontrada');
 
-    if (!admin) await assertStoreVisible(this.prisma, sellerId);
+    if (!admin) await assertPublicStoreVisible(this.prisma, sellerId);
     const limit = query.limit ?? 20;
     const where: Prisma.ProductWhereInput = { sellerId, status: 'ACTIVE', deletedAt: null, publishedAt: { not: null } };
 

@@ -1,7 +1,7 @@
 import { assertChatNotBlocked } from './chat-blocks.util';
 import { resolveSellerTerms } from '../plans/commission.util';
 import { assertStoreActive, assertStoreVisible } from '../plans/store-availability';
-import { activeChatStage, findActiveChat } from './active-chat';
+import { activeChatStage, chatParticipants, findActiveChat, messageParticipants } from './active-chat';
 import { activeSaleOffer, saleOfferInclude, saleOfferView } from './sale-offer.view';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
@@ -54,6 +54,12 @@ export function hourBucket(date: Date): Date {
   const d = new Date(date);
   d.setUTCMinutes(0, 0, 0);
   return d;
+}
+
+function publicSession<T extends { buyerArchivedAt: Date | null; sellerArchivedAt: Date | null }>({
+  buyerArchivedAt, sellerArchivedAt, ...session
+}: T) {
+  return session;
 }
 
 @Injectable()
@@ -113,7 +119,7 @@ export class ChatService {
   async getOrCreateSession(buyerId: string, sellerId: string, productId: string) {
     const key = { buyerId, sellerId, productId };
     return this.withActiveChatRetry(async (tx) => {
-      return await findActiveChat(tx, key) ?? tx.chatSession.create({ data: key });
+      return await findActiveChat(tx, key, chatParticipants) ?? tx.chatSession.create({ data: key, include: chatParticipants });
     });
   }
 
@@ -159,14 +165,14 @@ export class ChatService {
     return this.withActiveChatRetry(async (tx) => {
       await assertChatNotBlocked(tx, userId, [product.seller.userId]);
       await assertStoreVisible(tx, product.sellerId);
-      const existing = await findActiveChat(tx, key);
-      if (existing) return { ...existing, isNew: false, autoReply: null };
+      const existing = await findActiveChat(tx, key, chatParticipants);
+      if (existing) return { ...publicSession(existing), isNew: false, autoReply: null };
 
-      const session = await tx.chatSession.create({ data: key });
+      const session = await tx.chatSession.create({ data: key, include: chatParticipants });
       const autoReply = greeting
-        ? await tx.message.create({ data: { chatSessionId: session.id, senderId: null, kind: MessageKind.AUTO_REPLY, content: greeting } })
+        ? await tx.message.create({ include: messageParticipants, data: { chatSessionId: session.id, senderId: null, kind: MessageKind.AUTO_REPLY, content: greeting } })
         : product.seller.autoReplyEnabled ? await this.createAutoReply(session.id, product.id, buyerProfile.id, tx) : null;
-      return { ...session, isNew: true, autoReply };
+      return { ...publicSession(session), isNew: true, autoReply };
     });
   }
 
@@ -197,10 +203,10 @@ export class ChatService {
 
     const key = { buyerId: order.buyer.id, sellerId: order.product.sellerId, productId: order.productId };
     const { session, isNew } = await this.withActiveChatRetry(async (tx) => {
-      const linked = await tx.chatSession.findUnique({ where: { orderId: order.id } });
+      const linked = await tx.chatSession.findUnique({ where: { orderId: order.id }, include: chatParticipants });
       if (linked) return { session: linked, isNew: false };
       if (order.sourceSaleOfferId) throw new BadRequestException(MSG_ORDER_NOT_PAID);
-      const existing = await findActiveChat(tx, key);
+      const existing = await findActiveChat(tx, key, chatParticipants);
       if (existing && !existing.orderId && order.paymentStatus === PaymentStatus.HELD_IN_ESCROW) {
         const claimed = await tx.chatSession.updateMany({
           where: { id: existing.id, orderId: null, stage: activeChatStage, saleOffers: { none: { status: { in: ['PENDING', 'PAYING'] } } } },
@@ -210,15 +216,16 @@ export class ChatService {
       }
 
       const session = await tx.chatSession.create({
+        include: chatParticipants,
         data: { ...key, orderId: order.id, stage: order.paymentStatus === 'DISPUTED' ? 'CERRADO_DISPUTA' : 'VENTA_CONCLUIDA' },
       });
       return { session, isNew: true };
     });
     if (isNew) {
-      this.realtime?.emitToUser(order.buyer.userId, 'newChatSession', session);
-      this.realtime?.emitToStore(session.sellerId, 'newChatSession', session);
+      this.realtime?.emitToUser(order.buyer.userId, 'newChatSession', publicSession(session));
+      this.realtime?.emitToStore(session.sellerId, 'newChatSession', publicSession(session));
     }
-    return { ...session, isNew, autoReply: null };
+    return { ...publicSession(session), isNew, autoReply: null };
   }
 
   /**
@@ -269,6 +276,7 @@ export class ChatService {
 
     const content = this.sanitizeContent(buildAutoReplyText({ product, offer: product.offers[0] ?? null, delivery }));
     return tx.message.create({
+      include: messageParticipants,
       data: { chatSessionId, senderId: null, kind: MessageKind.AUTO_REPLY, content },
     });
   }
@@ -395,6 +403,7 @@ export class ChatService {
       }
 
       const createdMessage = await tx.message.create({
+        include: messageParticipants,
         data: {
           chatSessionId,
           senderId,
@@ -412,8 +421,8 @@ export class ChatService {
         data: {
           messageCount: { increment: 1 },
           ...(participant === 'BUYER'
-            ? { lastBuyerMessageAt: now, buyerLastReadAt: now, ...(session.firstUnansweredAt ? {} : { firstUnansweredAt: now }) }
-            : { firstUnansweredAt: null, storeLastReadAt: now }),
+            ? { sellerArchivedAt: null, lastBuyerMessageAt: now, buyerLastReadAt: now, ...(session.firstUnansweredAt ? {} : { firstUnansweredAt: now }) }
+            : { buyerArchivedAt: null, firstUnansweredAt: null, storeLastReadAt: now }),
           ...(participant === 'STAFF' && !session.assignedStaffId ? { assignedStaffId: senderId } : {}),
         },
       });
@@ -489,12 +498,13 @@ export class ChatService {
     });
     if (recent) return null;
 
-    await tx.chatSession.update({ where: { id: chatSessionId }, data: { messageCount: { increment: 1 } } });
+    await tx.chatSession.update({ where: { id: chatSessionId }, data: { buyerArchivedAt: null, messageCount: { increment: 1 } } });
     await tx.chatSession.updateMany({
       where: { id: chatSessionId, stage: ChatStage.CONSULTA_NUEVA },
       data: { stage: ChatStage.POR_CONCRETAR },
     });
     return tx.message.create({
+      include: messageParticipants,
       data: { chatSessionId, senderId: null, kind: MessageKind.PAYMENT_QR, content: PAYMENT_QR_CONTENT, meta, createdAt: now },
     });
   }
@@ -506,7 +516,7 @@ export class ChatService {
     const message = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.chatSession.updateMany({
         where: { id: chatSessionId, stage: activeChatStage },
-        data: { stage: ChatStage.VENTA_CONCLUIDA, messageCount: { increment: 1 } },
+        data: { buyerArchivedAt: null, stage: ChatStage.VENTA_CONCLUIDA, messageCount: { increment: 1 } },
       });
       if (!updated.count) {
         const current = await tx.chatSession.findUnique({ where: { id: chatSessionId }, select: { stage: true } });
@@ -516,6 +526,7 @@ export class ChatService {
         return null;
       }
       return tx.message.create({
+        include: messageParticipants,
         data: { chatSessionId, kind: MessageKind.SYSTEM, content: 'La tienda marcó este pedido como pagado' },
       });
     });
@@ -531,6 +542,7 @@ export class ChatService {
   async getMessages(chatSessionId: string, limit = 50, before?: Date) {
     const take = Math.min(Math.max(limit || 50, 1), 100);
     const messages = await this.prisma.message.findMany({
+      include: messageParticipants,
       where: {
         chatSessionId,
         ...(before ? { createdAt: { lt: before } } : {}),
@@ -577,14 +589,29 @@ export class ChatService {
     return { OR: [asBuyer, asVisibleStore] };
   }
 
-  async getUserSessions(userId: string, filters: { stage?: ChatStage; role?: ChatRole } = {}) {
+  async setArchived(id: string, userId: string, archived: boolean) {
+    const session = await this.getSessionForUser(id, userId);
+    const at = archived ? new Date() : null;
+    // Igual que al marcar como leído, conservar updatedAt y el orden de ambas bandejas.
+    const column = Prisma.raw(session.buyer.userId === userId ? '"buyerArchivedAt"' : '"sellerArchivedAt"');
+    await this.prisma.$executeRaw`UPDATE "ChatSession" SET ${column} = ${at} WHERE "id" = ${id}`;
+    return { archived };
+  }
+
+  async getUserSessions(userId: string, filters: { stage?: ChatStage; role?: ChatRole; archived?: 'true' | 'false' } = {}) {
+    const archive = filters.archived === 'true' ? { not: null } : null;
     const sessions = await this.prisma.chatSession.findMany({
+      omit: { buyerArchivedAt: false, sellerArchivedAt: false },
       where: {
         ...(await this.participantFilter(userId, filters.role)),
+        ...(filters.archived === undefined ? {} : { AND: [{ OR: [
+          { buyer: { userId }, buyerArchivedAt: archive },
+          { buyer: { userId: { not: userId } }, sellerArchivedAt: archive },
+        ] }] }),
         ...(filters.stage ? { stage: filters.stage } : {}),
       },
       include: {
-        product: { select: { id: true, title: true, imageUrls: true } },
+        product: { select: { id: true, title: true, imageUrls: true, audience: true } },
         buyer: { select: { userId: true, user: { select: { email: true, displayName: true, profilePictureUrl: true } } } },
         seller: { select: { id: true, userId: true, storeName: true, logoUrl: true } },
         assignedStaff: { select: { id: true, email: true, displayName: true } },
@@ -599,7 +626,8 @@ export class ChatService {
     const asStore = sessions.filter((s) => s.buyer.userId !== userId);
     const unread = await this.countUnread(asBuyer.map((s) => s.id), asStore.map((s) => s.id));
 
-    return sessions.map(({ messages, buyer, assignedStaff, saleOffers, ...s }) => ({
+    return sessions.map(({ messages, buyer, assignedStaff, saleOffers, buyerArchivedAt, sellerArchivedAt, ...s }) => ({
+      archived: !!(buyer.userId === userId ? buyerArchivedAt : sellerArchivedAt),
       ...s,
       buyer: {
         userId: buyer.userId,
@@ -718,7 +746,8 @@ export class ChatService {
   async getSessionForUser(chatSessionId: string, userId: string) {
     const session = await this.prisma.chatSession.findUnique({
       where: { id: chatSessionId },
-      include: { seller: true, buyer: true },
+      omit: { buyerArchivedAt: false, sellerArchivedAt: false },
+      include: { seller: true, buyer: chatParticipants.buyer },
     });
 
     if (!session) throw new NotFoundException('Sesión no encontrada');
@@ -733,11 +762,12 @@ export class ChatService {
     const session = await this.getSessionForUser(chatSessionId, userId);
     const active = activeSaleOffer();
     const offer = await this.prisma.saleOffer.findFirst({ include: active.include, orderBy: active.orderBy, where: { ...active.where, chatSessionId } });
-    const { buyer, seller, ...details } = session;
+    const { buyer, seller, buyerArchivedAt, sellerArchivedAt, ...details } = session;
     return {
       ...details,
-      buyer: { userId: buyer.userId },
-      seller: { userId: seller.userId },
+      archived: !!(buyer.userId === userId ? buyerArchivedAt : sellerArchivedAt),
+      buyer: { userId: buyer.userId, user: buyer.user },
+      seller: { userId: seller.userId, storeName: seller.storeName, logoUrl: seller.logoUrl },
       ...(offer ? { activeOffer: saleOfferView(offer) } : {}),
     };
   }

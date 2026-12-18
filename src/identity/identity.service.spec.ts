@@ -40,6 +40,7 @@ describe('IdentityService', () => {
     process.env = { ...originalEnv, IDENTITY_PROVIDER: 'MANUAL', DIDIT_API_KEY: 'test-key', DIDIT_WORKFLOW_ID: 'workflow', DIDIT_BASE_URL: '', DIDIT_CALLBACK_URL: '' };
     jest.resetAllMocks();
     prisma = {
+      appSetting: { findUnique: jest.fn().mockResolvedValue({ value: true }) },
       identityVerification: {
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn(),
@@ -116,7 +117,18 @@ describe('IdentityService', () => {
 
   it('un CI ya verificado en otra cuenta: 409', async () => {
     prisma.identityVerification.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'otra', userId: 'u2' });
-    await expect(service.start('u1', 'RIDER', '1234567', true)).rejects.toThrow('Este carnet ya está verificado en otra cuenta');
+    await expect(service.start('u1', 'RIDER', '1234567', true)).rejects.toThrow('Este carnet ya está registrado en otra cuenta de Jast. Inicia sesión con esa cuenta');
+  });
+
+  it('rechaza Didit antes de validar el carnet o consultar verificaciones si está desactivado', async () => {
+    prisma.appSetting.findUnique.mockResolvedValue({ value: false });
+    await expect(service.startDiditSession('u1', 'SELLER', 'x', true)).rejects.toMatchObject({
+      status: 409, response: { code: 'IDENTITY_NOT_REQUIRED' },
+    });
+    await expect(service.start('u1', 'SELLER', '1234567', true)).rejects.toMatchObject({
+      status: 409, response: { code: 'IDENTITY_NOT_REQUIRED' },
+    });
+    expect(prisma.identityVerification.findFirst).not.toHaveBeenCalled();
   });
 
   it('vendedor con KYC aprobado antes del módulo: no se le pide nada', async () => {
@@ -159,7 +171,7 @@ describe('IdentityService', () => {
 
   it('reusa una verificación Didit pendiente con el mismo vendor_data', async () => {
     const open = { id: 'existing', providerRef: 's1', status: 'PENDING' };
-    prisma.identityVerification.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(open);
+    prisma.identityVerification.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(open);
     prisma.identityVerification.findUniqueOrThrow.mockResolvedValue(open);
     jest.mocked(axios.post).mockResolvedValue({ data: { session_id: 's1', url: 'https://didit.test/s1' } });
     await expect(service.startDiditSession('u1', 'SELLER', undefined, true)).resolves.toMatchObject({ sessionUrl: 'https://didit.test/s1' });
@@ -177,17 +189,17 @@ describe('IdentityService', () => {
 
   it.each([
     { diditStatus: 'aPpRoVeD', status: 'APPROVED', reason: null },
-    { diditStatus: 'Declined', status: 'REJECTED', reason: 'La selfie no coincide con la foto del carnet' },
-    { diditStatus: 'In Review', status: 'MANUAL_REVIEW', reason: 'Didit está revisando tu verificación' },
+    { diditStatus: 'Declined', status: 'REJECTED', reason: 'La selfie no coincide con la foto del carnet. Vuelve a intentarlo (te quedan 2 de 3 intentos)' },
+    { diditStatus: 'In Review', status: 'REJECTED', reason: 'No pudimos verificar tu identidad con claridad. Vuelve a intentarlo (te quedan 2 de 3 intentos)' },
     { diditStatus: 'Expired', status: 'REJECTED', reason: 'La verificación expiró o quedó sin terminar. Vuelve a intentarlo.' },
     { diditStatus: 'Kyc Expired', status: 'REJECTED', reason: 'Tu carnet está vencido' },
     { diditStatus: 'Resubmitted', status: 'PENDING', reason: null },
-    { diditStatus: 'Approved', status: 'REJECTED', reason: 'El número del carnet no coincide con el declarado', declared: '7654321' },
-    { diditStatus: 'Approved', status: 'REJECTED', reason: 'Este carnet ya está verificado en otra cuenta', duplicate: true },
-    { diditStatus: 'Approved', status: 'REJECTED', reason: 'El carnet está vencido', expiryDate: '2000-01-01' },
+    { diditStatus: 'Approved', status: 'REJECTED', reason: 'El número del carnet no coincide con el declarado. Vuelve a intentarlo (te quedan 2 de 3 intentos)', declared: '7654321' },
+    { diditStatus: 'Approved', status: 'REJECTED', reason: 'Este carnet ya está registrado en otra cuenta de Jast. Inicia sesión con esa cuenta', duplicate: true },
+    { diditStatus: 'Approved', status: 'REJECTED', reason: 'El carnet está vencido. Vuelve a intentarlo (te quedan 2 de 3 intentos)', expiryDate: '2000-01-01' },
   ])('aplica $diditStatus → $status ($reason)', async ({ diditStatus, status, reason, declared, duplicate, expiryDate }) => {
     const v = { id: 'v1', userId: 'u1', purpose: 'SELLER', provider: 'DIDIT', providerRef: 's1', status: 'PENDING',
-      ciFrontUrl: null, ciNumberEnc: declared ? encryptDeterministic(declared) : null };
+      attempts: 0, ciFrontUrl: null, ciNumberEnc: declared ? encryptDeterministic(declared) : null };
     prisma.identityVerification.findUnique.mockResolvedValue(v);
     prisma.identityVerification.findUniqueOrThrow.mockResolvedValue({ ...v, status });
     if (duplicate) prisma.identityVerification.findFirst.mockResolvedValueOnce({ id: 'other' });
@@ -222,11 +234,72 @@ describe('IdentityService', () => {
     }
   });
 
+  it('devuelve la revisión manual sin crear otra sesión', async () => {
+    prisma.identityVerification.findFirst.mockImplementation(async ({ where }: any) =>
+      where.status === 'MANUAL_REVIEW' && where.purpose === 'SELLER' ? { id: 'v1', status: 'MANUAL_REVIEW' } : null);
+    await expect(service.startDiditSession('u1', 'SELLER', undefined, true)).resolves.toMatchObject({
+      status: 'MANUAL_REVIEW', sessionUrl: null, message: 'Tu verificación está en revisión; te avisaremos por notificación',
+    });
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(prisma.identityVerification.create).not.toHaveBeenCalled();
+  });
+
+  it('bloquea nuevas sesiones después de tres rechazos de vendedor', async () => {
+    prisma.identityVerification.count.mockResolvedValue(3);
+    await expect(service.startDiditSession('u1', 'SELLER', undefined, true)).rejects.toMatchObject({
+      status: 403, response: { code: 'IDENTITY_MAX_ATTEMPTS', message: 'Alcanzaste el máximo de 3 intentos de verificación. Escríbenos a soporte para revisarlo.' },
+    });
+    expect(prisma.identityVerification.count).toHaveBeenCalledWith({ where: { userId: 'u1', purpose: 'SELLER', status: 'REJECTED' } });
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(prisma.identityVerification.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'In Review', attempts: 2, duplicate: true },
+    { status: 'Declined', attempts: 2, duplicate: true },
+    { status: 'In Review', attempts: 0, duplicate: false },
+    { status: 'In Review', attempts: 2, duplicate: false },
+    { status: 'Declined', attempts: 2, duplicate: false },
+    { status: 'Approved', attempts: 2, duplicate: false },
+  ])('$status con $attempts rechazos previos y duplicado=$duplicate', async ({ status, attempts, duplicate }) => {
+    const v = { id: 'v1', userId: 'u1', purpose: 'SELLER', provider: 'DIDIT', providerRef: 's1',
+      status: 'PENDING', attempts, ciNumberEnc: encryptDeterministic('7654321') };
+    prisma.identityVerification.findUnique.mockResolvedValue(v);
+    prisma.identityVerification.findUniqueOrThrow.mockResolvedValue(v);
+    if (duplicate) prisma.identityVerification.findFirst.mockResolvedValue({ id: 'other' });
+    jest.mocked(axios.get).mockResolvedValue({ data: {
+      status, session_id: 's1', id_verifications: [{ document_number: '1234567-2C', warnings: [
+        { log_type: 'Information', risk: 'EXPIRED' },
+        { log_type: 'Warning', risk: 'IDENTIFICATION_NUMBER_MISMATCH_WITH_PROVIDED' },
+      ] }],
+    } });
+    jest.mocked(axios.patch).mockRejectedValue(new Error('timeout'));
+    await service.syncDidit('u1', 'v1');
+    const manual = !duplicate && attempts === 2;
+    const motive = status === 'Approved' ? 'El número del carnet no coincide con el declarado'
+      : 'El número de carnet que escribiste no coincide con el de tu carnet';
+    const reason = duplicate ? 'Este carnet ya está registrado en otra cuenta de Jast. Inicia sesión con esa cuenta'
+      : motive + (manual ? '. Usaste los 3 intentos; nuestro equipo revisará tu verificación y te avisaremos'
+        : '. Vuelve a intentarlo (te quedan 2 de 3 intentos)');
+    if (duplicate) expect(prisma.identityVerification.findFirst).toHaveBeenCalledWith({
+      where: { ciHash: ciHashOf('1234567'), status: 'APPROVED', userId: { not: 'u1' } },
+    });
+    expect(prisma.identityVerification.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: manual ? 'MANUAL_REVIEW' : 'REJECTED', rejectionReason: reason,
+        ocrData: expect.objectContaining({ ciNumber: '1234567-2C' }) }),
+    }));
+    expect(service['notifications'].createNotification).toHaveBeenCalledWith('u1', expect.any(String), `${reason}.`, 'SYSTEM', '/identity');
+    if (!manual && status === 'In Review') {
+      expect(axios.patch).toHaveBeenCalledWith('https://verification.didit.me/v3/session/s1/update-status/',
+        { new_status: 'Declined', comment: reason }, expect.objectContaining({ headers: { 'x-api-key': 'test-key' }, timeout: 15000 }));
+    } else expect(axios.patch).not.toHaveBeenCalled();
+  });
+
   it('reconcilia un webhook conocido y omite sesiones desconocidas', async () => {
     prisma.identityVerification.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
     await service.processDiditWebhook('unknown', 'v0');
     expect(axios.get).not.toHaveBeenCalled();
-    prisma.identityVerification.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'v1' });
+    prisma.identityVerification.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'v1', attempts: 2, userId: 'u1' });
     jest.mocked(axios.get).mockResolvedValue({ data: { status: 'In Review', session_id: 's1', vendor_data: 'v1' } });
     await service.processDiditWebhook('s1', 'v1');
     expect(prisma.identityVerification.updateMany).toHaveBeenCalledWith(expect.objectContaining({
@@ -362,10 +435,20 @@ describe('IdentityService', () => {
     expect(prisma.sellerProfile.updateMany).toHaveBeenCalledWith({ where: { userId: 'u1' }, data: { kycStatus: 'APPROVED', kycCiNumber: 'enc', kycPhotoUrl: 'f' } });
   });
 
+  it.each([
+    ['Foto borrosa', 'Foto borrosa. Puedes volver a intentarlo.'],
+    ['Foto borrosa.', 'Foto borrosa. Puedes volver a intentarlo.'],
+    ['Último intento', 'Último intento.'],
+  ])('puntúa la notificación de rechazo para "%s"', async (reason, message) => {
+    prisma.identityVerification.findUnique.mockResolvedValue({ id: 'v1', userId: 'u1', status: 'MANUAL_REVIEW', purpose: 'RIDER', user: {} });
+    await service.adminDecide('admin', 'v1', 'REJECTED', reason);
+    expect(service['notifications'].createNotification).toHaveBeenCalledWith('u1', expect.any(String), message, 'SYSTEM', '/identity?purpose=RIDER');
+  });
+
   it('rechazar exige motivo; un CI duplicado al aprobar (índice único) da 409', async () => {
     prisma.identityVerification.findUnique.mockResolvedValue({ id: 'v1', userId: 'u1', status: 'MANUAL_REVIEW', purpose: 'RIDER', user: {} });
     await expect(service.adminDecide('admin', 'v1', 'REJECTED')).rejects.toThrow('Indica el motivo del rechazo');
     prisma.identityVerification.updateMany.mockRejectedValue({ code: 'P2002' });
-    await expect(service.adminDecide('admin', 'v1', 'APPROVED')).rejects.toThrow('Este carnet ya está verificado en otra cuenta');
+    await expect(service.adminDecide('admin', 'v1', 'APPROVED')).rejects.toThrow('Este carnet ya está registrado en otra cuenta de Jast. Inicia sesión con esa cuenta');
   });
 });

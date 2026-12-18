@@ -1,8 +1,11 @@
+import { LiveWordsDto } from './dto/live-words.dto';
+import { FollowersQueryDto, FollowersResponseDto } from './dto/followers.dto';
 import { Controller, Get, Post, Header, Patch, Put, Delete, Body, Param, UseGuards, UseInterceptors, Query, Optional, ParseUUIDPipe, BadRequestException, HttpCode } from '@nestjs/common';
 import { CacheInterceptor, CacheTTL } from '@nestjs/cache-manager';
 import { StoresService } from './stores.service';
 import { UpdateBankDetailsDto } from './dto/update-bank-details.dto';
 import { TopRatedStoresDto } from './dto/top-rated-stores.dto';
+import { SearchStoresQueryDto, SearchStoresResponseDto } from './dto/search-stores.dto';
 import { UpdateStoreProfileDto } from './dto/update-store-profile.dto';
 import { PaymentQrDto, UpdatePaymentQrDto } from './dto/payment-qr.dto';
 import { CatalogQueryDto } from './dto/catalog-query.dto';
@@ -43,6 +46,34 @@ export class StoresController {
     @Optional() private readonly lives?: LivesService,
   ) {}
 
+  @Get('me/followers')
+  @Header('Cache-Control', 'no-store')
+  @ApiEndpoint({ summary: 'Seguidores de mi tienda, más recientes primero', auth: ['SELLER'], validation: true,
+    errors: { 400: 'Cursor inválido', 404: 'Perfil de vendedor no encontrado' } })
+  @ApiOkResponse({ type: FollowersResponseDto })
+  followers(@CurrentUser() user: { userId: string }, @Query() query: FollowersQueryDto) {
+    return this.storesService.followers(user.userId, query);
+  }
+
+  @Get('me/live-blocked-words')
+  @ApiEndpoint({ summary: 'Palabras restringidas de mis lives', auth: ['SELLER'] })
+  getWords(@CurrentUser() user: { userId: string }) {
+    return this.storesService.liveWords(user.userId);
+  }
+
+  @Put('me/live-blocked-words')
+  @ApiEndpoint({ summary: 'Actualizar palabras restringidas de mis lives', auth: ['SELLER'], validation: true })
+  putWords(@CurrentUser() user: { userId: string }, @Body() dto: LiveWordsDto) {
+    return this.storesService.liveWords(user.userId, dto.words);
+  }
+
+  @Get('profile')
+  @ApiEndpoint({ summary: 'Perfil de mi tienda', auth: ['SELLER'], errors: { 404: 'Perfil de vendedor no encontrado' } })
+  @ApiOkResponse({ type: StoreProfileDto })
+  getStoreProfile(@CurrentUser() user: { userId: string }) {
+    return this.storesService.getStoreProfile(user.userId);
+  }
+
   @Get('me/earnings')
   @ApiEndpoint({
     summary: 'Ingresos y ganancia real de mi tienda (solo el dueño)',
@@ -69,14 +100,26 @@ export class StoresController {
   @ApiEndpoint({
     summary: 'Ranking de tiendas mejor calificadas (por ciudad o nacional)',
     description:
-      'Solo tiendas con KYC APPROVED y al menos 3 reseñas visibles. Orden: averageRating desc, luego totalReviews desc. ' +
+      'Mínimo 3 reseñas visibles. Solo se exige KYC aprobado si sellerIdentityRequired es true. Orden: averageRating desc, luego totalReviews desc. ' +
       '`city` es opcional: sin ella es el ranking nacional (o del `department`). La ciudad se compara exacta, sin distinguir mayúsculas, ' +
-      'con la ciudad que cada tienda configura en `PATCH /stores/profile`.',
+      'con la ciudad que cada tienda configura en `PATCH /stores/profile`. Si no hay resultados se omite la ciudad y se conserva el departamento.',
     validation: true,
   })
   @ApiOkResponse({ type: [TopRatedStoreDto] })
   getTopRatedStores(@Query() query: TopRatedStoresDto) {
     return this.storesService.getTopRatedStores(query);
+  }
+
+  @Get('search')
+  @Public()
+  @ApiEndpoint({
+    summary: 'Buscar tiendas por nombre en toda Bolivia',
+    description: 'Todas las palabras deben aparecer en el nombre, sin distinguir mayúsculas. Primero aparecen los nombres que empiezan por el texto buscado.',
+    validation: true,
+  })
+  @ApiOkResponse({ type: SearchStoresResponseDto })
+  searchStores(@Query() query: SearchStoresQueryDto) {
+    return this.storesService.searchStores(query);
   }
 
   @Patch('bank-details')
@@ -253,6 +296,7 @@ export class StoresController {
 
   // Debe ir al final: ':sellerId' capturaría 'staff', 'profile', etc.
   @Get(':sellerId')
+  @Header('Cache-Control', 'no-store')
   @UseGuards(OptionalJwtAuthGuard)
   @Public()
   @ApiEndpoint({

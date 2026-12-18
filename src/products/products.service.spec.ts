@@ -30,6 +30,7 @@ describe('ProductsService', () => {
         {
           provide: PrismaService,
           useValue: {
+            appSetting: { findUnique: jest.fn() },
             warehouse: { findMany: jest.fn().mockResolvedValue([{ zone: 'LA_PAZ:la paz el alto', city: 'La Paz' }]) },
             sellerProfile: { findUnique: jest.fn().mockImplementation(async ({ where }) => where.id ? { id: where.id } : null) },
             $queryRaw: jest.fn().mockResolvedValue([]),
@@ -95,9 +96,10 @@ describe('ProductsService', () => {
       await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow(NotFoundException);
     });
 
-    it('should fail if KYC not approved', async () => {
+    it('should fail if KYC not approved con verificación obligatoria', async () => {
+      (prismaService.appSetting.findUnique as jest.Mock).mockResolvedValue({ value: true });
       jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ kycStatus: 'PENDING' } as any);
-      await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow(BadRequestException);
+      await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow('KYC');
     });
 
     it('responde 400 sin cuenta bancaria con pagos habilitados', async () => {
@@ -118,9 +120,10 @@ describe('ProductsService', () => {
       await expect(service.createProduct('user-id', baseLocation as CreateProductDto)).rejects.toThrow(BadRequestException);
     });
 
-    it('publica sin cuenta bancaria con pagos deshabilitados y conserva chatGreeting', async () => {
+    it.each([false, true])('publica sin cuenta bancaria con pagos deshabilitados y KYC exigido=%s', async (required) => {
+      (prismaService.appSetting.findUnique as jest.Mock).mockResolvedValue({ value: required });
       jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({
-        id: 'seller-id', kycStatus: 'APPROVED', accountNumber: null,
+        id: 'seller-id', kycStatus: required ? 'APPROVED' : 'UNVERIFIED', accountNumber: null,
         plan: { activeProductsLimit: 5, options: [{ billingPeriod: 'NONE', isActive: true, commissionPercentage: 5 }] } 
       } as any);
       jest.spyOn(prismaService.product, 'count').mockResolvedValue(4);
@@ -144,7 +147,26 @@ describe('ProductsService', () => {
       beforeEach(() => {
         jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue(clothingSeller as any);
         (prismaService.subcategory.findUnique as jest.Mock).mockResolvedValue(poleras);
+        (prismaService.appSetting.findUnique as jest.Mock).mockImplementation(({ where }) =>
+          Promise.resolve(where.key === 'products.measurementsRequired' ? { value: true } : null),
+        );
         jest.spyOn(prismaService.product, 'create').mockResolvedValue({ id: 'prod-id', price: new Prisma.Decimal(80) } as any);
+      });
+
+      it('permite publicar ropa sin medidas con el ajuste desactivado', async () => {
+        (prismaService.appSetting.findUnique as jest.Mock).mockResolvedValue({ value: false });
+        await service.createProduct('user-id', { ...baseLocation, subcategoryId: 'sub1' } as any);
+        expect((prismaService.product.create as jest.Mock).mock.calls[0][0].data.measurements).toBe(Prisma.DbNull);
+      });
+
+      it('guarda medidas parciales y conserva las tallas con campos vacíos', async () => {
+        (prismaService.appSetting.findUnique as jest.Mock).mockResolvedValue({ value: false });
+        await service.createProduct('user-id', {
+          ...baseLocation, subcategoryId: 'sub1',
+          measurements: { sizes: { M: { largo: 70.25, ancho_pecho: '' }, L: { largo: null } } },
+        } as any);
+        expect((prismaService.product.create as jest.Mock).mock.calls[0][0].data.measurements)
+          .toEqual({ unit: 'cm', sizes: { M: { largo: 70.3 }, L: {} } });
       });
 
       it('una tienda de ropa no puede publicar sin medidas', async () => {
@@ -365,7 +387,8 @@ describe('ProductsService', () => {
       await expect(service.updateProductStatus('user-id', 'p1', 'ACTIVE')).rejects.toThrow('límite de productos activos');
     });
 
-    it('reactivar exige KYC aprobado', async () => {
+    it('reactivar exige KYC aprobado con verificación obligatoria', async () => {
+      (prismaService.appSetting.findUnique as jest.Mock).mockResolvedValue({ value: true });
       jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ ...seller, kycStatus: 'PENDING' } as any);
       jest.spyOn(prismaService.product, 'findUnique').mockResolvedValue({ id: 'p1', sellerId: 'seller-id', status: 'PAUSED', deletedAt: null } as any);
 
@@ -419,9 +442,28 @@ describe('ProductsService', () => {
     sellerId: 's1',
     subcategoryId: 'sub1',
     subcategory: { categoryId: 'cat1' },
-    seller: { id: 's1', storeName: 'Pet Andina', logoUrl: null, kycStatus: 'APPROVED' },
+    seller: { id: 's1', storeName: 'Pet Andina', logoUrl: null, followersCount: 18, kycStatus: 'APPROVED' },
     offers: [{ id: 'o1', discountType: 'PERCENTAGE', discountValue: new Prisma.Decimal('20'), endsAt: null }],
     ...over,
+  });
+
+  it('continúa el feed desde el último producto preferido y después incluye el resto', async () => {
+    const redis = { getJson: jest.fn().mockResolvedValue({ categories: ['cat1'], subcategories: [], audiences: [] }) };
+    const catalog = new ProductsService(prismaService, storageService, cacheManager, undefined, searchIndex, redis as never);
+    const product = prismaService.product as any;
+    product.findFirst = jest.fn().mockResolvedValue({ id: 'p1' });
+    product.count.mockResolvedValue(3);
+    product.findMany.mockResolvedValueOnce([row({ id: 'p2' })]).mockResolvedValueOnce([row({ id: 'p3' })]);
+    const page = await catalog.searchProducts({ limit: 2, cursor: 'p1', audience: 'WOMEN' }, false, 'u');
+    expect(page.data.map(item => item.id)).toEqual(['p2', 'p3']);
+    expect(page.nextCursor).toBe('p3');
+    expect(product.findMany.mock.calls[0][0]).toMatchObject({ skip: 1, cursor: { id: 'p1' } });
+    expect(product.findMany.mock.calls[1][0]).toMatchObject({
+      skip: 0, take: 1, where: { AND: [
+        expect.objectContaining({ audience: 'WOMEN' }),
+        { NOT: { subcategory: { categoryId: { in: ['cat1'] } } } },
+      ] },
+    });
   });
 
   describe('B1: búsqueda por texto', () => {
@@ -509,6 +551,7 @@ describe('ProductsService', () => {
       const card: any = res.data[0];
 
       expect(card).toEqual({
+        audience: null,
         id: 'p1',
         title: 'Falda plisada negro',
         price: new Prisma.Decimal('120'),
@@ -523,7 +566,7 @@ describe('ProductsService', () => {
         unavailableMessage: null,
         hasSizes: true,
         offer: { id: 'o1', discountType: 'PERCENTAGE', discountValue: new Prisma.Decimal('20'), discountPrice: new Prisma.Decimal('96'), endsAt: null },
-        seller: { id: 's1', storeName: 'Pet Andina', logoUrl: null, averageRating: 4.6, totalReviews: 10, isVerified: true },
+        seller: { id: 's1', storeName: 'Pet Andina', logoUrl: null, followersCount: 18, averageRating: 4.6, totalReviews: 10, isVerified: true },
         categoryId: 'cat1',
         subcategoryId: 'sub1',
       });
@@ -550,14 +593,14 @@ describe('ProductsService', () => {
     });
 
     it('detalle: sin deletedAt, con tallas y calificación de la tienda', async () => {
-      (prismaService.product.findUnique as jest.Mock).mockResolvedValue({ ...row(), description: 'x', deletedAt: null, seller: { id: 's1', storeName: 'Pet Andina', logoUrl: null, department: 'LA_PAZ', city: 'La Paz', kycStatus: 'APPROVED' } });
+      (prismaService.product.findUnique as jest.Mock).mockResolvedValue({ ...row(), description: 'x', deletedAt: null, seller: { id: 's1', storeName: 'Pet Andina', logoUrl: null, followersCount: 18, department: 'LA_PAZ', city: 'La Paz', kycStatus: 'APPROVED' } });
       (prismaService as any).review.groupBy.mockResolvedValue([{ sellerId: 's1', _avg: { rating: 4.55555 }, _count: { _all: 9 } }]);
 
       const res: any = await service.getProductById('p1');
 
       expect(res).not.toHaveProperty('deletedAt');
       expect(res.sizes).toEqual(['S', 'M']);
-      expect(res.seller).toEqual({ id: 's1', storeName: 'Pet Andina', logoUrl: null, department: 'LA_PAZ', city: 'La Paz', averageRating: 4.56, totalReviews: 9, isVerified: true });
+      expect(res.seller).toEqual({ id: 's1', storeName: 'Pet Andina', logoUrl: null, followersCount: 18, department: 'LA_PAZ', city: 'La Paz', averageRating: 4.56, totalReviews: 9, isVerified: true });
     });
   });
 });

@@ -33,14 +33,14 @@ describe('Liquidación de una compra coordinada', () => {
     if (count === 2) {
       expect(tx.chatSession.findFirst).not.toHaveBeenCalled();
       expect(tx.chatSession.create).not.toHaveBeenCalled();
-      expect(tx.chatSession.update).toHaveBeenCalledWith({ where: { id: 'linked' }, data: { messageCount: { increment: 1 } } });
+      expect(tx.chatSession.update).toHaveBeenCalledWith({ where: { id: 'linked' }, data: { buyerArchivedAt: null, sellerArchivedAt: null, messageCount: { increment: 1 } } });
       expect(tx.message.create).toHaveBeenCalledWith({ data: expect.objectContaining({ chatSessionId: 'linked' }) });
       return;
     }
     expect(tx.chatSession.findFirst).toHaveBeenCalledWith({ where: { buyerId: 'buyer', sellerId: 'seller', productId: 'product', stage: { in: ['CONSULTA_NUEVA', 'POR_CONCRETAR'] } } });
     expect(tx.chatSession.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ id: 'chat', OR: [{ orderId: null }, { orderId: 'order' }] }),
-      data: { orderId: 'order', stage: 'POR_CONCRETAR', messageCount: { increment: 1 } },
+      data: { orderId: 'order', stage: 'POR_CONCRETAR', buyerArchivedAt: null, sellerArchivedAt: null, messageCount: { increment: 1 } },
     }));
     expect(tx.message.create).toHaveBeenCalledTimes(1);
     expect(tx.message.create).toHaveBeenCalledWith({ data: expect.objectContaining({
@@ -73,7 +73,7 @@ describe('Liquidación de una compra coordinada', () => {
     await expect(service.confirmPayment('qr', payment)).resolves.toBe('NOT_AWAITING');
     expect(tx.saleOffer.update).toHaveBeenCalledWith({ where: { orderId: 'order', status: 'PAYING' }, data: { status: 'PAID' } });
     expect(tx.chatSession.update).toHaveBeenCalledWith({
-      where: { orderId: 'order' }, data: { stage: 'VENTA_CONCLUIDA', messageCount: { increment: 1 } },
+      where: { orderId: 'order' }, data: { stage: 'VENTA_CONCLUIDA', buyerArchivedAt: null, sellerArchivedAt: null, messageCount: { increment: 1 } },
     });
     expect(tx.chatSession.createMany).not.toHaveBeenCalled();
     expect(tx.chatSession.create).not.toHaveBeenCalled();

@@ -1,5 +1,17 @@
 import { Transform } from 'class-transformer';
+import { isPhoneNumber, ValidateBy, ValidationOptions } from 'class-validator';
 import { normalizePhone } from '../utils/phone.util';
+
+export function IsAccountPhone(options?: ValidationOptions): PropertyDecorator {
+  return ValidateBy({
+    name: 'isAccountPhone',
+    validator: {
+      validate: (value: unknown) =>
+        typeof value === 'string' && (/^\+591[567]\d{7}$/.test(value) || isPhoneNumber(value)),
+      defaultMessage: () => 'Formato de número telefónico inválido',
+    },
+  }, options);
+}
 
 /** Celular de cuenta (login): normaliza a +591XXXXXXXX antes de validar. */
 export const NormalizePhone = () => Transform(({ value }) => (typeof value === 'string' ? normalizePhone(value) : value));

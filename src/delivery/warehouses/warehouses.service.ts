@@ -1,3 +1,4 @@
+import { findUserByEmail } from '../../users/find-user-by-email.util';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { CustodyEventType, DeliveryStatus, DeliveryType, HandoffMethod, PaymentStatus, Prisma, Role } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
@@ -161,10 +162,12 @@ export class WarehousesService {
     let userId = dto.userId;
     if (!userId) {
       if (!dto.email || !dto.phone || !dto.password) throw new BadRequestException('Indica userId o los datos del usuario nuevo (email, phone, password)');
+      const email = dto.email.trim().toLowerCase();
+      if (await findUserByEmail(this.prisma, email)) throw new ConflictException('El correo ya est\u00e1 registrado');
       try {
         const user = await this.prisma.user.create({
           data: {
-            email: dto.email.toLowerCase(),
+            email,
             phone: dto.phone,
             displayName: normalizeDisplayName(dto.displayName) ?? displayNameFromEmail(dto.email),
             passwordHash: await bcrypt.hash(dto.password, await bcrypt.genSalt()),

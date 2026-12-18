@@ -155,7 +155,7 @@ describe('PaymentIntentsService', () => {
         update: jest.fn(),
       };
       await expect(service.releaseUnpaid('pi1')).resolves.toBe(true);
-      expect(prisma.chatSession.updateMany).toHaveBeenCalledWith({ where: { orderId: 'o1' }, data: { orderId: null, ...(status === 'EXPIRED' ? { stage: 'VENTA_CONCLUIDA' } : {}) } });
+      expect(prisma.chatSession.updateMany).toHaveBeenCalledWith({ where: { orderId: 'o1' }, data: { orderId: null, ...(status === 'EXPIRED' ? { buyerArchivedAt: null, sellerArchivedAt: null, stage: 'VENTA_CONCLUIDA' } : {}) } });
       expect(prisma.saleOffer.update).toHaveBeenCalledWith({ where: { id: 'offer' }, data: { orderId: null, status } });
       expect(prisma.productVariant.update).toHaveBeenCalledWith({
         where: { id: 'variant' }, data: { stockAvailable: { increment: 2 }, stockReserved: { decrement: 2 } },

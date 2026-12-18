@@ -1,4 +1,4 @@
-import { assertStoreVisible } from '../plans/store-availability';
+import { assertPublicStoreVisible } from '../plans/store-availability';
 import { Injectable, BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { resolveDisplayName } from '../users/display-name.util';
 import { PrismaService } from '../prisma/prisma.service';
@@ -114,7 +114,7 @@ export class ReviewsService {
   async getProductReviews(productId: string, page = 1, limit = 20, admin = false) {
     const product = await this.prisma.product.findUnique({ where: { id: productId } });
     if (!product) throw new NotFoundException('Producto no encontrado');
-    if (!admin) await assertStoreVisible(this.prisma, product.sellerId);
+    if (!admin) await assertPublicStoreVisible(this.prisma, product.sellerId);
 
     const take = Math.min(Math.max(limit || 20, 1), 50);
     const skip = Math.max(page - 1, 0) * take;
@@ -154,7 +154,7 @@ export class ReviewsService {
   async getSellerReviews(sellerId: string, page = 1, limit = 20, admin = false) {
     const seller = await this.prisma.sellerProfile.findUnique({ where: { id: sellerId } });
     if (!seller) throw new NotFoundException('Vendedor no encontrado');
-    if (!admin) await assertStoreVisible(this.prisma, sellerId);
+    if (!admin) await assertPublicStoreVisible(this.prisma, sellerId);
 
     const take = Math.min(Math.max(limit || 20, 1), 50);
     const skip = Math.max(page - 1, 0) * take;

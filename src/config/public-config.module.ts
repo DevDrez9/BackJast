@@ -2,7 +2,7 @@ import { ApiOkResponse } from '@nestjs/swagger';
 import { Public } from '../common/decorators/public.decorator';
 import { Controller, Get, Module } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { DEFAULT_QR_TTL, nonNegativeNumber, positiveNumber, readSetting, settingKeys } from './app-settings';
+import { DEFAULT_QR_TTL, isProductMeasurementsRequired, isSellerIdentityRequired, nonNegativeNumber, positiveNumber, readSetting, settingKeys } from './app-settings';
 import { isPaymentsEnabled } from './payments-enabled';
 import { isDeliveryEnabled } from './delivery-enabled.guard';
 import { isLiveGiftsEnabled } from './live-gifts-enabled.guard';
@@ -22,6 +22,8 @@ export class PublicConfigController {
         deliveryEnabled: { type: 'boolean' },
         paymentsEnabled: { type: 'boolean', default: false },
         liveGiftsEnabled: { type: 'boolean', default: false },
+        sellerIdentityRequired: { type: 'boolean', default: false },
+        productMeasurementsRequired: { type: 'boolean', default: false },
         liveMinFollowers: { type: 'number' },
         maxProductPrice: { type: 'number' },
         giftPayoutMinBs: { type: 'number' },
@@ -37,7 +39,9 @@ export class PublicConfigController {
     },
   })
   async getConfig() {
-    const [followers, price, tiers, ttl, payout, directBuy] = await Promise.all([
+    const [sellerIdentityRequired, productMeasurementsRequired, followers, price, tiers, ttl, payout, directBuy] = await Promise.all([
+      isSellerIdentityRequired(this.prisma),
+      isProductMeasurementsRequired(this.prisma),
       readSetting(this.prisma, settingKeys.liveMinFollowers),
       readSetting(this.prisma, settingKeys.maxProductPrice),
       readServiceFeeTiers(this.prisma),
@@ -51,6 +55,8 @@ export class PublicConfigController {
       deliveryEnabled: isDeliveryEnabled(),
       paymentsEnabled: isPaymentsEnabled(),
       liveGiftsEnabled: isLiveGiftsEnabled(),
+      sellerIdentityRequired,
+      productMeasurementsRequired,
       liveMinFollowers: nonNegativeNumber(followers, 50),
       maxProductPrice: positiveNumber(price, 30000),
       serviceFeeTiers: tiers,

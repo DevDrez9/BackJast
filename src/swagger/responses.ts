@@ -1,3 +1,5 @@
+import { ProductAudience } from '@prisma/client';
+import { ChatAvatarBuyerDto, ChatAvatarSellerDto } from './entities';
 import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { AccountStatus, BolivianDepartment, BuyerTier, DeliveryStatus, DeliveryType, FulfillmentMode, KycStatus, OfferDiscountType, PaymentStatus, ProductStatus, Role } from '@prisma/client';
 import {
@@ -84,6 +86,7 @@ export class UserExportDto extends OmitType(UserRecordDto, ['passwordHash', 'two
 // ───────────────────────────── Productos ─────────────────────────────
 
 class SellerNameDto {
+  @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ example: 'Tienda Don Pepe' }) storeName: string;
 }
 
@@ -95,6 +98,7 @@ class SellerRatingFieldsDto {
 }
 
 export class ProductCardSellerDto extends SellerRatingFieldsDto {
+  @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ example: UUID, description: 'SellerProfile.id' }) id: string;
   @ApiProperty({ example: 'Pet Andina' }) storeName: string;
   @ApiProperty({ type: String, nullable: true, example: null }) logoUrl: string | null;
@@ -113,6 +117,7 @@ export class ProductCardOfferDto {
  * favoritos). Descripción, medidas y todas las fotos: solo en GET /products/:id.
  */
 export class ProductCardDto {
+  @ApiProperty({ enum: ProductAudience, nullable: true }) audience: ProductAudience | null;
   @ApiProperty({ example: UUID }) id: string;
   @ApiProperty({ example: 'Falda plisada negro' }) title: string;
   @ApiProperty({ type: String, example: '120', description: 'Precio de lista en Bs (Decimal como string)' }) price: string;
@@ -197,13 +202,16 @@ export class OwnerProductDto extends ProductWithSubcategoryDto {
 // ───────────────────────────── Tiendas ─────────────────────────────
 
 export class TopRatedStoreDto {
+  @ApiProperty({ type: () => [IdNameDto] }) categories: IdNameDto[];
+  @ApiProperty({ type: String, nullable: true, example: null }) bannerUrl: string | null;
+  @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ example: UUID }) sellerId: string;
   @ApiProperty({ example: 'Tienda Don Pepe' }) storeName: string;
   @ApiProperty({ type: String, nullable: true, example: null }) logoUrl: string | null;
   @ApiProperty({ type: String, nullable: true, example: 'La Paz' }) city: string | null;
   @ApiProperty({ enum: BolivianDepartment, nullable: true, example: 'LA_PAZ' }) department: BolivianDepartment | null;
   @ApiProperty({ example: 4.7, description: 'Promedio de rating (number)' }) averageRating: number;
-  @ApiProperty({ example: 12, description: 'Solo aparecen tiendas con ≥ 3 reseñas' }) totalReviews: number;
+  @ApiProperty({ example: 12, description: 'Reseñas visibles' }) totalReviews: number;
 }
 
 export class BankDetailsUpdatedDto {
@@ -460,6 +468,7 @@ class ChatProductDto extends ProductTitleDto {
   @ApiProperty({ example: UUID }) id: string;
 }
 export class ChatSessionListItemDto extends ChatSessionEntity {
+  @ApiProperty() archived: boolean;
   @ApiProperty({ type: () => ChatProductDto }) product: ChatProductDto;
   @ApiProperty({ type: () => ChatBuyerDto, description: 'Cuenta del comprador, nombre visible y foto' }) buyer: ChatBuyerDto;
   @ApiProperty({ type: () => ChatSellerDto }) seller: ChatSellerDto;
@@ -476,8 +485,8 @@ export class ChatSessionListItemDto extends ChatSessionEntity {
 }
 
 export class ChatSessionDetailDto extends ChatSessionEntity {
-  @ApiProperty({ type: () => ChatParticipantDto }) buyer: ChatParticipantDto;
-  @ApiProperty({ type: () => ChatParticipantDto }) seller: ChatParticipantDto;
+  @ApiProperty({ type: () => ChatAvatarBuyerDto }) buyer: ChatAvatarBuyerDto;
+  @ApiProperty({ type: () => ChatAvatarSellerDto }) seller: ChatAvatarSellerDto;
 }
 
 export class ChatUnreadSummaryDto {
@@ -570,6 +579,7 @@ export class AdminUserListItemDto {
   @ApiProperty({ enum: Role, isArray: true, example: ['BUYER'] }) roles: Role[];
   @ApiProperty({ enum: AccountStatus, example: 'ACTIVE' }) status: AccountStatus;
   @ApiProperty({ example: 0 }) strikes: number;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) suspendedUntil: string | null;
   @ApiProperty({ example: DATE }) createdAt: string;
   @ApiProperty({ type: () => AdminUserVerificationDto }) verification: AdminUserVerificationDto;
 }
@@ -665,6 +675,7 @@ export class StorePrivateSettingsDto {
   @ApiProperty({ type: String, nullable: true, example: '¡Hola! Gracias por escribir a {tienda}.' }) autoReplyTemplate: string | null;
 }
 class MeSellerProfileDto extends StorePrivateSettingsDto {
+  @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ example: UUID, description: 'sellerId' }) id: string;
   @ApiProperty({ example: 'Tienda Don Pepe' }) storeName: string;
   @ApiProperty({ type: String, nullable: true, example: null }) logoUrl: string | null;
@@ -715,6 +726,7 @@ export class MeResponseDto {
 // ───────────────────────────── Tiendas públicas ─────────────────────────────
 
 class StoreBaseDto {
+  @ApiProperty({ type: () => [IdNameDto] }) categories: IdNameDto[];
   @ApiProperty({ example: UUID, description: 'sellerId' }) id: string;
   @ApiProperty({ example: 'Tienda Don Pepe' }) storeName: string;
   @ApiProperty({ type: String, nullable: true, example: null }) logoUrl: string | null;
@@ -729,6 +741,7 @@ class StoreBaseDto {
 
 /** Perfil propio de la tienda (PATCH /stores/profile): incluye recojo y respuesta automática. */
 export class StoreProfileDto extends StoreBaseDto {
+  @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ enum: KycStatus, example: 'APPROVED' }) kycStatus: KycStatus;
   @ApiProperty({ example: 340 }) viewCount: number;
   @ApiProperty({ type: String, nullable: true, example: null, description: 'Zona de recojo (GET /delivery-zones). Con el pin, obligatoria para vender' }) pickupZoneId: string | null;
@@ -819,7 +832,7 @@ export class PaySaleOfferDto {
   @ApiProperty({ type: PaymentIntentEntity }) paymentIntent: PaymentIntentEntity;
 }
 
-export class OpenChatSessionDto extends ChatSessionEntity {
+export class OpenChatSessionDto extends ChatSessionDetailDto {
   @ApiProperty() isNew: boolean;
   @ApiProperty({ type: MessageEntity, nullable: true }) autoReply: MessageEntity | null;
 }

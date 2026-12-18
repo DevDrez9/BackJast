@@ -27,7 +27,7 @@ export class StartDiditSessionDto {
   @ApiPropertyOptional({ example: '1234567', description: 'Número de carnet (CI) declarado' })
   @ValidateIf((_dto, value) => value !== undefined)
   @IsString()
-  @Matches(/^\d{5,12}(-?[A-Za-z0-9]{1,3})?$/, { message: 'Número de carnet inválido' })
+  // El servicio valida el formato después de comprobar si se exige identidad.
   ciNumber?: string;
 
   @ApiProperty({ example: true })

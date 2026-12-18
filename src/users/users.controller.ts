@@ -1,7 +1,8 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { UserConsentsResponseDto } from './dto/user-consents.dto';
 import { UsersService } from './users.service';
-import { ApiTags, ApiCreatedResponse, ApiNoContentResponse, ApiOkResponse, ApiProperty } from '@nestjs/swagger';
+import { RegisterDto } from '../auth/dto/register.dto';
+import { ApiBody, PickType, ApiTags, ApiCreatedResponse, ApiNoContentResponse, ApiOkResponse, ApiProperty } from '@nestjs/swagger';
 import { UpdateMeDto } from './dto/update-me.dto';
 import {
   ApiEndpoint,
@@ -12,6 +13,8 @@ import {
 } from '../swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+
+class UpgradeToSellerDto extends PickType(RegisterDto, ['ci'] as const) {}
 
 class BlockedUserDto {
   @ApiProperty({ format: 'uuid' }) id: string;
@@ -112,13 +115,15 @@ export class UsersController {
       'city "Por definir", plan PARTICULAR y kycStatus UNVERIFIED, y agrega el rol SELLER.\n\n' +
       'El nuevo rol funciona desde el siguiente request (no hace falta re-loguear); el campo `roles` del JWT queda desactualizado, ' +
       'así que la UI debe refrescar con `GET /users/me`.\n\n' +
-      'Siguientes pasos para poder vender: `PATCH /stores/profile`, `POST /auth/kyc/upload` y, si los pagos están habilitados, `PATCH /stores/bank-details`.',
+      'Envía `ci` (5 a 12 dígitos). Se admite omitirlo por compatibilidad con la app anterior. Para publicar, completa el perfil, verifica tu identidad si sellerIdentityRequired es true y configura la cuenta bancaria si hay pagos habilitados.',
     auth: true,
-    errors: { 400: 'El usuario ya tiene un perfil de vendedor' },
+    validation: true,
+    errors: { 400: 'El usuario ya tiene un perfil de vendedor', 409: 'El carnet de identidad ya está registrado' },
   })
   @ApiCreatedResponse({ type: SellerProfileEntity })
-  upgradeToSeller(@CurrentUser() user: any) {
-    return this.usersService.upgradeToSeller(user.userId);
+  @ApiBody({ type: UpgradeToSellerDto, required: false })
+  upgradeToSeller(@CurrentUser() user: any, @Body() body: UpgradeToSellerDto) {
+    return this.usersService.upgradeToSeller(user.userId, body?.ci);
   }
 
   @Post('export-data')

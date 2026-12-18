@@ -40,6 +40,10 @@ export class AuthService {
     @Optional() @Inject(CACHE_MANAGER) private cacheManager?: Cache,
   ) {}
 
+  saveCiIfOptional(userId: string, ci: string) {
+    return this.usersService.saveCiIfOptional(userId, ci);
+  }
+
   async enqueueKycVerify(userId: string, ci: string, imageBuffer: Buffer): Promise<void> {
     await this.kycQueue.add('verify-ocr', {
       userId,

@@ -145,6 +145,7 @@ describe('ChatService', () => {
       await expect(service.markPaid('chat', 'owner')).resolves.toMatchObject({ stage: 'VENTA_CONCLUIDA', orderId: null });
       expect(prisma.message.create).toHaveBeenCalledTimes(1);
       expect(prisma.message.create).toHaveBeenCalledWith({
+        include: expect.objectContaining({ chatSession: expect.any(Object) }),
         data: { chatSessionId: 'chat', kind: 'SYSTEM', content: 'La tienda marcó este pedido como pagado' },
       });
     });
@@ -237,6 +238,7 @@ describe('ChatService', () => {
       prisma.chatSession.create.mockRejectedValue({ code: 'P2002' });
       await expect(service.getOrCreateSession('buyer1', 'seller1', 'prod1')).resolves.toEqual({ id: 'session1' });
       expect(prisma.chatSession.findFirst).toHaveBeenCalledWith({
+        include: expect.objectContaining({ buyer: expect.any(Object), seller: expect.any(Object) }),
         where: { buyerId: 'buyer1', sellerId: 'seller1', productId: 'prod1', stage: { in: ['CONSULTA_NUEVA', 'POR_CONCRETAR'] } },
       });
     });
@@ -585,6 +587,17 @@ describe('ChatService', () => {
       await expect(service.getSessionForUser('session1', 'staff3')).rejects.toThrow(BadRequestException);
     });
 
+    it('archiva por separado y comprueba el acceso', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue(baseSession);
+      await service.setArchived('session1', 'buyer-user', true);
+      expect(prisma.$executeRaw.mock.calls[0][1].sql).toBe('"buyerArchivedAt"');
+      expect(prisma.$executeRaw.mock.calls[0][2]).toBeInstanceOf(Date);
+      await service.setArchived('session1', 'seller-user', false);
+      expect(prisma.$executeRaw.mock.calls[1][1].sql).toBe('"sellerArchivedAt"');
+      expect(prisma.$executeRaw.mock.calls[1][2]).toBeNull();
+      await expect(service.setArchived('session1', 'otro', true)).rejects.toThrow('acceso');
+    });
+
     it('el mensaje del comprador abre la cola sin responder (firstUnansweredAt) y no suma métricas', async () => {
       prisma.chatSession.findUnique.mockResolvedValue(baseSession);
 
@@ -592,6 +605,8 @@ describe('ChatService', () => {
 
       const update = prisma.chatSession.update.mock.calls[0][0].data;
       expect(update.firstUnansweredAt).toBeInstanceOf(Date);
+      expect(update.sellerArchivedAt).toBeNull();
+      expect(update.buyerArchivedAt).toBeUndefined();
       expect(update.lastBuyerMessageAt).toBeInstanceOf(Date);
       expect(prisma.message.create.mock.calls[0][0].data.kind).toBe('BUYER');
       expect(prisma.staffResponseStat.upsert).not.toHaveBeenCalled();
@@ -611,6 +626,8 @@ describe('ChatService', () => {
 
       const update = prisma.chatSession.update.mock.calls[0][0].data;
       expect(update.firstUnansweredAt).toBeNull();
+      expect(update.buyerArchivedAt).toBeNull();
+      expect(update.sellerArchivedAt).toBeUndefined();
       expect(update.assignedStaffId).toBe('staff1');
 
       const upsert = prisma.staffResponseStat.upsert.mock.calls[0][0];
@@ -655,6 +672,17 @@ describe('ChatService', () => {
     const sellerFilter = { seller: { userId: 'user1' }, buyer: { user: visibleUser } };
 
     beforeEach(() => prisma.chatSession.findMany.mockResolvedValue([]));
+
+    it('filtra y presenta el archivo del comprador sin mostrar fechas privadas', async () => {
+      prisma.chatSession.findMany.mockResolvedValue([{
+        id: 'chat', buyer: { userId: 'user1', user: { displayName: 'Ana', profilePictureUrl: null } },
+        buyerArchivedAt: new Date(), sellerArchivedAt: null, messages: [],
+      }]);
+      const [row] = await service.getUserSessions('user1', { role: 'buyer', archived: 'true' });
+      expect(row.archived).toBe(true);
+      expect(row).not.toHaveProperty('sellerArchivedAt');
+      expect(prisma.chatSession.findMany.mock.calls[0][0].where.AND[0].OR[0].buyerArchivedAt).toEqual({ not: null });
+    });
 
     it('sin filtros trae sesiones como comprador o vendedor', async () => {
       await service.getUserSessions('user1');
@@ -729,6 +757,7 @@ describe('ChatService', () => {
     prisma.saleOffer = { findFirst: jest.fn().mockResolvedValue(null) };
 
     await expect(service.getSessionDetail('chat1', 'buyer1')).resolves.toEqual({
+      archived: false,
       id: 'chat1', stage: 'CONSULTA_NUEVA', buyerId: 'buyerProfile1', sellerId: 'sellerProfile1',
       buyer: { userId: 'buyer1' },
       seller: { userId: 'owner1' },
@@ -743,6 +772,21 @@ describe('ChatService', () => {
       product: { id: 'p1', title: 'Polera', imageUrls: [] },
       assignedStaff: null,
       messages: last ? [last] : [],
+    });
+
+    it('returns the buyer photo and store logo in both list and detail', async () => {
+      const row = session('chat', 'buyer');
+      const avatars = {
+        buyer: { userId: 'buyer', user: { profilePictureUrl: 'https://example.org/photo.jpg' } },
+        seller: { userId: 'owner1', logoUrl: 'https://example.org/logo.png' },
+      };
+      Object.assign(row.buyer.user, avatars.buyer.user);
+      Object.assign(row.seller, avatars.seller);
+      prisma.chatSession.findMany.mockResolvedValue([row]);
+      prisma.chatSession.findUnique.mockResolvedValue(row);
+      prisma.saleOffer = { findFirst: jest.fn().mockResolvedValue(null) };
+      expect(await service.getUserSessions('buyer', { role: 'buyer' })).toMatchObject([avatars]);
+      expect(await service.getSessionDetail('chat', 'buyer')).toMatchObject(avatars);
     });
 
     it('trae lastMessage, unreadCount por lado, myRole y el nombre visible del comprador (sin correo)', async () => {

@@ -1,3 +1,4 @@
+import { isSellerIdentityRequired } from '../config/app-settings';
 import { Injectable, NotFoundException, Logger, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -47,6 +48,8 @@ export class NotificationsService {
    * manda push + in-app (antes salía un correo por cada mensaje).
    */
   private async shouldEmail(userId: string, type: NotificationType, link?: string): Promise<boolean> {
+    // Soporte se atiende dentro de la plataforma (in-app + push), sin correo.
+    if (type === 'SUPPORT') return false;
     if (type !== 'CHAT' || !link) return true;
     const recent = await this.prisma.notification.findFirst({
       where: { userId, type: 'CHAT', link, isRead: false, createdAt: { gte: new Date(Date.now() - CHAT_EMAIL_WINDOW_MS) } },
@@ -97,33 +100,44 @@ export class NotificationsService {
     });
   }
 
+  // Los clientes anteriores abren Didit directamente desde estos enlaces.
+  private async visibleNotifications(userId: string): Promise<Prisma.NotificationWhereInput> {
+    if (await isSellerIdentityRequired(this.prisma)) return { userId };
+    return {
+      userId,
+      OR: [{ link: null }, { link: { notIn: ['/identity', '/auth/kyc', '/store/verify-identity'] } }],
+    };
+  }
+
   async getUnread(userId: string, page = 1, limit = 20) {
+    const where = { ...await this.visibleNotifications(userId), isRead: false };
     const skip = (page - 1) * limit;
     const [items, total] = await Promise.all([
       this.prisma.notification.findMany({
-        where: { userId, isRead: false },
+        where,
         orderBy: { createdAt: 'desc' },
         skip,
         take: limit,
       }),
       this.prisma.notification.count({
-        where: { userId, isRead: false },
+        where,
       }),
     ]);
     return { items, page, limit, total };
   }
 
   async getHistory(userId: string, page = 1, limit = 20) {
+    const where = await this.visibleNotifications(userId);
     const skip = (page - 1) * limit;
     const [items, total] = await Promise.all([
       this.prisma.notification.findMany({
-        where: { userId },
+        where,
         orderBy: { createdAt: 'desc' },
         skip,
         take: limit,
       }),
       this.prisma.notification.count({
-        where: { userId },
+        where,
       }),
     ]);
     return { items, page, limit, total };

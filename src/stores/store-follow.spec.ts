@@ -9,11 +9,13 @@ describe('seguimiento de tiendas y portada', () => {
   function setup() {
     let followersCount = 0;
     const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
       subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
       user: { findUnique: jest.fn().mockResolvedValue({ status: 'ACTIVE' }) },
-      storeFollow: { createMany: jest.fn(), deleteMany: jest.fn() },
+      storeFollow: { findMany: jest.fn(), count: jest.fn(), createMany: jest.fn(), deleteMany: jest.fn() },
       sellerProfile: {
+        findMany: jest.fn(), updateMany: jest.fn(),
         findFirst: jest.fn().mockResolvedValue({ userId: 'owner', bannerUrl: 'https://cdn.example/banner.webp', followersCount: 2 }),
         findUnique: jest.fn().mockResolvedValue({ id: 'store', bannerUrl: 'https://cdn.example/old.webp' }),
         findUniqueOrThrow: jest.fn(() => ({ followersCount })),
@@ -31,17 +33,77 @@ describe('seguimiento de tiendas y portada', () => {
     return { prisma, storage, cache, service: new StoresService(prisma as never, storage as never, {} as never, cache as never) };
   }
 
+  it('pagina por fecha e id y consulta el seguimiento desde la cuenta del dueño', async () => {
+    const { service, prisma } = setup();
+    const controller = new StoresController(service, {} as never);
+    prisma.sellerProfile.findFirst.mockResolvedValue({ id: 'store' });
+    const createdAt = new Date('2026-10-10T10:00:00Z');
+    const rows = ['c', 'b', 'a'].map(id => ({
+      id, createdAt, user: { id, displayName: 'Nombre', email: 'private@example.com', profilePictureUrl: null },
+    }));
+    prisma.storeFollow.findMany.mockResolvedValueOnce(rows).mockResolvedValueOnce(rows.slice(2));
+    prisma.storeFollow.count.mockResolvedValue(3);
+    const store = { id: 'shop', storeName: 'Shop', logoUrl: null, followersCount: 7 };
+    prisma.sellerProfile.findMany.mockResolvedValueOnce([{ ...store, userId: 'c', followers: [{ userId: 'owner' }] }])
+      .mockResolvedValueOnce([{ ...store, userId: 'a', followers: [] }]);
+    const first = await controller.followers({ userId: 'owner' }, { limit: 2 });
+    expect(first.items).toEqual([
+      { userId: 'c', displayName: 'Nombre', avatarUrl: null, followedAt: createdAt, store: { ...store, isFollowing: true } },
+      { userId: 'b', displayName: 'Nombre', avatarUrl: null, followedAt: createdAt, store: null },
+    ]);
+    expect(prisma.sellerProfile.findMany.mock.calls[0][0]).toMatchObject({
+      where: { deletedAt: null, user: { status: 'ACTIVE' } }, select: { followers: { where: { userId: 'owner' } } },
+    });
+    const last = await controller.followers({ userId: 'owner' }, { limit: 2, cursor: first.nextCursor! });
+    expect(last).toMatchObject({ total: 3, nextCursor: null, items: [{ store: { isFollowing: false } }] });
+    expect(prisma.storeFollow.findMany.mock.calls[1][0]).toMatchObject({
+      where: { sellerId: 'store', user: { deletedAt: null }, OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: 'b' } }] },
+      take: 3, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+  });
+
+  it('devuelve el contador del perfil propio y rechaza cursores inválidos', async () => {
+    const { service, prisma } = setup();
+    expect(await service.getStoreProfile('owner')).toMatchObject({ followersCount: 2 });
+    expect(prisma.sellerProfile.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      select: expect.objectContaining({ followersCount: true }),
+    }));
+    await expect(service.followers('owner', { cursor: 'bad' })).rejects.toThrow('Cursor inválido');
+  });
+
+  it('invalida el catálogo y ambos perfiles incluso al reparar un seguimiento existente', async () => {
+    const { prisma, cache, storage } = setup();
+    const redis = { deleteKey: jest.fn() };
+    const catalog = { invalidateStore: jest.fn() };
+    const service = new StoresService(prisma as never, storage as never, null!, cache as never, redis as never, catalog as never);
+    prisma.storeFollow.createMany.mockResolvedValue({ count: 0 });
+    prisma.storeFollow.count.mockResolvedValue(7);
+    await service.setFollowing('buyer', 'store', true);
+    expect(catalog.invalidateStore).toHaveBeenCalledWith('store');
+    expect(redis.deleteKey).toHaveBeenCalledWith('market:signals:buyer');
+    expect(redis.deleteKey).toHaveBeenCalledWith('reco:signals:buyer');
+  });
+
+  it('repara un contador desfasado incluso al repetir un seguimiento', async () => {
+    const { service, prisma } = setup();
+    prisma.storeFollow.createMany.mockResolvedValue({ count: 0 });
+    prisma.storeFollow.count.mockResolvedValue(9);
+    expect(await service.setFollowing('buyer', 'store', true)).toEqual({ isFollowing: true, followersCount: 9 });
+    expect(prisma.storeFollow.count).toHaveBeenCalledWith({ where: { sellerId: 'store', user: { deletedAt: null } } });
+  });
+
   it('incrementa y decrementa una sola vez y responde con el contador actual', async () => {
     const { service, prisma, cache } = setup();
     const controller = new StoresController(service, {} as never);
+    prisma.storeFollow.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1).mockResolvedValue(0);
     prisma.storeFollow.createMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
     prisma.storeFollow.deleteMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
     for (const isFollowing of [true, true, false, false]) {
       const action = isFollowing ? controller.follow.bind(controller) : controller.unfollow.bind(controller);
       await expect(action({ userId: 'buyer' }, 'store')).resolves.toEqual({ isFollowing, followersCount: Number(isFollowing) });
     }
-    expect(cache.del.mock.calls).toEqual([['/stores/store'], ['/stores/store']]);
-    expect(prisma.sellerProfile.update).toHaveBeenCalledTimes(2);
+    expect(cache.del.mock.calls).toEqual(Array(4).fill(['/stores/store']));
+    expect(prisma.sellerProfile.updateMany).toHaveBeenLastCalledWith({ where: { id: 'store', followersCount: { not: 0 } }, data: { followersCount: 0 } });
     expect(prisma.$transaction).toHaveBeenCalledTimes(4);
   });
 

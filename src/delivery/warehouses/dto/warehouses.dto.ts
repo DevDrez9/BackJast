@@ -1,3 +1,4 @@
+import { NormalizeEmail } from '../../../common/decorators/email.decorator';
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import { BolivianDepartment, RunStatus, RunType } from '@prisma/client';
 import { Type } from 'class-transformer';
@@ -65,7 +66,8 @@ export class UpdateWarehouseDto extends PartialType(CreateWarehouseDto) {
 export class AddWarehouseStaffDto {
   @ApiPropertyOptional({ format: 'uuid', description: 'Usuario existente. Si no se envía, se crea uno con email/phone/password.' })
   @IsOptional() @IsUUID() userId?: string;
-  @ApiPropertyOptional({ example: 'operador@jota.bo' }) @IsOptional() @IsEmail() email?: string;
+  @ApiPropertyOptional({ example: 'operador@jota.bo' }) @IsOptional() @NormalizeEmail()
+  @IsEmail() email?: string;
   @ApiPropertyOptional({ example: '+59171111111' }) @IsOptional() @CleanPhone() @IsString() @MaxLength(20) phone?: string;
   @ApiPropertyOptional({ example: 'Clave123!' }) @IsOptional() @IsString() @MinLength(8) @MaxLength(72) password?: string;
   @ApiPropertyOptional({ example: 'Juan (depósito)' }) @IsOptional() @IsString() @MaxLength(60) displayName?: string;

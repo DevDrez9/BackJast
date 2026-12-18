@@ -41,7 +41,7 @@ describe('CheckoutService', () => {
   };
 
   // Tiendas registradas en el test: el plan (límite y comisión) se resuelve por
-  // sellerProfile.findUnique (plans/commission.util). `subscription` en extra
+  // sellerProfile.findMany (plans/commission.util). `subscription` en extra
   // define el límite y la comisión de su opción NONE.
   const sellers = new Map<string, any>();
   const seller = (id: string, city: string, department = 'LA_PAZ', extra: any = {}) => {
@@ -81,8 +81,8 @@ describe('CheckoutService', () => {
       buyerAddress: { findUnique: jest.fn().mockResolvedValue(address) },
       product: { findMany: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       orderTicket: { count: jest.fn().mockResolvedValue(0) },
-      sellerProfile: { findUnique: jest.fn().mockImplementation(async ({ where }: any) => (sellers.has(where.id) ? { id: where.id, plan: planOf(sellers.get(where.id)) } : null)) },
-      sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      sellerProfile: { findMany: jest.fn(async ({ where }: any) => where.id.in.map((id: string) => ({ id, plan: planOf(sellers.get(id)) }))) },
+      sellerSubscription: { findMany: jest.fn().mockResolvedValue([]) },
       subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
       // Un depósito por zona (lunes a domingo, recojo 08:00–13:00, reparto 14:00–19:00)
       warehouse: {
@@ -825,14 +825,14 @@ describe('CheckoutService', () => {
   describe('planes: comisión congelada en la orden', () => {
     it('con una suscripción vigente usa la comisión congelada de la suscripción', async () => {
       prisma.product.findMany.mockResolvedValue([product('p1', '100', seller('s1', 'La Paz'))]);
-      prisma.sellerSubscription.findFirst.mockResolvedValue({
+      prisma.sellerSubscription.findMany.mockResolvedValue([{ sellerId: 's1',
         id: 'sub1',
         status: 'ACTIVE',
         billingPeriod: 'ANNUAL',
         commissionSnapshot: new Prisma.Decimal('2.5'),
         currentPeriodEnd: new Date(Date.now() + 86400000),
         plan: { id: 'pro', code: 'PRO', name: 'Pro', salesLimitPerPeriod: null, activeProductsLimit: null },
-      });
+      }]);
       const res: any = await service.checkout('user1', [{ productId: 'p1', quantity: 1 }], 'addr1');
       expect(res.orders[0].commissionPercentage.toString()).toBe('0');
     });

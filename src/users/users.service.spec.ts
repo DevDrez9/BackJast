@@ -15,12 +15,36 @@ describe('UsersService', () => {
   let service: UsersService;
   let prismaService: any;
 
+  it('accepts profile uploads under the configured public base only', async () => {
+    const previous = process.env.STORAGE_PUBLIC_URL;
+    process.env.STORAGE_PUBLIC_URL = 'https://cdn.example/media/';
+    try {
+      prismaService.user.findUnique.mockResolvedValue({ id: 'u', roles: ['SELLER'], sellerProfile: { logoUrl: 'logo' } });
+      jest.spyOn(service, 'getMe').mockResolvedValue({} as never);
+      for (const profilePictureUrl of [
+        'https://cdn.example.evil/media/uploads/profiles/a.webp',
+        'https://cdn.example/media/uploads/products/a.webp',
+        'https://cdn.example/uploads/profiles/a.webp',
+      ]) {
+        await expect(service.updateMe('u', { profilePictureUrl })).rejects.toThrow('context=profiles');
+      }
+      expect(prismaService.user.update).not.toHaveBeenCalled();
+      const profilePictureUrl = 'https://cdn.example/media/uploads/profiles/a.webp';
+      await service.updateMe('u', { profilePictureUrl });
+      expect(prismaService.user.update).toHaveBeenCalledWith({ where: { id: 'u' }, data: { profilePictureUrl } });
+    } finally {
+      if (previous === undefined) delete process.env.STORAGE_PUBLIC_URL;
+      else process.env.STORAGE_PUBLIC_URL = previous;
+    }
+  });
+
   beforeEach(async () => {
     prismaService = {
       userConsent: { findFirst: jest.fn() },
       userBlock: { createMany: jest.fn(), deleteMany: jest.fn(), findMany: jest.fn() },
       user: {
         create: jest.fn(),
+        findFirst: jest.fn(),
         findUnique: jest.fn(),
         update: jest.fn(),
       },
@@ -30,8 +54,10 @@ describe('UsersService', () => {
       offer: { updateMany: jest.fn() },
       storeStaff: { updateMany: jest.fn(), update: jest.fn() },
       deliveryProfile: { update: jest.fn() },
+      $queryRaw: jest.fn(),
+      storeFollow: { findMany: jest.fn().mockResolvedValue([{ sellerId: 'other' }]), deleteMany: jest.fn(), count: jest.fn().mockResolvedValue(3) },
       $transaction: jest.fn(),
-      sellerProfile: {
+      sellerProfile: { updateMany: jest.fn(),
         findUnique: jest.fn(),
         update: jest.fn(),
       },
@@ -80,6 +106,14 @@ describe('UsersService', () => {
   });
 
   describe('createUser', () => {
+    it('rechaza con 409 un correo registrado con otras mayusculas', async () => {
+      prismaService.user.findUnique.mockResolvedValue(null);
+      prismaService.user.findFirst.mockResolvedValue({ email: 'Andres@gmail.com' });
+      await expect(service.createUser({ email: 'andres@gmail.com', phone: '123', passwordHash: 'hash' }))
+        .rejects.toMatchObject({ status: 409 });
+      expect(prismaService.user.create).not.toHaveBeenCalled();
+    });
+
     it('should throw ConflictException on P2002 error', async () => {
       const p2002Error = new Error('Unique constraint');
       (p2002Error as any).code = 'P2002';
@@ -118,8 +152,32 @@ describe('UsersService', () => {
     });
   });
 
+  it.each([false, true])('getMe conserva el KYC y comunica el requisito %s', async (required) => {
+    prismaService.appSetting = { findUnique: jest.fn().mockResolvedValue({ value: required }) };
+    prismaService.user.findUnique.mockResolvedValue({
+      id: 'u', email: 'u@example.com', consents: [],
+      sellerProfile: { id: 's', kycStatus: 'UNVERIFIED', categories: [] },
+    });
+    await expect(service.getMe('u')).resolves.toMatchObject({
+      sellerIdentityRequired: required,
+      sellerProfile: { kycStatus: 'UNVERIFIED', needsIdentity: required },
+    });
+  });
+
   describe('handleKycFailure', () => {
+    it('guarda solo el CI y omite OCR e intentos con el flag apagado', async () => {
+      await expect(service.saveCiIfOptional('u1', '1234567')).resolves.toBe(true);
+      expect(prismaService.sellerProfile.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'u1', kycStatus: { not: 'APPROVED' } },
+        data: { kycCiNumber: 'encrypted-ci' },
+      });
+      await expect(service.verifyKycImage('1234567', Buffer.alloc(0))).resolves.toBeNull();
+      await service.handleKycFailure('u1');
+      expect(prismaService.sellerProfile.update).not.toHaveBeenCalled();
+    });
+
     it('should increment kycOcrFails and block if >= 3', async () => {
+      prismaService.appSetting = { findUnique: jest.fn().mockResolvedValue({ value: true }) };
       prismaService.sellerProfile.findUnique.mockResolvedValue({ kycOcrFails: 2, kycStatus: 'PENDING' });
       
       await expect(service.handleKycFailure('u1')).rejects.toThrow('3 intentos');
@@ -153,6 +211,8 @@ describe('UsersService', () => {
 
       const res = await service.deleteAccount('u1');
 
+      expect(prismaService.storeFollow.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
+      expect(prismaService.sellerProfile.updateMany).toHaveBeenCalledWith({ where: { id: 'other', followersCount: { not: 3 } }, data: { followersCount: 3 } });
       expect(res).toEqual({ message: 'Cuenta eliminada' });
       const data = prismaService.user.update.mock.calls[0][0].data;
       expect(data.email).toMatch(/^deleted_\d+_a@b\.com$/);
@@ -202,7 +262,7 @@ describe('UsersService', () => {
       prismaService.user.findUnique.mockResolvedValue({
         id: 'u1', email: 'a@b.com', roles: ['BUYER', 'SELLER'],
         consents: [{ granted: true }],
-        sellerProfile: { id: 's1', storeName: 'S', accountNumber: 'cifrado' },
+        sellerProfile: { id: 's1', storeName: 'S', followersCount: 23, accountNumber: 'cifrado' },
         buyerProfile: { id: 'b1' }, deliveryProfile: null, staffMembership: null,
       });
 
@@ -210,6 +270,8 @@ describe('UsersService', () => {
 
       expect(me.imageUseConsent).toBe(true);
       expect(me.consents).toBeUndefined();
+      expect(me.sellerProfile.followersCount).toBe(23);
+      expect(prismaService.user.findUnique.mock.calls[0][0].select.sellerProfile.select.followersCount).toBe(true);
       expect(me.sellerProfile.hasBankAccount).toBe(true);
       expect(me.sellerProfile.accountNumber).toBeUndefined();
       const select = prismaService.user.findUnique.mock.calls[0][0].select;

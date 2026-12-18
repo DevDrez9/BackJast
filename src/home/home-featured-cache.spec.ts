@@ -18,9 +18,11 @@ describe('Portada cacheada y límite de ventas del plan (N2)', () => {
       $queryRaw: jest.fn().mockImplementation(async (sql: TemplateStringsArray) =>
         sql.join('').includes('SellerSubscription') ? [] : [{ sellerId: 'fit-sajama', n: 30 }]),
       sellerProfile: {
-        findUnique: jest.fn().mockResolvedValue({ id: 'fit-sajama', storeName: 'Fit Sajama', plan: { id: 'p1', code: 'BASIC', name: 'Básico', salesLimitPerPeriod: 30, activeProductsLimit: null, options: [] } }),
+        findMany: jest.fn(async ({ select }: any) => select.followersCount
+          ? [{ id: 'otra', followersCount: 12 }, { id: 'fit-sajama', followersCount: 8 }]
+          : [{ id: 'fit-sajama', storeName: 'Fit Sajama', plan: { id: 'p1', code: 'BASIC', name: 'Básico', salesLimitPerPeriod: 30, activeProductsLimit: null, options: [] } }]),
       },
-      sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      sellerSubscription: { findMany: jest.fn().mockResolvedValue([]) },
     };
     cache = {
       get: jest.fn().mockResolvedValue({ type: 'products', items: [card('pelota', 'fit-sajama'), card('falda', 'otra')] }),

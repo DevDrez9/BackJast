@@ -1,5 +1,5 @@
 import { UPLOAD_URL_OPTIONS } from '../../common/validation/url-options';
-import { IsBoolean, IsEnum, IsLatitude, IsLongitude, IsNotEmpty, IsOptional, IsString, IsUrl, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsArray, ArrayMaxSize, ArrayMinSize, ArrayUnique, ValidateIf, IsBoolean, IsEnum, IsLatitude, IsLongitude, IsNotEmpty, IsOptional, IsString, IsUrl, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { BolivianDepartment } from '@prisma/client';
@@ -35,6 +35,15 @@ export class UpdateStoreProfileDto {
   @IsOptional()
   @IsUUID()
   storeCategoryId?: string;
+
+  @ApiPropertyOptional({ type: [String], minItems: 1, maxItems: 5 })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(5)
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  categoryIds?: string[];
 
   @ApiPropertyOptional({ format: 'uuid', description: 'Subcategoría principal; debe pertenecer a storeCategoryId' })
   @IsOptional()

@@ -3,6 +3,8 @@ import { PrismaService } from '../prisma/prisma.service';
 export const settingKeys = {
   marketplaceDirectBuy: 'orders.marketplaceDirectBuy',
   saleOfferTtlHours: 'chat.saleOfferTtlHours',
+  sellerIdentityRequired: 'sellers.identityRequired',
+  productMeasurementsRequired: 'products.measurementsRequired',
   liveMinFollowers: 'lives.minFollowers',
   liveFollowersExemptSellers: 'lives.followersExemptSellers',
   maxProductPrice: 'products.maxPrice',
@@ -15,6 +17,14 @@ export const DEFAULT_QR_TTL = { checkout: 5, coins: 10, featured: 10, subscripti
 
 export async function readSetting(prisma: PrismaService, key: string) {
   return (await prisma.appSetting?.findUnique({ where: { key } }))?.value;
+}
+
+export async function isSellerIdentityRequired(prisma: PrismaService): Promise<boolean> {
+  return (await readSetting(prisma, settingKeys.sellerIdentityRequired)) === true;
+}
+
+export async function isProductMeasurementsRequired(prisma: PrismaService): Promise<boolean> {
+  return (await readSetting(prisma, settingKeys.productMeasurementsRequired)) === true;
 }
 
 /** Como positiveNumber pero acepta 0 (p.ej. mínimo de seguidores para lives: 0 = sin mínimo). */

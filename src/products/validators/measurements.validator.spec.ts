@@ -4,6 +4,14 @@ describe('validateMeasurements (medidas de ropa en JSON)', () => {
   const poleras = { required: true, fields: ['largo', 'ancho_pecho', 'hombros', 'largo_manga'] };
   const ok = { sizes: { S: { largo: 68, ancho_pecho: 48, hombros: 42, largo_manga: 20 }, M: { largo: 70, ancho_pecho: 51, hombros: 44, largo_manga: 21 } } };
 
+  it('acepta omitir tallas opcionales y valida los valores enviados', () => {
+    const rules = { required: false, fields: ['largo', 'ancho'], sizes: ['M', 'L'] };
+    expect(validateMeasurements({ sizes: { M: { largo: 60 } } }, rules)?.sizes).toEqual({ M: { largo: 60 } });
+    for (const largo of [0, 301, '60', false]) {
+      expect(() => validateMeasurements({ sizes: { M: { largo } } }, rules)).toThrow();
+    }
+  });
+
   it('obligatorio para tiendas de ropa', () => {
     expect(() => validateMeasurements(undefined, poleras)).toThrow(MSG_MEASUREMENTS_REQUIRED);
   });

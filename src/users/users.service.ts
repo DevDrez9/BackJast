@@ -1,3 +1,8 @@
+import { isSellerIdentityRequired } from '../config/app-settings';
+import { storeCategories, withCategories } from '../stores/store-categories';
+import { invalidateStore } from '../plans/invalidate-store';
+import { findUserByEmail } from './find-user-by-email.util';
+import { recountFollowers } from '../stores/recount-followers';
 import { ZONE_VIEW_SELECT } from '../delivery/delivery-zones/zone.util';
 import { isPaymentsEnabled } from '../config/payments-enabled';
 import { hasPickupLocation } from '../stores/pickup-location.util';
@@ -160,6 +165,7 @@ export class UsersService implements OnModuleInit {
           select: {
             id: true,
             storeName: true,
+            followersCount: true,
             logoUrl: true,
             bannerUrl: true,
             description: true,
@@ -180,6 +186,7 @@ export class UsersService implements OnModuleInit {
             autoReplyTemplate: true,
             viewCount: true,
             createdAt: true,
+            ...storeCategories,
             storeCategory: { select: { id: true, name: true } },
             storeSubcategory: { select: { id: true, name: true } },
             plan: { select: { id: true, code: true, name: true, salesLimitPerPeriod: true, activeProductsLimit: true, ...PLAN_BENEFIT_SELECT } },
@@ -193,6 +200,7 @@ export class UsersService implements OnModuleInit {
     });
     if (!user) throw new NotFoundException('Usuario no encontrado');
 
+    const sellerIdentityRequired = await isSellerIdentityRequired(this.prisma);
     const { sellerProfile, consents, ...rest } = user;
     // Comisión y límites vigentes (plan + suscripción): ver plans/commission.util.ts
     const planTerms = sellerProfile ? await resolveSellerTerms(this.prisma, sellerProfile.id).catch(() => null) : null;
@@ -209,12 +217,14 @@ export class UsersService implements OnModuleInit {
     }
     return {
       ...rest,
+      sellerIdentityRequired,
       imageUseConsent: consents[0]?.granted ?? false,
       displayName: rest.displayName ?? displayNameFromEmail(rest.email),
       sellerProfile: sellerProfile
         ? (({ accountNumber, ...sp }) => ({
             ...sp,
             planTerms,
+            needsIdentity: sellerIdentityRequired && sp.kycStatus !== 'APPROVED',
             hasBankAccount: !!accountNumber,
             bankAccountRequired: isPaymentsEnabled(),
             // Para vender: zona de recojo + pin (ya no hay dirección escrita)
@@ -222,7 +232,7 @@ export class UsersService implements OnModuleInit {
             /** @deprecated usar hasPickupLocation */
             hasPickupAddress: hasPickupLocation(sp),
             plan: effectivePlan ? { ...effectivePlan, benefits: planBenefits(effectivePlan) } : effectivePlan,
-          }))(sellerProfile)
+          }))(withCategories(sellerProfile))
         : null,
     };
   }
@@ -234,6 +244,17 @@ export class UsersService implements OnModuleInit {
   ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { buyerProfile: true } });
     if (!user) throw new NotFoundException('Usuario no encontrado');
+
+    const storage = process.env.STORAGE_PUBLIC_URL?.trim();
+    if (dto.profilePictureUrl && storage) {
+      const base = URL.parse(storage);
+      const url = URL.parse(dto.profilePictureUrl);
+      const prefix = base?.pathname.replace(/\/+$/, '') + '/';
+      if (!base || !url || url.origin !== base.origin || url.username || url.password ||
+          !url.pathname.startsWith(prefix) || !/^(?:uploads\/)?profiles\/[^/]+$/.test(url.pathname.slice(prefix.length))) {
+        throw new BadRequestException('Sube la foto de perfil con POST /storage/upload (context=profiles)');
+      }
+    }
 
     if (dto.displayName !== undefined) {
       const name = normalizeDisplayName(dto.displayName);
@@ -260,7 +281,7 @@ export class UsersService implements OnModuleInit {
   }
 
   async findByEmail(email: string): Promise<User | null> {
-    return this.prisma.user.findUnique({ where: { email } });
+    return findUserByEmail(this.prisma, email);
   }
 
   /**
@@ -356,6 +377,8 @@ export class UsersService implements OnModuleInit {
   }
 
   async createUser(data: Prisma.UserCreateInput, ci?: string): Promise<User> {
+    const email = data.email.trim().toLowerCase();
+    if (await this.findByEmail(email)) throw new ConflictException('El correo ya est\u00e1 registrado');
     let encryptedCi: string | undefined;
     if (ci) {
       encryptedCi = encryptDeterministic(ci);
@@ -371,6 +394,7 @@ export class UsersService implements OnModuleInit {
       const { sellerProfile, ...user } = await this.prisma.user.create({
         data: {
           ...data,
+          email,
           displayName: normalizeDisplayName(data.displayName) ?? displayNameFromEmail(data.email),
           passwordHash: hashedPassword,
           buyerProfile: {
@@ -417,10 +441,11 @@ export class UsersService implements OnModuleInit {
       },
       select: { id: true },
     });
+    invalidateStore(this.prisma);
     return created.id;
   }
 
-  async upgradeToSeller(userId: string) {
+  async upgradeToSeller(userId: string, ci?: string) {
     // Verificar si ya tiene el perfil
     const existingProfile = await this.prisma.sellerProfile.findUnique({
       where: { userId }
@@ -432,14 +457,20 @@ export class UsersService implements OnModuleInit {
 
     const planId = await this.defaultPlanId();
 
-    const sellerProfile = await this.prisma.sellerProfile.create({
+    const { kycCiNumber, ...sellerProfile } = await this.prisma.sellerProfile.create({
       data: {
         userId,
+        ...(ci ? { kycCiNumber: encryptDeterministic(ci) } : {}),
         storeName: `Tienda-${randomUUID().slice(0, 8)}`, // Provisional: se cambia con PATCH /stores/profile
         department: 'LA_PAZ', 
         city: 'Por definir',
         planId,
       }
+    }).catch((error) => {
+      if (error.code === 'P2002' && String(error.meta?.target).includes('kycCiNumber')) {
+        throw new ConflictException('El carnet de identidad ya está registrado');
+      }
+      throw error;
     });
 
     // Actualizar el array de roles del usuario
@@ -466,6 +497,16 @@ export class UsersService implements OnModuleInit {
         this.logger.error(`No se pudo dar la prueba gratis a la tienda ${sellerId}: ${(err as Error)?.message ?? err}`),
       );
     }
+    invalidateStore(this.prisma, sellerId);
+  }
+
+  async saveCiIfOptional(userId: string, ci: string) {
+    if (await isSellerIdentityRequired(this.prisma)) return false;
+    await this.prisma.sellerProfile.updateMany({
+      where: { userId, kycStatus: { not: 'APPROVED' } },
+      data: { kycCiNumber: encryptDeterministic(ci) },
+    });
+    return true;
   }
 
   async updateKycStatus(userId: string, url: string, ci: string) {
@@ -493,6 +534,7 @@ export class UsersService implements OnModuleInit {
   }
 
   async handleKycFailure(userId: string) {
+    if (!(await isSellerIdentityRequired(this.prisma))) return;
     const profile = await this.prisma.sellerProfile.findUnique({ where: { userId } });
     if (!profile) return;
     
@@ -514,7 +556,8 @@ export class UsersService implements OnModuleInit {
     }
   }
 
-  async verifyKycImage(ci: string, imageBuffer: Buffer): Promise<boolean> {
+  async verifyKycImage(ci: string, imageBuffer: Buffer): Promise<boolean | null> {
+    if (!(await isSellerIdentityRequired(this.prisma))) return null;
     try {
       // Importación dinámica para que no ralentice el arranque
       const Tesseract = await import('tesseract.js');
@@ -639,6 +682,11 @@ export class UsersService implements OnModuleInit {
           twoFactorSecret: null,
         }
       });
+      const follows = await tx.storeFollow.findMany({
+        where: { userId }, select: { sellerId: true }, orderBy: { sellerId: 'asc' },
+      });
+      await tx.storeFollow.deleteMany({ where: { userId } });
+      for (const { sellerId } of follows) await recountFollowers(tx, sellerId);
       if (user.buyerProfile) {
         await tx.buyerProfile.update({ where: { id: user.buyerProfile.id }, data: { deletedAt: now } });
         await tx.cartItem.deleteMany({ where: { cart: { buyerId: user.buyerProfile.id } } });
@@ -669,6 +717,7 @@ export class UsersService implements OnModuleInit {
         await tx.storeStaff.updateMany({ where: { sellerId: user.sellerProfile.id }, data: { isActive: false } });
       }
     });
+    if (user.sellerProfile) invalidateStore(this.prisma, user.sellerProfile.id);
 
     await this.invalidateSession(userId);
     return { message: 'Cuenta eliminada' };

@@ -26,9 +26,13 @@ describe('enlaces para compartir', () => {
     expect(a[0].target).toEqual({ namespace: 'android_app', package_name: 'bo.jota', sha256_cert_fingerprints: ['AA:BB', 'CC:DD'] });
   });
 
-  it('apple-app-site-association cubre /p/* y /t/*', () => {
+  it('apple-app-site-association cubre productos, tiendas y lives', () => {
     const a = appleAppSiteAssociation({ IOS_APP_IDS: 'T1.bo.jota' } as any);
-    expect(a.applinks.details[0]).toMatchObject({ appID: 'T1.bo.jota', paths: ['/p/*', '/t/*'] });
+    expect(a.applinks.details[0]).toMatchObject({
+      appID: 'T1.bo.jota',
+      paths: ['/p/*', '/t/*', '/l/*'],
+      components: [{ '/': '/p/*' }, { '/': '/t/*' }, { '/': '/l/*' }],
+    });
   });
 
   it('la página escapa el contenido (sin XSS) y trae Open Graph', () => {
@@ -51,7 +55,7 @@ describe('enlaces para compartir', () => {
     expect(escapeHtml(`a&b'`)).toBe('a&amp;b&#39;');
   });
 
-  it.each(['t', 'p'] as const)('abre la ruta /%s según la plataforma', (route) => {
+  it.each(['t', 'p', 'l'] as const)('abre la ruta /%s según la plataforma', (route) => {
     const html = renderSharePage({
       route,
       id: 'a/b?#',
@@ -70,10 +74,17 @@ describe('enlaces para compartir', () => {
     expect(html).toContain('Descargar en Google Play');
     expect(html).toContain('Descargar en App Store');
 
-    const script = html.match(/<script>(.*?)<\/script>/)![1];
-    for (const [userAgent, href] of [['Android', intent], ['iPhone', deepLink], ['Desktop', deepLink]]) {
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)![1];
+    for (const [userAgent, href] of [['Android', intent], ['iPhone', deepLink], ['Desktop', deepLink], ['Android WhatsApp', deepLink]]) {
       const link = { href: deepLink, dataset: { androidIntent: intent } };
-      runInNewContext(script, { navigator: { userAgent }, document: { getElementById: () => link } });
+      const assign = jest.fn();
+      runInNewContext(script, { location: { assign }, navigator: { userAgent }, document: { getElementById: () => link } });
+      if (userAgent === 'Android' || userAgent === 'iPhone') {
+        expect(assign).toHaveBeenCalledTimes(1);
+        expect(assign).toHaveBeenCalledWith(href);
+      } else {
+        expect(assign).not.toHaveBeenCalled();
+      }
       expect(link.href).toBe(href);
     }
   });

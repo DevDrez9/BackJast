@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import {
   LiveGiftsEnabledGuard,
@@ -7,7 +7,9 @@ import {
 import { ApiExcludeController, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { Role } from '@prisma/client';
-import type { Request } from 'express';
+import { Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { PREVIEW_BOT } from '../share/share-links.util';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -237,6 +239,7 @@ export class LivesController {
   }
 
   @Get(':id')
+  @Header('Cache-Control', 'no-store')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiEndpoint({
     summary: 'Detalle del live con su catálogo',
@@ -245,7 +248,19 @@ export class LivesController {
       'El dueño y los administradores reciben `topLikers`: un arreglo de hasta 5 objetos `{ userId: string, name: string, avatarUrl: string | null, count: integer }`, o `[]` si no hay datos. Para los espectadores se omite el campo.',
     errors: { 404: 'Live no encontrado' },
   })
-  detail(@CurrentUser() user: any, @Param('id', uuid) id: string) {
+  detail(
+    @CurrentUser() user: any,
+    @Param('id', uuid) id: string,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.vary('Accept').vary('User-Agent');
+    const html = /(?:^|,)\s*text\/html\s*(?:;|,|$)/i.test(req.get('Accept') ?? '');
+    if (PREVIEW_BOT.test(req.get('User-Agent') ?? '') ||
+        (html && req.accepts('application/json', 'text/html') === 'text/html')) {
+      res.status(302).location(`/l/${encodeURIComponent(id)}`);
+      return;
+    }
     return this.lives.detail(id, userIdOf(user), user?.roles?.includes(Role.ADMIN));
   }
 

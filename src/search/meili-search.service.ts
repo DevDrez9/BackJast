@@ -157,20 +157,32 @@ export class MeiliSearchService implements OnApplicationBootstrap {
    */
   async search(
     q: string,
-    opts: { limit: number; offset: number; sort?: 'recent' | 'popular'; filter: string[] },
+    opts: { limit: number; offset: number; sort?: 'recent' | 'popular'; filter: string[]; exact?: boolean },
   ): Promise<SearchHits | null> {
     if (!this.client) return null;
     try {
       await this.ensureIndex();
-      const res = await this.index.search(q, {
-        limit: opts.limit,
-        offset: opts.offset,
+      // Los límites entre bloques requieren totales exactos. Con page, Meili
+      // devuelve totalHits en lugar de una estimación que varía con el offset.
+      const page = Math.floor(opts.offset / opts.limit) + 1;
+      const start = opts.offset % opts.limit;
+      const params = {
+        ...(opts.exact ? { page, hitsPerPage: opts.limit } : { limit: opts.limit, offset: opts.offset }),
         attributesToRetrieve: ['id'],
         filter: opts.filter.length ? opts.filter : undefined,
         ...(opts.sort === 'recent' ? { sort: ['publishedAt:desc'] } : opts.sort === 'popular' ? { sort: ['viewCount:desc'] } : {}),
-      });
+      };
+      const res = await this.index.search(q, params);
+      let hits = res.hits;
+      if (opts.exact && start) {
+        hits = hits.slice(start);
+        if (opts.offset + hits.length < ((res as any).totalHits ?? 0)) {
+          const next = await this.index.search(q, { ...params, page: page + 1 });
+          hits = hits.concat(next.hits.slice(0, opts.limit - hits.length));
+        }
+      }
       return {
-        ids: res.hits.map((h: any) => String(h.id)),
+        ids: hits.map((h: any) => String(h.id)),
         total: (res as any).estimatedTotalHits ?? (res as any).totalHits ?? res.hits.length,
       };
     } catch (err: any) {

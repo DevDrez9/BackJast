@@ -125,3 +125,68 @@ export async function resolveSellerTerms(db: PrismaLike, sellerId: string): Prom
     : null;
   return pickTerms(seller.plan, subscription, defaultPlan);
 }
+
+type TermsEntry = { expires: number; result: Promise<SellerTerms> };
+const publicTerms = new WeakMap<object, Map<string, TermsEntry>>();
+
+export function invalidateSellerTerms(db: object, sellerId?: string) {
+  if (sellerId === undefined) publicTerms.delete(db);
+  else publicTerms.get(db)?.delete(sellerId);
+}
+
+/** Solo para lectura pública. Nunca compartir datos de una transacción. */
+export function resolvePublicSellerTerms(db: PrismaLike, sellerId: string): Promise<SellerTerms> {
+  const ttl = Number(process.env.SELLER_TERMS_TTL_MS ?? 20_000);
+  if (process.env.NODE_ENV === 'test' || !Number.isFinite(ttl) || ttl <= 0) {
+    return resolveSellerTerms(db, sellerId);
+  }
+  let cache = publicTerms.get(db);
+  if (!cache) publicTerms.set(db, cache = new Map());
+  const hit = cache.get(sellerId);
+  if (hit && hit.expires > Date.now()) return hit.result;
+
+  const entries = cache;
+  const entry: TermsEntry = {
+    expires: Infinity,
+    result: resolveSellerTerms(db, sellerId).then((terms) => {
+      entry.expires = Date.now() + ttl;
+      const timer = setTimeout(() => {
+        if (entries.get(sellerId) === entry) entries.delete(sellerId);
+      }, ttl);
+      timer.unref();
+      return terms;
+    }, (error) => {
+      if (entries.get(sellerId) === entry) entries.delete(sellerId);
+      throw error;
+    }),
+  };
+  entries.set(sellerId, entry);
+  return entry.result;
+}
+
+/** Lote fresco para checkout y límites. El plan por defecto se consulta como máximo una vez. */
+export async function resolveSellerTermsMany(db: Prisma.TransactionClient, sellerIds: string[]) {
+  const ids = [...new Set(sellerIds)];
+  const result = new Map<string, SellerTerms>();
+  if (!ids.length) return result;
+  const [profiles, subscriptions] = await Promise.all([
+    db.sellerProfile.findMany({ where: { id: { in: ids } }, select: { id: true, plan: PLAN_WITH_OPTIONS } }),
+    db.sellerSubscription.findMany({
+      where: { sellerId: { in: ids }, status: { in: COMMISSION_SUB_STATUSES } },
+      orderBy: { currentPeriodEnd: 'desc' },
+      distinct: ['sellerId'],
+      include: { plan: true },
+    }),
+  ]);
+  const sellers = new Map(profiles.map(s => [s.id, s]));
+  const active = new Map(subscriptions.map(s => [s.sellerId, s]));
+  const fallback = profiles.some(s => !active.has(s.id) && !noneOptionCommission(s.plan))
+    ? await db.subscriptionPlan.findFirst({ where: { isDefault: true, deletedAt: null }, ...PLAN_WITH_OPTIONS })
+    : null;
+  for (const id of ids) {
+    const seller = sellers.get(id);
+    if (!seller) throw new Error('Tienda ' + id + ' no encontrada');
+    result.set(id, pickTerms(seller.plan, active.get(id) ?? null, fallback));
+  }
+  return result;
+}

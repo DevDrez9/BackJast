@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { BolivianDepartment } from '@prisma/client';
+import { isDeliveryEnabled } from '../config/delivery-enabled.guard';
 import { canonicalCity, zoneKey } from './zones';
 
 /**
@@ -52,6 +53,8 @@ export async function sellerAreaMessage(db: Db): Promise<string> {
 
 /** 400 si la tienda (o el producto) queda fuera de las ciudades con delivery. */
 export async function assertSellerArea(db: Db, department: BolivianDepartment | null | undefined, city: string | null | undefined) {
+  // Sin delivery propio (DELIVERY_ENABLED apagado) se vende desde toda Bolivia.
+  if (!isDeliveryEnabled()) return;
   if (await isServedArea(db, department, city)) return;
   throw new BadRequestException(await sellerAreaMessage(db));
 }

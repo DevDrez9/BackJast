@@ -47,6 +47,15 @@ function setup(over: { primaryKey?: string | null; notFound?: boolean; addStatus
 }
 
 describe('MeiliSearchService (fallo B1: índice sin clave primaria)', () => {
+  it('usa totales exactos y conserva el desplazamiento entre páginas de un bloque', async () => {
+    const { service, index } = setup();
+    index.search.mockResolvedValueOnce({ hits: [{ id: 'a' }, { id: 'b' }], totalHits: 3 })
+      .mockResolvedValueOnce({ hits: [{ id: 'c' }], totalHits: 3 });
+    await expect(service.search('ropa', { exact: true, limit: 2, offset: 1, filter: [] }))
+      .resolves.toEqual({ ids: ['b', 'c'], total: 3 });
+    expect(index.search.mock.calls[1][1]).toMatchObject({ page: 2, hitsPerPage: 2 });
+  });
+
   it('crea el índice con primaryKey=id si no existe', async () => {
     const { service, client, index } = setup({ notFound: true });
     await service.ensureIndex();

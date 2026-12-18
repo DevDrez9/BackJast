@@ -1,3 +1,4 @@
+import { findUserByEmail } from '../users/find-user-by-email.util';
 import { ZONE_VIEW_SELECT } from './delivery-zones/zone.util';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { DeliveryStatus, DeliveryType, PaymentStatus, Prisma, RiderType, Role, ShiftType } from '@prisma/client';
@@ -118,11 +119,13 @@ export class DeliveryAdminService {
   // ------------------------------------------------------------ repartidores
 
   async createRider(dto: CreateRiderDto) {
+    const email = dto.email.trim().toLowerCase();
+    if (await findUserByEmail(this.prisma, email)) throw new ConflictException('El correo ya est\u00e1 registrado');
     const passwordHash = await bcrypt.hash(dto.password, await bcrypt.genSalt());
     try {
       const user = await this.prisma.user.create({
         data: {
-          email: dto.email.toLowerCase(),
+          email,
           displayName: normalizeDisplayName(dto.displayName) ?? displayNameFromEmail(dto.email),
           phone: dto.phone,
           passwordHash,

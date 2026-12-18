@@ -14,6 +14,7 @@ it('expone el top del live solo al dueño y al administrador', async () => {
     topLikers: [liker],
   };
   const prisma = {
+    user: { findMany: jest.fn().mockResolvedValue([]) },
     $queryRaw: jest.fn().mockResolvedValue([]),
     sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
     subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -34,6 +35,10 @@ it('expone el top del live solo al dueño y al administrador', async () => {
   );
   await expect(service.detail('live')).resolves.not.toHaveProperty('topLikers');
 
+  prisma.user.findMany.mockResolvedValue([{ id: 'viewer', sellerProfile: { logoUrl: 'logo', deletedAt: null } }]);
+  await expect(service.detail('live', 'owner')).resolves.toMatchObject({
+    topLikers: [{ ...liker, avatarUrl: null }],
+  });
   prisma.live.findUnique.mockResolvedValue({ ...live, topLikers: null });
   await expect(service.detail('live', 'owner')).resolves.toMatchObject({
     topLikers: [],

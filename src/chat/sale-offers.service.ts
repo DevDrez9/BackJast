@@ -1,3 +1,4 @@
+import { messageParticipants } from './active-chat';
 import { assertChatNotBlocked } from './chat-blocks.util';
 import { assertStoreActive } from '../plans/store-availability';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -59,7 +60,7 @@ export class SaleOffersService {
     const { offer, message } = await this.prisma.$transaction(async (tx) => {
       const locked = await tx.chatSession.updateMany({
         where: { id: session.id, orderId: null, stage: activeChatStage },
-        data: { stage: 'POR_CONCRETAR', messageCount: { increment: 1 } },
+        data: { buyerArchivedAt: null, stage: 'POR_CONCRETAR', messageCount: { increment: 1 } },
       });
       if (!locked.count) throw new BadRequestException('El chat está cerrado o tiene una orden vinculada');
       const product = await tx.product.findFirst({
@@ -93,6 +94,7 @@ export class SaleOffersService {
         include: saleOfferInclude,
       });
       const message = await tx.message.create({
+        include: messageParticipants,
         data: { chatSessionId: session.id, senderId: userId, kind: 'SALE_OFFER', content: 'Tarjeta de venta', meta: { offerId: row.id } },
       });
       return { offer: saleOfferView(row), message };
@@ -169,7 +171,9 @@ export class SaleOffersService {
       where: { id: offer.id, status: 'PENDING', expiresAt }, data: { status },
     });
     if (!changed.count) return null;
+    await tx.chatSession.updateMany({ where: { id: offer.chatSessionId }, data: { buyerArchivedAt: null, ...(status === 'EXPIRED' ? { sellerArchivedAt: null } : {}) } });
     return tx.message.create({
+      include: messageParticipants,
       data: {
         chatSessionId: offer.chatSessionId, kind: 'SYSTEM',
         content: status === 'CANCELLED' ? 'La tienda canceló la tarjeta de venta' : 'La tarjeta de venta venció',

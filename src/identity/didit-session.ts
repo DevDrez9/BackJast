@@ -48,6 +48,13 @@ export class DiditSessionClient {
     }
   }
 
+  async updateStatus(sessionId: string, status: 'Declined', comment: string) {
+    this.assertConfigured();
+    await axios.patch(`${this.baseUrl}/v3/session/${encodeURIComponent(sessionId)}/update-status/`, {
+      new_status: status, comment,
+    }, this.options);
+  }
+
   async decision(sessionId: string) {
     this.assertConfigured();
     try {

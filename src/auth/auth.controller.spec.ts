@@ -10,6 +10,7 @@ describe('AuthController', () => {
 
   beforeEach(async () => {
     authService = {
+      saveCiIfOptional: jest.fn().mockResolvedValue(false),
       login: jest.fn().mockResolvedValue({ accessToken: 'mockToken' }),
       forgotPassword: jest.fn().mockResolvedValue({ message: 'Sent' }),
     };

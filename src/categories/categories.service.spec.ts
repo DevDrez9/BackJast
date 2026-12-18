@@ -10,6 +10,19 @@ describe('CategoriesService', () => {
   let storageService: any;
   let cacheManager: any;
 
+  it.each([false, true])('getMeasurementFields con ajuste %s conserva los campos permitidos', async (enabled) => {
+    const fields = ['largo', 'largo_espalda'];
+    Object.assign(prismaService, { appSetting: { findUnique: jest.fn().mockResolvedValue({ value: enabled }) } });
+    (prismaService.subcategory.findUnique as jest.Mock).mockResolvedValue({
+      id: 'sub1', categoryId: 'cat1', measurementFields: fields, category: { requiresMeasurements: true },
+    });
+    expect(await service.getMeasurementFields('sub1')).toMatchObject({
+      requiresMeasurements: enabled,
+      required: enabled ? fields : [],
+      allowed: expect.arrayContaining([...fields, 'ancho']),
+    });
+  });
+
   beforeEach(async () => {
     storageService = { deleteFile: jest.fn().mockResolvedValue(true) };
     cacheManager = { del: jest.fn() };

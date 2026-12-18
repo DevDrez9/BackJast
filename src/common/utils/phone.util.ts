@@ -13,7 +13,7 @@ export function cleanPhone(raw: string): string {
  * Celular de cuenta → E.164 boliviano cuando se puede deducir:
  * "70000002" → "+59170000002", "59170000002" → "+59170000002",
  * "0059170000002" → "+59170000002". Otros formatos internacionales con `+`
- * se dejan como vienen (los valida @IsPhoneNumber).
+ * se dejan como vienen (los valida @IsAccountPhone).
  */
 export function normalizePhone(raw: string): string {
   let s = cleanPhone(raw);

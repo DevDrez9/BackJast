@@ -1,3 +1,4 @@
+import { ProductAudience } from '@prisma/client';
 import { UPLOAD_URL_OPTIONS } from '../../common/validation/url-options';
 import { Type } from 'class-transformer';
 import { CreateProductVariantDto } from './product-variant.dto';
@@ -7,6 +8,11 @@ import { BolivianDepartment } from '@prisma/client';
 import { CanonicalCity } from '../../common/decorators/canonical-city.decorator';
 
 export class CreateProductDto {
+  @ApiProperty({ required: false, enum: ProductAudience })
+  @IsOptional()
+  @IsEnum(ProductAudience)
+  audience?: ProductAudience;
+
   @ApiPropertyOptional({ type: [CreateProductVariantDto] })
   @IsOptional()
   @IsArray()

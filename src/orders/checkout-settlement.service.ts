@@ -224,7 +224,7 @@ export class CheckoutSettlementService {
     if (order.sourceSaleOfferId) {
       const session = await tx.chatSession.update({
         where: { orderId: order.id },
-        data: { stage: 'VENTA_CONCLUIDA', messageCount: { increment: 1 } },
+        data: { stage: 'VENTA_CONCLUIDA', buyerArchivedAt: null, sellerArchivedAt: null, messageCount: { increment: 1 } },
       });
       const offer = await tx.saleOffer.update({
         where: { orderId: order.id, status: 'PAYING' },
@@ -238,7 +238,7 @@ export class CheckoutSettlementService {
       }
       sessionId = session.id;
     } else if (linked) {
-      await tx.chatSession.update({ where: { id: linked.id }, data: { messageCount: { increment: 1 } } });
+      await tx.chatSession.update({ where: { id: linked.id }, data: { buyerArchivedAt: null, sellerArchivedAt: null, messageCount: { increment: 1 } } });
       sessionId = linked.id;
     } else {
       const key = { buyerId: order.buyerId, sellerId: order.product.sellerId, productId: order.productId };
@@ -252,7 +252,7 @@ export class CheckoutSettlementService {
           id: session.id, stage: activeChatStage, OR: [{ orderId: null }, { orderId: order.id }],
           saleOffers: { none: { status: { in: ['PENDING', 'PAYING'] } } },
         },
-        data: { orderId: order.id, stage: 'POR_CONCRETAR', messageCount: { increment: 1 } },
+        data: { orderId: order.id, stage: 'POR_CONCRETAR', buyerArchivedAt: null, sellerArchivedAt: null, messageCount: { increment: 1 } },
       });
       if (session && locked?.count) {
         sessionId = session.id;

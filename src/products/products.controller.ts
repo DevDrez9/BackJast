@@ -1,3 +1,4 @@
+import { Header } from '@nestjs/common';
 import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards, UseInterceptors } from '@nestjs/common';
 import { ProductsService } from './products.service';
 import { CreateProductDto } from './dto/create-product.dto';
@@ -30,6 +31,7 @@ export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
 
   @Get()
+  @Header('Cache-Control', 'private, no-store')
   @UseGuards(OptionalJwtAuthGuard)
   @UseInterceptors(SearchHistoryInterceptor)
   @ApiEndpoint({
@@ -46,10 +48,10 @@ export class ProductsController {
     validation: true,
   })
   @ApiOkResponse({ type: ProductSearchResponseDto })
-  searchProducts(@Query() query: SearchProductDto, @CurrentUser() user?: { roles: Role[] }) {
+  searchProducts(@Query() query: SearchProductDto, @CurrentUser() user?: { userId?: string; roles: Role[] }) {
     return user?.roles?.includes(Role.ADMIN)
       ? this.productsService.searchProducts(query, true)
-      : this.productsService.searchProducts(query);
+      : user?.userId ? this.productsService.searchProducts(query, false, user.userId) : this.productsService.searchProducts(query);
   }
 
   @Get('mine')
@@ -90,7 +92,7 @@ export class ProductsController {
   @ApiEndpoint({
     summary: 'Publicar un producto',
     description:
-      'Requisitos del vendedor: kycStatus=APPROVED y, si los pagos están habilitados, cuenta bancaria configurada (`PATCH /stores/bank-details`). ' +
+      'Requisitos del vendedor: kycStatus=APPROVED si sellerIdentityRequired es true y, si los pagos están habilitados, cuenta bancaria configurada (`PATCH /stores/bank-details`). ' +
       'Respeta el límite de productos activos del plan. Las imágenes (máx. 5) se suben antes con `POST /storage/upload-multiple` (context=products).\n\n' +
       '`costPrice` (opcional) = valor de compra / capital por unidad: es privado del dueño y permite ver la ganancia real ' +
       '(`unitProfit` en la respuesta, `profit` en `GET /orders/my-sales` y `GET /stores/me/earnings`).',
@@ -98,7 +100,7 @@ export class ProductsController {
     validation: true,
     errors: {
       400: [
-        'Debes tener el KYC aprobado antes de publicar productos.',
+        'Solo si sellerIdentityRequired es true: debes tener el KYC aprobado antes de publicar productos.',
         'Debes configurar una cuenta bancaria antes de publicar productos.',
         'Has alcanzado el límite de productos activos de tu plan actual',
       ],
@@ -178,14 +180,14 @@ export class ProductsController {
     summary: 'Pausar o reactivar mi producto',
     description:
       'PAUSED lo oculta del catálogo sin perder nada (imágenes, stock, reseñas). ACTIVE lo vuelve a publicar y exige lo mismo que publicar: ' +
-      'KYC aprobado, cuenta bancaria si los pagos están habilitados y cupo en el plan. Un producto BANNED por la plataforma no se puede reactivar.',
+      'KYC aprobado si sellerIdentityRequired es true, cuenta bancaria si los pagos están habilitados y cupo en el plan. Un producto BANNED por la plataforma no se puede reactivar.',
     auth: ['SELLER'],
     validation: true,
     errors: {
       400: [
         'Perfil de vendedor no encontrado',
         'Este producto fue bloqueado por la plataforma y no se puede reactivar',
-        'Debes tener el KYC aprobado antes de publicar productos.',
+        'Solo si sellerIdentityRequired es true: debes tener el KYC aprobado antes de publicar productos.',
         'Debes configurar una cuenta bancaria antes de publicar productos.',
         'Has alcanzado el límite de productos activos de tu plan actual',
       ],

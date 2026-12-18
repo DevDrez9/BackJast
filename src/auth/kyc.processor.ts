@@ -14,6 +14,8 @@ export class KycProcessor {
     
     const isValid = await this.usersService.verifyKycImage(ci, imageBuffer);
     
+    // El CI ya se guardó antes de encolar. No cambiar el estado si se desactivó el OCR.
+    if (isValid === null) return;
     if (isValid) {
       await this.usersService.updateKycStatusFinal(userId, ci, 'PENDING');
     } else {

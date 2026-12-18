@@ -60,6 +60,15 @@ describe('AuthService', () => {
     const registration = { email: 'test@test.com', phone: '+59170000002', password: 'Password123!' };
     const explicit = { acceptTerms: true, acceptPrivacy: true };
 
+    it('normaliza y acepta un celular boliviano que empieza con 5 en el registro', async () => {
+      const pipe = new ValidationPipe({ transform: true });
+      const dto = await pipe.transform(
+        { ...registration, ...explicit, phone: '51234567' },
+        { type: 'body', metatype: RegisterDto },
+      );
+      expect(dto.phone).toBe('+59151234567');
+    });
+
     it.each([{}, { imageUseConsent: true }])('registra solo los documentos para el cliente legacy con %j', async (options) => {
       await service.register({ ...registration, ...options });
       expect(usersService.createUser).toHaveBeenCalledWith(

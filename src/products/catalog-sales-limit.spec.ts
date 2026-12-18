@@ -20,9 +20,9 @@ describe('Catálogo sin las tiendas en el límite de su plan (N2)', () => {
       $queryRaw: jest.fn().mockImplementation(async (strings: TemplateStringsArray) => (strings.join('').includes('"SellerSubscription"') ? [] : [{ sellerId: 'fit-sajama', n: 30 }])),
       // Plan «Básico» con límite de 30 ventas al mes y sin suscripción
       sellerProfile: {
-        findUnique: jest.fn().mockResolvedValue({ id: 'fit-sajama', storeName: 'Fit Sajama', plan: { id: 'p1', code: 'BASIC', name: 'Básico', salesLimitPerPeriod: 30, activeProductsLimit: null, options: [] } }),
+        findMany: jest.fn().mockResolvedValue([{ id: 'fit-sajama', storeName: 'Fit Sajama', plan: { id: 'p1', code: 'BASIC', name: 'Básico', salesLimitPerPeriod: 30, activeProductsLimit: null, options: [] } }]),
       },
-      sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      sellerSubscription: { findMany: jest.fn().mockResolvedValue([]) },
       product: { count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockResolvedValue([]) },
       review: { groupBy: jest.fn().mockResolvedValue([]) },
     };

@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsEnum, IsOptional, IsInt, Min, Max } from 'class-validator';
+import { IsUUID, IsString, IsNotEmpty, IsEnum, IsOptional, IsInt, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
 import { BolivianDepartment } from '@prisma/client';
 
@@ -6,6 +6,11 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { CanonicalCity } from '../../common/decorators/canonical-city.decorator';
 
 export class TopRatedStoresDto {
+  @ApiPropertyOptional({ format: 'uuid' })
+  @IsOptional()
+  @IsUUID()
+  categoryId?: string;
+
   @ApiPropertyOptional({ description: 'Ciudad donde buscar las tiendas. Sin ciudad: ranking nacional (o del departamento si se envía)' })
   @IsOptional()
   @IsString()

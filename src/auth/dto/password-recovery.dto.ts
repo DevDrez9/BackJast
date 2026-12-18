@@ -1,3 +1,4 @@
+import { NormalizeEmail } from '../../common/decorators/email.decorator';
 import { IsEmail, IsNotEmpty, IsString, Matches, MinLength, ValidateIf } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
@@ -20,6 +21,7 @@ export class ChangePasswordDto {
 
 export class ForgotPasswordDto {
   @ApiProperty({ example: 'user@market.com' })
+  @NormalizeEmail()
   @IsEmail({}, { message: 'Debe ser un correo electrónico válido' })
   email: string;
 }
@@ -37,6 +39,7 @@ export class ResetPasswordDto {
 
   @ApiProperty({ required: false, example: 'user@market.com', description: 'Correo de la cuenta (junto con `code`, sin `token`)' })
   @ValidateIf((o: ResetPasswordDto) => !o.token)
+  @NormalizeEmail()
   @IsEmail({}, { message: 'Debe ser un correo electrónico válido' })
   email?: string;
 

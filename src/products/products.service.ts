@@ -1,4 +1,6 @@
-import { assertStoreActive, assertStoreVisible, pausedStores } from '../plans/store-availability';
+import { marketInterest, orderedHits, type Blocks } from './market-interest';
+import { RedisService } from '../common/redis/redis.service';
+import { assertStoreActive, assertPublicStoreVisible, pausedStores } from '../plans/store-availability';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { isPaymentsEnabled } from '../config/payments-enabled';
 import { assertProductPrices } from './max-price.util';
@@ -8,6 +10,7 @@ import { Injectable, NotFoundException, BadRequestException, Logger, Inject, Opt
 import { NotificationsService } from '../notifications/notifications.service';
 import { resolveSellerTerms } from '../plans/commission.util';
 import { availabilityOf, salesBlockedSellers } from '../plans/sales-limit.util';
+import { isProductMeasurementsRequired, isSellerIdentityRequired } from '../config/app-settings';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import type { Cache } from 'cache-manager';
@@ -102,6 +105,7 @@ export class ProductsService {
     @Optional() private notifications?: NotificationsService,
     // Índice de búsqueda (MeiliSearch). Sin él, la búsqueda por texto usa Postgres.
     @Optional() private searchIndex?: MeiliSearchService,
+    @Optional() private redis?: RedisService,
   ) {}
 
   async createProduct(userId: string, dto: CreateProductDto) {
@@ -115,7 +119,7 @@ export class ProductsService {
     await assertStoreActive(this.prisma, seller.id);
     await assertProductPrices(this.prisma, [dto.price, ...(variants ?? []).map(({ price }) => price)]);
 
-    if (seller.kycStatus !== 'APPROVED') {
+    if (seller.kycStatus !== 'APPROVED' && await isSellerIdentityRequired(this.prisma)) {
       throw new BadRequestException('Debes tener el KYC aprobado antes de publicar productos.');
     }
     if (isPaymentsEnabled() && !seller.accountNumber) {
@@ -129,7 +133,7 @@ export class ProductsService {
     const subcategory = await this.prisma.subcategory.findUnique({ where: { id: dto.subcategoryId }, include: { category: true } });
     if (!subcategory || subcategory.deletedAt) throw new NotFoundException('Subcategoría no encontrada o inválida');
     const measurements = validateMeasurements(dto.measurements, {
-      required: measurementsRequired({
+      required: (await isProductMeasurementsRequired(this.prisma)) && measurementsRequired({
         subcategoryFields: subcategory.measurementFields,
         productCategoryRequires: subcategory.category?.requiresMeasurements,
         storeCategoryRequires: seller.storeCategory?.requiresMeasurements,
@@ -186,7 +190,7 @@ export class ProductsService {
    * palabra — así un índice vacío o desincronizado nunca deja la búsqueda en 0
    * (fallo B1). Si Postgres sí encuentra, se avisa al índice para que se revise.
    */
-  async searchProducts(query: SearchProductDto, admin = false) {
+  async searchProducts(query: SearchProductDto, admin = false, userId?: string) {
     const page = query.page || 1;
     const limit = query.limit || 20;
     const view = query.view ?? 'card';
@@ -196,6 +200,15 @@ export class ProductsService {
     const idCursor = query.cursor && !meiliCursor ? query.cursor : undefined;
 
     const where: Prisma.ProductWhereInput = { status: 'ACTIVE', deletedAt: null };
+    let blocks: Blocks = [];
+    if (userId && !admin && !query.sort && !query.sellerId) {
+      try {
+        blocks = await marketInterest(this.prisma, this.redis, userId, q);
+      } catch (error) {
+        this.logger.warn('No se pudo personalizar el catálogo: ' + String(error));
+      }
+    }
+    if (query.audience) where.audience = query.audience;
     if (query.department) where.department = query.department;
     if (query.city) where.city = { contains: query.city, mode: 'insensitive' };
     if (query.subcategoryId) {
@@ -219,11 +232,14 @@ export class ProductsService {
     try {
       if (!admin && q && this.searchIndex?.enabled && !query.sellerId && !idCursor) {
         const offset = cursorOffset ?? (page - 1) * limit;
-        const hits = await this.searchIndex.search(q, {
-          limit,
-          offset,
+        const hits = await orderedHits(blocks, offset, limit, (extra, skip, take) => this.searchIndex!.search(q, {
+          limit: take,
+          ...(blocks.length ? { exact: true } : {}),
+          offset: skip,
           sort: query.sort,
           filter: [
+            ...extra,
+            query.audience ? `audience = ${meiliQuote(query.audience)}` : '',
             query.department ? `department = ${meiliQuote(query.department)}` : '',
             query.city ? `city = ${meiliQuote(query.city)}` : '',
             query.subcategoryId
@@ -233,7 +249,7 @@ export class ProductsService {
                 : '',
             blockedIds.length ? `sellerId NOT IN [${blockedIds.map(meiliQuote).join(', ')}]` : '',
           ].filter(Boolean),
-        });
+        }));
         if (hits && hits.ids.length > 0) {
           const rows = await this.prisma.product.findMany({
             where: { ...where, id: { in: hits.ids } },
@@ -279,6 +295,33 @@ export class ProductsService {
       prismaArgs.skip = (query.page - 1) * limit;
     }
 
+    if (blocks.length) {
+      const { total, list } = await this.prisma.$transaction(async tx => {
+        const total = await tx.product.count({ where });
+        const list: any[] = [];
+        let skip = idCursor ? 0 : prismaArgs.skip ?? 0;
+        let cursor = idCursor;
+        for (const { AND } of blocks) {
+          const scope = { AND: [where, ...AND] };
+          if (cursor && !(await tx.product.findFirst({ where: { ...scope, id: cursor }, select: { id: true } }))) continue;
+          if (skip) {
+            const size = await tx.product.count({ where: scope });
+            if (skip >= size) { skip -= size; continue; }
+          }
+          list.push(...await tx.product.findMany({
+            ...prismaArgs, where: scope, take: limit - list.length,
+            cursor: cursor ? { id: cursor } : undefined, skip: cursor ? 1 : skip,
+          }));
+          cursor = undefined;
+          skip = 0;
+          if (list.length === limit) break;
+        }
+        return { total, list };
+      }, { isolationLevel: 'RepeatableRead' });
+      return { data: await this.toListItems(list, view), total, page, limit,
+        nextCursor: list.length === limit ? list[list.length - 1].id : null, searchEngine: 'postgres' as const };
+    }
+
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.product.count({ where }),
       this.prisma.product.findMany(prismaArgs),
@@ -305,7 +348,7 @@ export class ProductsService {
     if (view === 'card') return { select: productCardSelect() };
     return {
       include: {
-        seller: { select: { id: true, storeName: true, logoUrl: true, city: true, kycStatus: true } },
+        seller: { select: { id: true, storeName: true, logoUrl: true, city: true, kycStatus: true, followersCount: true } },
         subcategory: { include: { category: true } },
         offers: { where: activeOfferWhere(), take: 1 },
       },
@@ -342,7 +385,7 @@ export class ProductsService {
       },
     });
 
-    if (product && !product.deletedAt && !admin) await assertStoreVisible(this.prisma, product.sellerId);
+    if (product && !product.deletedAt && !admin) await assertPublicStoreVisible(this.prisma, product.sellerId);
     if (!product || (!admin && (product.status !== 'ACTIVE' || product.deletedAt !== null))) {
       throw new NotFoundException('Producto no encontrado o no disponible');
     }
@@ -387,7 +430,7 @@ export class ProductsService {
     const subcategory = await this.prisma.subcategory.findUnique({ where: { id: dto.subcategoryId ?? product.subcategoryId }, include: { category: true } });
     if (!subcategory || subcategory.deletedAt) throw new NotFoundException('Subcategoría no encontrada o inválida');
     const storeCategory = seller.storeCategoryId ? await this.prisma.category.findUnique({ where: { id: seller.storeCategoryId } }) : null;
-    const required = measurementsRequired({
+    const required = (await isProductMeasurementsRequired(this.prisma)) && measurementsRequired({
       subcategoryFields: subcategory.measurementFields,
       productCategoryRequires: subcategory.category?.requiresMeasurements,
       storeCategoryRequires: storeCategory?.requiresMeasurements,
@@ -469,7 +512,7 @@ export class ProductsService {
 
   /**
    * Pausar o reactivar un producto propio. Reactivar exige las mismas
-   * condiciones que publicar (KYC aprobado, cuenta bancaria si hay pagos habilitados, cupo del plan).
+   * condiciones que publicar (KYC si se exige, cuenta bancaria si hay pagos habilitados, cupo del plan).
    * Un producto BANNED por la plataforma no lo puede reactivar el vendedor.
    */
   async updateProductStatus(userId: string, productId: string, status: 'ACTIVE' | 'PAUSED') {
@@ -484,7 +527,7 @@ export class ProductsService {
 
     let updated;
     if (status === 'ACTIVE') {
-      if (seller.kycStatus !== 'APPROVED') {
+      if (seller.kycStatus !== 'APPROVED' && await isSellerIdentityRequired(this.prisma)) {
         throw new BadRequestException('Debes tener el KYC aprobado antes de publicar productos.');
       }
       if (isPaymentsEnabled() && !seller.accountNumber) {
@@ -519,7 +562,7 @@ export class ProductsService {
    * - BANNED: sale del catálogo, del buscador, del carrito y de la home; el
    *   vendedor no lo puede reactivar. Las órdenes ya pagadas siguen su curso.
    * - ACTIVE: solo desde BANNED. Si la tienda hoy no cumple las condiciones
-   *   para publicar (KYC, cuenta bancaria si hay pagos habilitados, cupo del plan) queda PAUSED y la
+   *   para publicar (KYC si se exige, cuenta bancaria si hay pagos habilitados, cupo del plan) queda PAUSED y la
    *   tienda lo reactiva cuando pueda (no se salta las reglas del plan).
    * Se notifica a la tienda con el motivo; la auditoría HTTP guarda el cambio.
    */
@@ -543,7 +586,8 @@ export class ProductsService {
     } else {
       if (product.status !== 'BANNED') throw new BadRequestException('Solo se puede restituir un producto bajado por la plataforma');
       const seller = product.seller;
-      const canPublish = seller.kycStatus === 'APPROVED' && (!isPaymentsEnabled() || !!seller.accountNumber) && !seller.deletedAt;
+      const identityOk = seller.kycStatus === 'APPROVED' || !(await isSellerIdentityRequired(this.prisma));
+      const canPublish = identityOk && (!isPaymentsEnabled() || !!seller.accountNumber) && !seller.deletedAt;
       updated = await this.prisma.$transaction(async (tx) => {
         let next: 'ACTIVE' | 'PAUSED' = canPublish ? 'ACTIVE' : 'PAUSED';
         if (next === 'ACTIVE' && seller.plan?.activeProductsLimit != null) {

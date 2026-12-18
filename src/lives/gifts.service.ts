@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException, Optional } 
 import { CoinTxType, LiveStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeHub } from '../common/realtime/realtime-hub.service';
+import { avatarSelect, viewerAvatar } from './live-avatar';
 import { resolveDisplayName } from '../users/display-name.util';
 import { CoinsService, MSG_INSUFFICIENT_COINS } from './coins.service';
 import { LivesClientService } from './lives-client.service';
@@ -182,7 +183,7 @@ export class GiftsService {
       throw err;
     }
 
-    const sender = await this.prisma.user.findUnique({ where: { id: userId }, select: { displayName: true, email: true, profilePictureUrl: true } });
+    const sender = await this.prisma.user.findUnique({ where: { id: userId }, select: { displayName: true, email: true, ...avatarSelect } });
     const event = {
       liveId,
       giftId: created.gift.id,
@@ -192,7 +193,7 @@ export class GiftsService {
       animationUrl: gift.animationUrl,
       quantity,
       coinsTotal,
-      sender: { userId, displayName: resolveDisplayName(sender), avatarUrl: sender?.profilePictureUrl ?? null },
+      sender: { userId, displayName: resolveDisplayName(sender), avatarUrl: viewerAvatar(sender) },
     };
     await this.client.pushEvent(live.roomId, 'gift.sent', event);
     this.realtime?.emitToStore(live.sellerId, 'live.gift', { ...event, sellerAmount: split.sellerAmount });
@@ -209,14 +210,14 @@ export class GiftsService {
       this.prisma.liveGift.aggregate({ where: { liveId }, _sum: { coinsTotal: true, sellerAmount: true, amount: true }, _count: { _all: true } }),
       this.prisma.liveGift.groupBy({ by: ['senderUserId'], where: { liveId }, _sum: { coinsTotal: true }, orderBy: { _sum: { coinsTotal: 'desc' } }, take: 10 }),
     ]);
-    const users = await this.prisma.user.findMany({ where: { id: { in: top.map((t) => t.senderUserId) } }, select: { id: true, displayName: true, email: true, profilePictureUrl: true } });
+    const users = await this.prisma.user.findMany({ where: { id: { in: top.map((t) => t.senderUserId) } }, select: { id: true, displayName: true, email: true, ...avatarSelect } });
     return {
       gifts: totals._count._all,
       coins: totals._sum.coinsTotal ?? 0,
       sellerAmount: totals._sum.sellerAmount ?? new Prisma.Decimal(0),
       topSenders: top.map((t) => {
         const u = users.find((x) => x.id === t.senderUserId);
-        return { userId: t.senderUserId, displayName: resolveDisplayName(u), avatarUrl: u?.profilePictureUrl ?? null, coins: t._sum.coinsTotal ?? 0 };
+        return { userId: t.senderUserId, displayName: resolveDisplayName(u), avatarUrl: viewerAvatar(u), coins: t._sum.coinsTotal ?? 0 };
       }),
     };
   }

@@ -1,5 +1,5 @@
 import { resolveDisplayName } from '../users/display-name.util';
-import { Injectable, NotFoundException, BadRequestException, Inject } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException, BadRequestException, Inject } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
@@ -20,6 +20,7 @@ const ADMIN_USER_SELECT = {
   roles: true,
   status: true,
   strikes: true,
+  suspendedUntil: true,
   createdAt: true,
   updatedAt: true,
   deletedAt: true,
@@ -126,15 +127,26 @@ export class AdminService {
   }
 
   // 2. Gestión de usuarios (Ban/Unban)
-  async updateUserStatus(userId: string, status: AccountStatus) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+  private async checkTarget(userId: string, adminId: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { roles: true } });
     if (!user) throw new NotFoundException('Usuario no encontrado');
+    if (userId === adminId || user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('No puedes modificar sanciones de administradores');
+    }
+  }
 
+  async updateUserStatus(userId: string, status: AccountStatus, adminId: string, resetStrikes = false, days: number | null = null) {
+    await this.checkTarget(userId, adminId);
+    const suspendedUntil = status === AccountStatus.SUSPENDED && days !== null
+      ? new Date(Date.now() + days * 86_400_000)
+      : null;
     const updated = await this.prisma.user.update({
-      where: { id: userId },
-      data: { status },
+      where: { id: userId, NOT: { roles: { has: 'ADMIN' } } },
+      data: { status, suspendedUntil, ...(status === AccountStatus.ACTIVE && resetStrikes ? { strikes: 0 } : {}) },
       select: ADMIN_USER_SELECT,
     }).then(adminUser);
+
+    await this.cacheManager.del('user_session_' + userId);
 
     await this.notificationsService.createNotification(
       userId,
@@ -143,19 +155,18 @@ export class AdminService {
       'SYSTEM'
     );
 
-    await this.cacheManager.del('user_session_' + userId);
     return updated;
   }
 
-  async resetUserStrikes(userId: string) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) throw new NotFoundException('Usuario no encontrado');
-
+  async resetUserStrikes(userId: string, adminId: string) {
+    await this.checkTarget(userId, adminId);
     const updated = await this.prisma.user.update({
-      where: { id: userId },
+      where: { id: userId, NOT: { roles: { has: 'ADMIN' } } },
       data: { strikes: 0 },
       select: ADMIN_USER_SELECT,
     }).then(adminUser);
+
+    await this.cacheManager.del('user_session_' + userId);
 
     await this.notificationsService.createNotification(
       userId,
@@ -213,11 +224,19 @@ export class AdminService {
   }
 
   // 5. Listados para Backoffice
-  async getUsers(limit: number = 50, offset: number = 0, q?: string) {
+  async getUsers(limit: number = 50, offset: number = 0, q?: string, status?: AccountStatus, sanctioned = false) {
     const safeLimit = Math.min(Number(limit) || 50, 200);
     const safeOffset = Number(offset) || 0;
     return this.prisma.user.findMany({
-      where: adminUserSearch(q),
+      where: {
+        ...adminUserSearch(q),
+        ...(status && { status }),
+        ...(sanctioned && { AND: [{ OR: [
+          { status: { not: AccountStatus.ACTIVE } },
+          { strikes: { gt: 0 } },
+          { suspendedUntil: { gt: new Date() } },
+        ] }] }),
+      },
       take: safeLimit,
       skip: safeOffset,
       orderBy: { createdAt: 'desc' },

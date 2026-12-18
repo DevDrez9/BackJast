@@ -1,6 +1,68 @@
+import { createHash } from 'node:crypto';
 import type { Response } from 'express';
 import type { PrismaService } from '../prisma/prisma.service';
 import { ShareController } from './share.controller';
+import { assertPublicStoreVisible } from '../plans/store-availability';
+
+jest.mock('../plans/store-availability', () => ({ assertPublicStoreVisible: jest.fn() }));
+
+describe('página de live compartido', () => {
+  const findFirst = jest.fn();
+  const controller = new ShareController({ live: { findFirst } } as unknown as PrismaService);
+  const live = {
+    sellerId: 's1', seller: { storeName: 'Moda' }, title: 'Ofertas',
+    coverUrl: 'https://jota.bo/cover.jpg', description: null, status: 'LIVE',
+  };
+  const res = {
+    status: jest.fn().mockReturnThis(), type: jest.fn().mockReturnThis(),
+    setHeader: jest.fn(), send: jest.fn(),
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.replaceProperty(process, 'env', { PUBLIC_WEB_URL: 'https://jota.bo' });
+    jest.mocked(assertPublicStoreVisible).mockResolvedValue(undefined);
+    findFirst.mockResolvedValue(live);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it.each([
+    ['LIVE', 'En vivo ahora'],
+    ['SCHEDULED', 'Programado para'],
+    ['ENDED', 'Este live ya terminó'],
+  ])('muestra portada, tienda y estado %s', async (status, label) => {
+    findFirst.mockResolvedValueOnce({ ...live, status, scheduledAt: new Date('2026-12-20T18:00Z') });
+    await controller.livePage('abc', res as unknown as Response);
+    expect(assertPublicStoreVisible).toHaveBeenCalledWith(expect.anything(), 's1');
+    expect(res.status).toHaveBeenCalledWith(200);
+    const html = res.send.mock.calls[0][0];
+    expect(html).toContain('Ofertas');
+    expect(html).toContain(`Moda · ${label}`);
+    expect(html).toContain(live.coverUrl);
+    expect(html).toContain('https://jota.bo/l/abc');
+    expect(html).toContain(status === 'ENDED' ? 'jast://open/t/s1' : 'jast://open/l/abc');
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+    const hash = createHash('sha256').update(script).digest('base64');
+    expect(res.setHeader).toHaveBeenCalledWith(
+      'Content-Security-Policy', expect.stringContaining(`script-src 'sha256-${hash}'`),
+    );
+  });
+
+  it.each(['inexistente', 'tienda pausada', 'id inválido'])('devuelve HTML 404 si %s', async (reason) => {
+    if (reason === 'inexistente') findFirst.mockResolvedValueOnce(null);
+    if (reason === 'id inválido') findFirst.mockRejectedValueOnce(new Error());
+    if (reason === 'tienda pausada') jest.mocked(assertPublicStoreVisible).mockRejectedValueOnce(new Error());
+    await controller.livePage('abc', res as unknown as Response);
+    expect(res.status).toHaveBeenCalledWith(404);
+    const html = res.send.mock.calls[0][0];
+    expect(html).toContain('Este live ya no está disponible');
+    expect(html).toContain('Descargar en Google Play');
+    expect(html).not.toContain('Ofertas');
+  });
+});
 
 describe('enlace de descarga de Jast', () => {
   const appStore = 'https://apps.apple.com/app/id6844052607';

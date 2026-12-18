@@ -1,10 +1,12 @@
-import { IsEmail, IsNotEmpty, IsOptional, IsPhoneNumber, IsString, Matches, MaxLength } from 'class-validator';
+import { NormalizeEmail } from '../../common/decorators/email.decorator';
+import { IsEmail, IsNotEmpty, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { NormalizePhone } from '../../common/decorators/phone.decorator';
+import { IsAccountPhone, NormalizePhone } from '../../common/decorators/phone.decorator';
 
 export class RequestContactChangeDto {
   @ApiPropertyOptional({ example: 'nuevo@correo.com', description: 'Correo nuevo. Enviar este O `phone`, no los dos' })
   @IsOptional()
+  @NormalizeEmail()
   @IsEmail({}, { message: 'Debe ser un correo electrónico válido' })
   @MaxLength(254)
   email?: string;
@@ -13,7 +15,7 @@ export class RequestContactChangeDto {
   @IsOptional()
   @NormalizePhone()
   @IsString()
-  @IsPhoneNumber(undefined, { message: 'Formato de número telefónico inválido' })
+  @IsAccountPhone()
   phone?: string;
 
   @ApiProperty({ example: 'Password123!', description: 'Contraseña actual' })

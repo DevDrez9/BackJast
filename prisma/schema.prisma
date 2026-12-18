@@ -234,7 +234,20 @@ enum KycStatus {
   MANUAL_REVIEW
 }
 
+model StoreCategoryLink {
+  sellerId   String
+  categoryId String
+  position   Int
+  seller     SellerProfile @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  category   Category @relation(fields: [categoryId], references: [id])
+
+  @@id([sellerId, categoryId])
+  @@index([categoryId])
+}
+
 model SellerProfile {
+  categoryLinks StoreCategoryLink[]
+  liveBlockedWords String[] @default([])
   id     String @id @default(uuid())
   userId String @unique
   user   User   @relation(fields: [userId], references: [id])
@@ -575,6 +588,7 @@ model SellerSubscription {
 }
 
 model Category {
+  storeLinks StoreCategoryLink[]
   id                   String          @id @default(uuid())
   name                 String          @unique
   imageUrl             String?
@@ -634,7 +648,15 @@ model ProductVariant {
   updatedAt DateTime @updatedAt
 }
 
+enum ProductAudience {
+  WOMEN
+  MEN
+  KIDS
+  UNISEX
+}
+
 model Product {
+  audience ProductAudience?
   id             String   @id @default(uuid())
   title          String
   description    String
@@ -1007,6 +1029,8 @@ enum ChatStage {
 }
 
 model ChatSession {
+  buyerArchivedAt DateTime?
+  sellerArchivedAt DateTime?
   id           String    @id @default(uuid())
   stage        ChatStage @default(CONSULTA_NUEVA)
   messageCount Int       @default(0)
@@ -2139,6 +2163,8 @@ model LiveReminder {
 }
 
 model SearchQuery {
+  subcategoryId String?
+  audience ProductAudience?
   id         String   @id @default(uuid())
   userId     String
   query      String

@@ -1,3 +1,4 @@
+import { ProductAudience } from '@prisma/client';
 import { IsOptional, IsString, IsEnum, IsInt, Min, Max, IsUUID, IsIn } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
@@ -5,6 +6,11 @@ import { BolivianDepartment } from '@prisma/client';
 import { CanonicalCity } from '../../common/decorators/canonical-city.decorator';
 
 export class SearchProductDto {
+  @ApiProperty({ required: false, enum: ProductAudience })
+  @IsOptional()
+  @IsEnum(ProductAudience)
+  audience?: ProductAudience;
+
   @ApiProperty({ required: false, description: 'Búsqueda de texto en título o descripción' })
   @IsOptional()
   @IsString()

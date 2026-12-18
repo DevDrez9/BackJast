@@ -68,7 +68,7 @@ export class ContactChangeService {
   ) {}
 
   async request(userId: string, dto: RequestContactChangeDto) {
-    const email = dto.email?.trim();
+    const email = dto.email?.trim().toLowerCase();
     const phone = dto.phone?.trim();
     if ((!email && !phone) || (email && phone)) throw new BadRequestException(MSG.oneField);
 

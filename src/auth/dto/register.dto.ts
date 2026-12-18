@@ -1,7 +1,9 @@
-import { IsBoolean, IsEmail, IsNotEmpty, IsString, MinLength, MaxLength, IsOptional, IsPhoneNumber, Matches } from 'class-validator';
+import { NormalizeEmail } from '../../common/decorators/email.decorator';
+import { Transform } from 'class-transformer';
+import { IsBoolean, IsEmail, IsNotEmpty, IsString, MinLength, MaxLength, IsOptional, Matches } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
-import { NormalizePhone } from '../../common/decorators/phone.decorator';
+import { IsAccountPhone, NormalizePhone } from '../../common/decorators/phone.decorator';
 
 export class RegisterDto {
   @ApiProperty({ required: false, description: 'Aceptación de los términos y condiciones, incluida la autorización de uso de imagen de la cláusula 7 de la versión 1.1' })
@@ -24,6 +26,7 @@ export class RegisterDto {
   imageUseConsent?: boolean;
 
   @ApiProperty({ example: 'user@market.com' })
+  @NormalizeEmail()
   @IsEmail({}, { message: 'Debe ser un correo electrónico válido' })
   email: string;
 
@@ -44,7 +47,7 @@ export class RegisterDto {
   @NormalizePhone()
   @IsString()
   @IsNotEmpty({ message: 'El celular es obligatorio' })
-  @IsPhoneNumber(undefined, { message: 'Formato de número telefónico inválido' })
+  @IsAccountPhone()
   phone: string;
 
   @ApiProperty({ example: 'Password123!', minLength: 8, description: 'Mínimo 8 caracteres, con mayúscula, minúscula y al menos un número o símbolo' })
@@ -53,10 +56,10 @@ export class RegisterDto {
   @Matches(/((?=.*\d)|(?=.*\W+))(?![.\n])(?=.*[A-Z])(?=.*[a-z]).*$/, { message: 'La contraseña debe contener mayúsculas, minúsculas, y al menos un número o símbolo' })
   password: string;
 
-  // El CI es obligatorio para iniciar el KYC si se registra como SELLER, 
-  // o se puede exigir para todos los usuarios.
-  @ApiProperty({ example: '1234567', required: false, description: 'Carnet de identidad. Si se envía, la cuenta se crea con roles BUYER + SELLER y una tienda con nombre provisional' })
+  @ApiProperty({ example: '1234567', required: false, description: 'CI obligatorio para registrar una tienda. Sin CI solo se crea una cuenta de comprador.' })
   @IsString()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Matches(/^\d{5,12}([- ]?[A-Za-z0-9]{1,3})?$/, { message: 'Número de carnet inválido' })
   @IsOptional()
   ci?: string;
 }

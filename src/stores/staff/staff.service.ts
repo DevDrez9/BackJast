@@ -78,9 +78,11 @@ export class StaffService {
     const seller = await this.ownerStore(ownerUserId);
     const email = dto.email.trim().toLowerCase();
 
-    const existing = await this.prisma.user.findUnique({
-      where: { email },
-      include: { sellerProfile: true, staffMembership: true },
+    const include = { sellerProfile: true, staffMembership: true } as const;
+    const existing = await this.prisma.user.findUnique({ where: { email }, include }) ?? await this.prisma.user.findFirst({
+      where: { email: { equals: email, mode: 'insensitive' }, deletedAt: null },
+      orderBy: { createdAt: 'asc' },
+      include,
     });
     if (existing) {
       if (existing.id === ownerUserId) throw new BadRequestException('No puedes agregarte como encargado de tu propia tienda');

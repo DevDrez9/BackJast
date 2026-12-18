@@ -1,3 +1,7 @@
+import { plainToInstance } from 'class-transformer';
+import { RegisterDto } from './dto/register.dto';
+import { ForgotPasswordDto, ResetPasswordDto } from './dto/password-recovery.dto';
+import { UsersService } from '../users/users.service';
 import { UnauthorizedException, BadRequestException } from '@nestjs/common';
 import { AuthService, RESET_CODE_INVALID, RESET_CODE_TOO_MANY } from './auth.service';
 import { hashVerificationCode } from '../common/utils/verification-code.util';
@@ -25,6 +29,27 @@ describe('AuthService — restablecer contraseña con código de 6 dígitos', ()
     };
     cache = { del: jest.fn() };
     service = new AuthService(users, jwt, {} as any, notifications, { add: jest.fn() } as any, prisma, cache);
+  });
+
+  it('normaliza el correo en registro y recuperacion', () => {
+    const input = { email: ' Andres@Gmail.COM ' };
+    expect(plainToInstance(RegisterDto, input).email).toBe('andres@gmail.com');
+    expect(plainToInstance(ForgotPasswordDto, input).email).toBe('andres@gmail.com');
+    expect(plainToInstance(ResetPasswordDto, input).email).toBe('andres@gmail.com');
+  });
+
+  it('encola el correo de recuperacion para la direccion guardada con mayusculas', async () => {
+    prisma.user.findUnique = jest.fn().mockResolvedValue(null);
+    prisma.user.findFirst = jest.fn().mockResolvedValue({ id: 'u1', email: 'Andres@gmail.com' });
+    const realUsers = new UsersService(prisma, {} as any);
+    users.findByEmail = realUsers.findByEmail.bind(realUsers);
+    await service.forgotPassword(' ANDRES@gmail.com ');
+    expect(prisma.user.findUnique).toHaveBeenCalledWith({ where: { email: 'andres@gmail.com' } });
+    expect(prisma.user.findFirst).toHaveBeenCalledWith({
+      where: { email: { equals: 'andres@gmail.com', mode: 'insensitive' }, deletedAt: null },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(notifications.enqueueEmail.mock.calls[0][0]).toBe('Andres@gmail.com');
   });
 
   const record = (over: any = {}) => ({

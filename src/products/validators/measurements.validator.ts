@@ -104,10 +104,10 @@ export function validateMeasurements(input: unknown, rules: MeasurementsRules): 
   const sizes = raw.sizes;
   if (!sizes || typeof sizes !== 'object' || Array.isArray(sizes)) fail('measurements.sizes debe ser un objeto con una entrada por talla');
   const sizeEntries = Object.entries(sizes as Record<string, unknown>);
-  if (sizeEntries.length === 0) fail('Indica las medidas de al menos una talla');
+  if (rules.required && sizeEntries.length === 0) fail('Indica las medidas de al menos una talla');
   if (sizeEntries.length > MAX_SIZES) fail(`Máximo ${MAX_SIZES} tallas`);
 
-  const requiredFields = rules.fields.length ? rules.fields : rules.required ? DEFAULT_REQUIRED_FIELDS : [];
+  const requiredFields = rules.required ? (rules.fields.length ? rules.fields : DEFAULT_REQUIRED_FIELDS) : [];
   const allowedFields = new Set<string>([...COMMON_MEASUREMENT_FIELDS, ...rules.fields]);
 
   const result: ClothingMeasurements = { unit: 'cm', sizes: {} };
@@ -118,6 +118,7 @@ export function validateMeasurements(input: unknown, rules: MeasurementsRules): 
     const clean: Record<string, number> = {};
     for (const [field, value] of Object.entries(measures as Record<string, unknown>)) {
       if (!allowedFields.has(field)) fail(`Medida no permitida en la talla ${size}: "${field}"`);
+      if (!rules.required && (value == null || (typeof value === 'string' && !value.trim()))) continue;
       if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > MAX_MEASURE_CM) {
         fail(`La medida "${field}" de la talla ${size} debe ser un número mayor a 0 y hasta ${MAX_MEASURE_CM} cm`);
       }
@@ -129,7 +130,7 @@ export function validateMeasurements(input: unknown, rules: MeasurementsRules): 
     result.sizes[size] = clean;
   }
 
-  for (const size of rules.sizes ?? []) {
+  for (const size of rules.required ? rules.sizes ?? [] : []) {
     if (!result.sizes[size]) fail(`Faltan las medidas de la talla ${size}`);
   }
 

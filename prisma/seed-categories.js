@@ -47,6 +47,12 @@ const CATALOGO = [
   ['Libros y papelería', false, ['Libros', 'Útiles escolares', 'Artículos de oficina', 'Arte y manualidades']],
   ['Instrumentos musicales', false, ['Guitarras', 'Teclados y pianos', 'Instrumentos andinos', 'Percusión', 'Audio profesional']],
   ['Artesanías', false, ['Textiles artesanales', 'Cerámica', 'Tallados en madera', 'Platería', 'Recuerdos de Bolivia']],
+  ['Servicios', false, [
+    'Belleza y estética', 'Reparación de celulares y computadoras', 'Reparaciones del hogar',
+    'Limpieza', 'Clases y tutorías', 'Fotografía y video', 'Eventos y fiestas', 'Diseño e impresión',
+    'Mecánica y lavado de autos', 'Salud y bienestar', 'Cuidado de mascotas', 'Mudanzas y fletes',
+    'Costura y sastrería', 'Otros servicios',
+  ]],
 ];
 
 async function main() {

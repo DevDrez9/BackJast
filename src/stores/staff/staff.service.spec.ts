@@ -13,7 +13,7 @@ describe('StaffService (encargados de tienda)', () => {
       sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
       subscriptionPlan: { findFirst: jest.fn().mockResolvedValue(null) },
       sellerProfile: { findUnique: jest.fn().mockResolvedValue({ id: 's1', userId: 'owner', deletedAt: null }) },
-      user: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({ id: 'newUser' }), update: jest.fn() },
+      user: { findFirst: jest.fn().mockResolvedValue(null), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({ id: 'newUser' }), update: jest.fn() },
       storeStaff: {
         count: jest.fn().mockResolvedValue(0),
         create: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ id: 'st1', ...data })),

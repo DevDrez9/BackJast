@@ -1,3 +1,4 @@
+import { ProductAudience } from '@prisma/client';
 import { SaleOfferDto } from '../chat/dto/sale-offer.dto';
 import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import {
@@ -261,6 +262,7 @@ export class OfferEntity {
 }
 
 export class ProductEntity {
+  @ApiProperty({ enum: ProductAudience, nullable: true }) audience: ProductAudience | null;
   @ApiProperty({ example: UUID }) id: string;
   @ApiProperty({ example: 'Samsung Galaxy S23' }) title: string;
   @ApiProperty({ example: 'Teléfono nuevo de 256GB' }) description: string;
@@ -457,7 +459,25 @@ export class ChatSessionEntity {
   @ApiProperty({ type: String, format: 'date-time', nullable: true, example: null, description: 'Última vez que la tienda (dueño o encargado) abrió la conversación' }) storeLastReadAt: string | null;
 }
 
+export class ChatAvatarBuyerDto {
+  @ApiProperty() userId: string;
+  @ApiProperty({ type: 'object', properties: { profilePictureUrl: { type: 'string', nullable: true } } })
+  user: { profilePictureUrl: string | null };
+}
+
+export class ChatAvatarSellerDto {
+  @ApiProperty() userId: string;
+  @ApiProperty() storeName: string;
+  @ApiProperty({ type: String, nullable: true }) logoUrl: string | null;
+}
+
+class MessageParticipantsDto {
+  @ApiProperty({ type: ChatAvatarBuyerDto }) buyer: ChatAvatarBuyerDto;
+  @ApiProperty({ type: ChatAvatarSellerDto }) seller: ChatAvatarSellerDto;
+}
+
 export class MessageEntity {
+  @ApiProperty({ type: MessageParticipantsDto }) chatSession: MessageParticipantsDto;
   @ApiPropertyOptional({ type: SaleOfferDto }) offer?: SaleOfferDto;
   @ApiProperty({ example: UUID }) id: string;
   @ApiProperty({ example: 'Hola, ¿sigue disponible?', description: 'Los datos de contacto detectados se reemplazan por •••' })

@@ -3,11 +3,18 @@ import { activeSaleOffer } from './sale-offer.view';
 
 export const activeChatStage = { in: [ChatStage.CONSULTA_NUEVA, ChatStage.POR_CONCRETAR] };
 
+export const chatParticipants = {
+  buyer: { select: { userId: true, user: { select: { displayName: true, profilePictureUrl: true } } } },
+  seller: { select: { userId: true, storeName: true, logoUrl: true } },
+} satisfies Prisma.ChatSessionInclude;
+
+export const messageParticipants = { chatSession: { select: chatParticipants } } satisfies Prisma.MessageInclude;
+
 type ChatKey = { buyerId: string; sellerId: string; productId: string };
 
-export async function findActiveChat(tx: Prisma.TransactionClient, key: ChatKey) {
+export async function findActiveChat(tx: Prisma.TransactionClient, key: ChatKey, include?: typeof chatParticipants) {
   const where = { ...key, stage: activeChatStage };
-  const session = await tx.chatSession.findFirst({ where });
+  const session = await tx.chatSession.findFirst({ where, include });
   if (!session?.orderId) return session;
 
   const linked = { ...where, id: session.id, orderId: session.orderId };
@@ -47,5 +54,5 @@ export async function findActiveChat(tx: Prisma.TransactionClient, key: ChatKey)
     });
     if (closed.count) return null;
   }
-  return tx.chatSession.findFirst({ where });
+  return tx.chatSession.findFirst({ where, include });
 }

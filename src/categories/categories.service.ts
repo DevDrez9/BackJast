@@ -8,6 +8,7 @@ import { UpdateCategoryDto } from './dto/update-category.dto';
 import { UpdateSubcategoryDto } from './dto/update-subcategory.dto';
 
 import { StorageService } from '../storage/storage.service';
+import { isProductMeasurementsRequired } from '../config/app-settings';
 import { COMMON_MEASUREMENT_FIELDS, DEFAULT_REQUIRED_FIELDS, measurementsRequired } from '../products/validators/measurements.validator';
 
 @Injectable()
@@ -109,7 +110,7 @@ export class CategoriesService {
 
     const activeSellers = await this.prisma.sellerProfile.findFirst({
       where: {
-        storeCategoryId: id,
+        OR: [{ storeCategoryId: id }, { categoryLinks: { some: { categoryId: id } } }],
         deletedAt: null
       }
     });
@@ -200,7 +201,10 @@ export class CategoriesService {
     const sub = await this.prisma.subcategory.findUnique({ where: { id: subcategoryId }, include: { category: true } });
     if (!sub || sub.deletedAt) throw new NotFoundException('Subcategoría no encontrada');
     // Especificaciones de talla obligatorias: prendas (subcategoría con medidas) o categoría que las exige
-    const mandatory = measurementsRequired({ subcategoryFields: sub.measurementFields, productCategoryRequires: sub.category.requiresMeasurements });
+    const mandatory = (await isProductMeasurementsRequired(this.prisma)) && measurementsRequired({
+      subcategoryFields: sub.measurementFields,
+      productCategoryRequires: sub.category.requiresMeasurements,
+    });
     const required = mandatory ? (sub.measurementFields.length ? sub.measurementFields : DEFAULT_REQUIRED_FIELDS) : [];
     return {
       subcategoryId: sub.id,

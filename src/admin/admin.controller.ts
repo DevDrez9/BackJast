@@ -1,3 +1,4 @@
+import { AdminUsersQuery, UserStatusDto, SuspendUserDto } from './dto/admin-users.dto';
 import { Controller, Get, Post, Patch, Param, Body, UseGuards, Query, Req, ParseEnumPipe, ParseBoolPipe, DefaultValuePipe, ParseIntPipe, BadRequestException } from '@nestjs/common';
 import { AdminService } from './admin.service';
 import { ApiTags, ApiOkResponse, ApiCreatedResponse, ApiBody, ApiQuery } from '@nestjs/swagger';
@@ -10,7 +11,6 @@ import {
   AuditLogEntity,
   MessageResponseDto,
   AdminKycStatusBody,
-  AdminUserStatusBody,
   AdminResolveDisputeBody,
 } from '../swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -37,12 +37,9 @@ export class AdminController {
   @ApiQuery({ name: 'offset', required: false, type: Number, example: 0 })
   @ApiQuery({ name: 'q', required: false, type: String, example: '70000002', description: 'Busca por nombre, correo, tienda o celular (con o sin +591, con espacios o guiones)' })
   @ApiOkResponse({ type: [AdminUserListItemDto] })
-  getUsers(
-    @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number,
-    @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset: number,
-    @Query('q') q?: string,
-  ) {
-    return this.adminService.getUsers(limit, offset, q);
+  getUsers(@Query() query: AdminUsersQuery) {
+    const { limit, offset, q, status, sanctioned } = query;
+    return this.adminService.getUsers(limit, offset, q, status, sanctioned === 'true');
   }
 
   @Get('kyc-pending')
@@ -87,13 +84,16 @@ export class AdminController {
     auth: ['ADMIN'],
     errors: { 400: 'Validation failed (enum string is expected)', 404: 'Usuario no encontrado' },
   })
-  @ApiBody({ type: AdminUserStatusBody })
   @ApiOkResponse({ type: AdminUserListItemDto })
-  updateUserStatus(
-    @Param('userId') userId: string,
-    @Body('status', new ParseEnumPipe(AccountStatus)) status: AccountStatus
-  ) {
-    return this.adminService.updateUserStatus(userId, status);
+  updateUserStatus(@Param('userId') userId: string, @Body() body: UserStatusDto, @Req() req: any) {
+    return this.adminService.updateUserStatus(userId, body.status, req.user.userId, body.resetStrikes);
+  }
+
+  @Patch('users/:userId/suspend')
+  @ApiEndpoint({ summary: 'Suspender una cuenta', description: 'De 1 a 365 días o null para suspensión indefinida.', auth: ['ADMIN'] })
+  @ApiOkResponse({ type: AdminUserListItemDto })
+  suspendUser(@Param('userId') userId: string, @Body() body: SuspendUserDto, @Req() req: any) {
+    return this.adminService.updateUserStatus(userId, AccountStatus.SUSPENDED, req.user.userId, false, body.days);
   }
 
   @Patch('users/:userId/strikes/reset')
@@ -104,8 +104,8 @@ export class AdminController {
     errors: { 404: 'Usuario no encontrado' },
   })
   @ApiOkResponse({ type: AdminUserListItemDto })
-  resetUserStrikes(@Param('userId') userId: string) {
-    return this.adminService.resetUserStrikes(userId);
+  resetUserStrikes(@Param('userId') userId: string, @Req() req: any) {
+    return this.adminService.resetUserStrikes(userId, req.user.userId);
   }
 
   @Get('audit-logs')

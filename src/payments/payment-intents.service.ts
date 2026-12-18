@@ -1,3 +1,4 @@
+import { invalidateSellerTerms } from '../plans/commission.util';
 import { activeChatStage } from '../chat/active-chat';
 import { activeSaleOffer } from '../chat/sale-offer.view';
 import { InjectQueue } from '@nestjs/bull';
@@ -117,6 +118,7 @@ export class PaymentIntentsService {
   async releaseUnpaid(intentId: string, reason: 'EXPIRED' | 'CANCELLED' = 'EXPIRED'): Promise<boolean> {
     const productIds: string[] = [];
     const liveItems: { liveId: string; productId: string }[] = [];
+    let cancelledSellerId: string | null = null;
     const releasedIntent = await this.prisma.$transaction(async (tx) => {
       const claim = await tx.paymentIntent.updateMany({
         where: { id: intentId, status: IntentStatus.AWAITING_PAYMENT },
@@ -148,7 +150,7 @@ export class PaymentIntentsService {
           await tx.saleOffer.update({ where: { id: saleOffer.id }, data: { orderId: null, status } });
           await tx.chatSession.updateMany({
             where: { orderId: order.id },
-            data: { orderId: null, ...(status === 'EXPIRED' ? { stage: 'VENTA_CONCLUIDA' } : {}) },
+            data: { orderId: null, ...(status === 'EXPIRED' ? { buyerArchivedAt: null, sellerArchivedAt: null, stage: 'VENTA_CONCLUIDA' } : {}) },
           });
           if (saleOffer.variantId) {
             await tx.productVariant.update({
@@ -179,13 +181,18 @@ export class PaymentIntentsService {
       });
 
       // Suscripción nueva que no se pagó (una renovación vencida no toca la suscripción vigente)
-      await tx.sellerSubscription.updateMany({
+      const cancelled = await tx.sellerSubscription.updateMany({
         where: { status: 'PENDING_PAYMENT', paymentIntents: { some: { id: intentId } } },
         data: { status: 'CANCELLED', cancelledAt: new Date() },
       });
+      if (cancelled?.count) {
+        const intent = await tx.paymentIntent.findUnique({ where: { id: intentId }, select: { sellerId: true } });
+        cancelledSellerId = intent?.sellerId ?? null;
+      }
 
       return true;
     });
+    if (cancelledSellerId) invalidateSellerTerms(this.prisma, cancelledSellerId);
     if (productIds.length) await this.productCache.invalidate(productIds);
     if (liveItems.length) await this.stockEvents?.publish(liveItems);
     return releasedIntent;

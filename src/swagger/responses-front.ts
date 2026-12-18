@@ -526,6 +526,7 @@ export class RecordViewResponseDto {
 }
 
 class HomeSellerDto {
+  @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ example: 'Tienda Don Pepe' }) storeName: string;
   @ApiProperty({ type: String, nullable: true, example: null }) logoUrl: string | null;
 }
@@ -549,6 +550,7 @@ export class HomeFeaturedItemDto {
   @ApiPropertyOptional({ type: () => HomeSellerDto, description: 'Solo productos' }) seller?: HomeSellerDto;
   @ApiPropertyOptional({ type: () => [OfferEntity], description: 'Solo productos: oferta vigente (0 o 1)' }) offers?: OfferEntity[];
   // type=stores
+  @ApiPropertyOptional({ example: 123 }) followersCount?: number;
   @ApiPropertyOptional({ example: 'Tienda Don Pepe', description: 'Solo tiendas' }) storeName?: string;
   @ApiPropertyOptional({ type: String, nullable: true, description: 'Solo tiendas' }) logoUrl?: string | null;
   @ApiPropertyOptional({ type: String, nullable: true, description: 'Solo tiendas' }) bannerUrl?: string | null;

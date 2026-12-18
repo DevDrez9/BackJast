@@ -1,6 +1,7 @@
+import { invalidateStore } from './invalidate-store';
 import { MeiliSearchService } from '../search/meili-search.service';
 import { ProductCacheService } from '../products/product-cache.service';
-import { resetSalesLimitCache } from './sales-limit.util';
+
 import { PLAN_BENEFIT_SELECT, planBenefits } from './plan-benefits.util';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -69,7 +70,7 @@ export class SubscriptionsService {
 
   private async refreshCatalog(sellerId: string | null) {
     if (!sellerId) return;
-    resetSalesLimitCache();
+    invalidateStore(this.prisma, sellerId);
     await Promise.all([this.search?.syncStore(sellerId), this.productCache?.invalidateStore(sellerId)]);
   }
 
@@ -166,6 +167,7 @@ export class SubscriptionsService {
         where: { id: current.id },
         data: { scheduledPlanOptionId: option.id, cancelAtPeriodEnd: true },
       });
+      invalidateStore(this.prisma, seller.id);
       return {
         message: `El cambio a "${option.plan.name}" se aplicará al terminar tu período actual (${current.currentPeriodEnd?.toISOString().slice(0, 10)}).`,
         scheduled: true,
@@ -228,6 +230,7 @@ export class SubscriptionsService {
         note,
       },
     });
+    invalidateStore(this.prisma, sellerId);
     const intent = await this.saveIntent(sellerId, subscription.id, qr);
     return { message: 'Pendiente de pago. Escanea el QR.', scheduled: false, subscriptionId: subscription.id, payment: this.intentView(intent) };
   }
@@ -294,7 +297,7 @@ export class SubscriptionsService {
       orderBy: { currentPeriodEnd: 'desc' },
     });
     if (!sub) throw new BadRequestException('No tienes una suscripción vigente');
-    return this.prisma.sellerSubscription.update({
+    const updated = await this.prisma.sellerSubscription.update({
       where: { id: sub.id },
       data: {
         autoRenew: dto.autoRenew,
@@ -304,6 +307,8 @@ export class SubscriptionsService {
       },
       include: SUB_INCLUDE,
     });
+    invalidateStore(this.prisma, seller.id);
+    return updated;
   }
 
   /** Cancela la suscripción pendiente de pago (y su QR). */
@@ -317,6 +322,7 @@ export class SubscriptionsService {
       where: { id: pending.id, status: SubStatus.PENDING_PAYMENT },
       data: { status: SubStatus.CANCELLED, cancelledAt: new Date() },
     });
+    invalidateStore(this.prisma, seller.id);
     return { message: 'Pago de plan cancelado' };
   }
 
@@ -532,7 +538,7 @@ export class SubscriptionsService {
     // 1. Períodos vencidos
     const due = await this.prisma.sellerSubscription.findMany({
       where: { status: SubStatus.ACTIVE, currentPeriodEnd: { lte: now } },
-      select: { id: true, autoRenew: true, cancelAtPeriodEnd: true, scheduledPlanOptionId: true, priceSnapshot: true, note: true, seller: { select: { userId: true } } },
+      select: { id: true, sellerId: true, autoRenew: true, cancelAtPeriodEnd: true, scheduledPlanOptionId: true, priceSnapshot: true, note: true, seller: { select: { userId: true } } },
       take: 500,
     });
     for (const sub of due) {
@@ -550,6 +556,7 @@ export class SubscriptionsService {
           data: { status: SubStatus.GRACE, graceEndsAt },
         });
         if (moved.count) {
+          invalidateStore(this.prisma, sub.sellerId);
           await this.notify(
             sub.seller.userId,
             'Renueva tu plan',
@@ -623,13 +630,14 @@ export class SubscriptionsService {
     if (restart) {
       const trials = await this.prisma.sellerSubscription.findMany({
         where: { note: TRIAL_NOTE, status: { in: [SubStatus.ACTIVE, SubStatus.GRACE] } },
-        select: { id: true },
+        select: { id: true, sellerId: true },
       });
       for (const t of trials) {
         await this.prisma.sellerSubscription.update({
           where: { id: t.id },
           data: { status: SubStatus.ACTIVE, graceEndsAt: null, currentPeriodStart: now, currentPeriodEnd: addMonths(now, LAUNCH_TRIAL_MONTHS), renewalNotice7dAt: null, renewalNotice1dAt: null },
         });
+        invalidateStore(this.prisma, t.sellerId);
         restarted++;
       }
     }

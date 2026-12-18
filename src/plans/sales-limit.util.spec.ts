@@ -17,12 +17,12 @@ describe('límite de ventas en el catálogo (BN1)', () => {
           { sellerId: 'oficial', n: 400 },
         ]),
       sellerProfile: {
-        findUnique: jest.fn().mockImplementation(async ({ where, select }: any) => {
-          if (select?.storeName) return { storeName: where.id === 'lleno' ? 'Bijou Plus' : 'Oficial' };
-          return { id: where.id, plan: where.id === 'lleno' ? plan(10) : plan(null) };
-        }),
+        findMany: jest.fn(async ({ where }: any) => [
+          { id: 'lleno', storeName: 'Bijou Plus', plan: plan(10) },
+          { id: 'oficial', storeName: 'Oficial', plan: plan(null) },
+        ].filter(s => where.id.in.includes(s.id))),
       },
-      sellerSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      sellerSubscription: { findMany: jest.fn().mockResolvedValue([]) },
     };
   });
 

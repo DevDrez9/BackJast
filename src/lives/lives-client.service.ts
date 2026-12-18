@@ -79,8 +79,12 @@ export class LivesClientService {
   }
 
   /** Crea (o devuelve, si ya existe) la sala del live. Idempotente por liveId. */
-  createRoom(live: { id: string; sellerId: string; title: string }) {
-    return this.request<LiveRoom>('POST', '/v1/rooms', { liveId: live.id, sellerId: live.sellerId, title: live.title });
+  setBlockedWords(roomId: string, words: string[]) {
+    return this.request<{ ok: boolean }>('POST', `/v1/rooms/${encodeURIComponent(roomId)}/blocked-words`, { words });
+  }
+
+  createRoom(live: { id: string; sellerId: string; title: string; blockedWords?: string[] }) {
+    return this.request<LiveRoom>('POST', '/v1/rooms', { liveId: live.id, sellerId: live.sellerId, title: live.title, blockedWords: live.blockedWords });
   }
 
   /** Cierra la sala: corta la transmisión, desconecta espectadores y dispara live.ended. */

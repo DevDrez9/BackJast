@@ -1,3 +1,4 @@
+import { storeCategories, withCategories } from '../stores/store-categories';
 import { HOME_CATALOG_VERSION } from '../products/product-cache.service';
 import { createHash } from 'crypto';
 import { pausedStores } from '../plans/store-availability';
@@ -17,6 +18,7 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 
 const PRODUCT_CARD = {
   id: true,
+  audience: true,
   title: true,
   price: true,
   imageUrls: true,
@@ -26,7 +28,7 @@ const PRODUCT_CARD = {
   viewCount: true,
   publishedAt: true,
   sellerId: true,
-  seller: { select: { storeName: true, logoUrl: true } },
+  seller: { select: { storeName: true, logoUrl: true, followersCount: true } },
   // Oferta ACTIVE (el cron de ofertas pasa a EXPIRED las vencidas cada minuto)
   offers: { where: { status: 'ACTIVE' as const }, take: 1 },
 } satisfies Prisma.ProductSelect;
@@ -34,12 +36,14 @@ const PRODUCT_CARD = {
 const STORE_CARD = {
   id: true,
   storeName: true,
+  followersCount: true,
   logoUrl: true,
   bannerUrl: true,
   department: true,
   city: true,
   viewCount: true,
   kycStatus: true,
+  ...storeCategories,
   storeCategory: { select: { id: true, name: true } },
 } satisfies Prisma.SellerProfileSelect;
 
@@ -68,7 +72,20 @@ export class HomeService {
       // N2 del 19-11: la portada se cachea 5 min; una tienda que llegó a su
       // límite de ventas en ese rato salía «disponible». Se vuelve a aplicar el
       // bloqueo actual (caché de 60 s) sobre la respuesta cacheada.
-      if (cached?.items) return this.applySalesLimit(cached);
+      if (cached?.items) {
+        const result = await this.applySalesLimit(cached);
+        const ids = result.items.map(item => type === 'stores' ? item.id : item.sellerId);
+        const stores = await this.prisma.sellerProfile.findMany({
+          where: { id: { in: [...new Set(ids)] } }, select: { id: true, followersCount: true },
+        });
+        const counts = new Map(stores.map(store => [store.id, store.followersCount]));
+        return {
+          ...result,
+          items: result.items.map(item => type === 'stores'
+            ? { ...item, followersCount: counts.get(item.id) }
+            : { ...item, seller: { ...item.seller, followersCount: counts.get(item.sellerId) } }),
+        };
+      }
     } catch {
       /* cache opcional */
     }
@@ -202,7 +219,7 @@ export class HomeService {
       }
     }
 
-    const strip = ({ kycStatus, ...s }: (typeof sponsored)[number]) => ({ ...s, isVerified: kycStatus === 'APPROVED' });
+    const strip = ({ kycStatus, ...s }: (typeof sponsored)[number]) => ({ ...withCategories(s), isVerified: kycStatus === 'APPROVED' });
     return [
       ...sponsoredOrdered.map((s) => ({ ...strip(s), sponsored: true })),
       ...organic.map((s) => ({ ...strip(s), sponsored: false })),

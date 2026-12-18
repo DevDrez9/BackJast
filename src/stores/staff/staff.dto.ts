@@ -1,17 +1,19 @@
+import { NormalizeEmail } from '../../common/decorators/email.decorator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsBoolean, IsDateString, IsEmail, IsIn, IsOptional, IsPhoneNumber, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
-import { NormalizePhone } from '../../common/decorators/phone.decorator';
+import { IsBoolean, IsDateString, IsEmail, IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsAccountPhone, NormalizePhone } from '../../common/decorators/phone.decorator';
 
 export class CreateStaffDto {
   @ApiProperty({ example: 'encargado@tienda.com', description: 'Si ya existe una cuenta con este correo, se vincula como encargado' })
+  @NormalizeEmail()
   @IsEmail()
   email: string;
 
   @ApiPropertyOptional({ example: '70000002', description: 'Obligatorio si la cuenta es nueva. Es el usuario del login: se guarda como +591XXXXXXXX' })
   @IsOptional()
   @NormalizePhone()
-  @IsPhoneNumber(undefined, { message: 'Formato de número telefónico inválido' })
+  @IsAccountPhone()
   phone?: string;
 
   @ApiPropertyOptional({ example: 'ClaveInicial123', description: 'Contraseña inicial (obligatoria si la cuenta es nueva). El encargado debería cambiarla' })

@@ -17,7 +17,7 @@ import { ChatService } from '../chat/chat.service';
 import { DeliveryPricingService, DeliveryQuote } from '../delivery/delivery-pricing.service';
 import { canonicalCity, cityKey, zoneKey } from '../delivery/zones';
 import { resolveSize } from '../products/sizes.util';
-import { SellerTerms, resolveSellerTerms } from '../plans/commission.util';
+import { SellerTerms, resolveSellerTermsMany } from '../plans/commission.util';
 import { noSubscriptionMessage } from '../plans/sales-limit.util';
 import { isServedArea } from '../delivery/coverage.util';
 import { ReceptionWindow, deliverySlot, nextDispatchDate, parseReceptionWindow } from '../delivery/warehouses/route-window.util';
@@ -874,11 +874,7 @@ export class CheckoutService {
 
   /** Condiciones vigentes (comisión, límites) de cada tienda del checkout. */
   private async loadTerms(items: PricedItem[]): Promise<Map<string, SellerTerms>> {
-    const terms = new Map<string, SellerTerms>();
-    for (const sellerId of new Set(items.map((i) => i.product.sellerId))) {
-      terms.set(sellerId, await resolveSellerTerms(this.prisma, sellerId));
-    }
-    return terms;
+    return resolveSellerTermsMany(this.prisma, items.map(i => i.product.sellerId));
   }
 
   /**

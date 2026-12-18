@@ -46,8 +46,8 @@ export function score(value: number | null | undefined): number | null {
 
 export function rejectionReason(
   check: Check, kind: 'document' | 'liveness' | 'face', fallback = 'No pudimos verificar tu identidad con estas fotos',
+  warning = check.warnings?.find(({ log_type }) => log_type?.toLowerCase() === 'error'),
 ): string {
-  const warning = check.warnings?.find(({ log_type }) => log_type?.toLowerCase() === 'error');
   if (warning?.risk?.toUpperCase() === 'IDENTIFICATION_NUMBER_MISMATCH_WITH_PROVIDED') {
     return 'El número del carnet no coincide con el declarado';
   }

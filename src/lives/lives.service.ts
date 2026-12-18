@@ -1,4 +1,5 @@
-import { assertStoreVisible, sellingStoresWhere } from '../plans/store-availability';
+import { avatarSelect, viewerAvatar } from './live-avatar';
+import { assertStoreVisible, assertPublicStoreVisible, sellingStoresWhere } from '../plans/store-availability';
 import { assertProductPrices } from '../products/max-price.util';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional, UnauthorizedException, ServiceUnavailableException } from '@nestjs/common';
 import { LiveStatus, Prisma, ProductStatus } from '@prisma/client';
@@ -57,6 +58,7 @@ const CATALOG_INCLUDE = {
     select: {
       id: true,
       title: true,
+      audience: true,
       price: true,
       imageUrls: true,
       stockAvailable: true,
@@ -99,7 +101,7 @@ export class LivesService {
   // ------------------------------------------------------------------ helpers
 
   private async sellerOf(userId: string) {
-    const seller = await this.prisma.sellerProfile.findUnique({ where: { userId }, select: { id: true, storeName: true, deletedAt: true, followersCount: true } });
+    const seller = await this.prisma.sellerProfile.findUnique({ where: { userId }, select: { id: true, storeName: true, logoUrl: true, liveBlockedWords: true, deletedAt: true, followersCount: true } });
     if (!seller || seller.deletedAt) throw new ForbiddenException('Necesitas una tienda para hacer lives');
     return seller;
   }
@@ -154,6 +156,7 @@ export class LivesService {
         return {
           productId: r.product.id,
           title: r.product.title,
+          audience: r.product.audience,
           imageUrl: r.product.imageUrls?.[0] ?? null,
           price: r.product.price,
           livePrice,
@@ -293,7 +296,7 @@ export class LivesService {
       const other = await this.prisma.live.findFirst({ where: { sellerId: seller.id, status: LiveStatus.LIVE, id: { not: liveId } }, select: { id: true } });
       if (other) throw new ConflictException(MSG_ALREADY_LIVE);
     }
-    const room = await this.client.createRoom({ id: live.id, sellerId: seller.id, title: live.title });
+    const room = await this.client.createRoom({ blockedWords: seller.liveBlockedWords, id: live.id, sellerId: seller.id, title: live.title });
     if (live.status === LiveStatus.SCHEDULED) {
       const transition = async (db: Prisma.TransactionClient) => {
         if (live.scheduleId) await db.$queryRaw`SELECT "id" FROM "LiveSchedule" WHERE "id" = ${live.scheduleId} FOR UPDATE`;
@@ -314,14 +317,13 @@ export class LivesService {
       await this.prisma.live.update({ where: { id: liveId }, data: { roomId: room.roomId, playbackUrl: room.playbackUrl ?? live.playbackUrl } });
     }
     await this.programming?.enqueueFollowers(liveId);
-    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { displayName: true, email: true, profilePictureUrl: true } });
     const token = this.client.token({
       sub: userId,
       liveId,
       roomId: room.roomId,
       role: 'PUBLISHER',
       name: seller.storeName,
-      avatarUrl: user?.profilePictureUrl ?? null,
+      avatarUrl: seller.logoUrl || null,
       canInteract: true,
       sellerId: seller.id,
     });
@@ -424,13 +426,14 @@ export class LivesService {
       ? await this.prisma.user.findUnique({ where: { id: user.userId }, select: { id: true, displayName: true, email: true, profilePictureUrl: true, status: true } })
       : null;
     const isOwner = !!u && u.id === live.seller.userId;
+    const avatarUrl = isOwner ? live.seller.logoUrl : viewerAvatar(u);
     const token = this.client.token({
       sub: u?.id ?? null,
       liveId,
       roomId: live.roomId,
       role: 'VIEWER',
       name: u ? (isOwner ? live.seller.storeName : resolveDisplayName(u)) : 'Invitado',
-      avatarUrl: u?.profilePictureUrl ?? null,
+      avatarUrl: avatarUrl || null,
       canInteract: !!u && u.status === 'ACTIVE',
       sellerId: live.sellerId,
     });
@@ -518,6 +521,17 @@ export class LivesService {
     return [ids.flatMap((id) => byId.get(id) ?? []), candidates.length];
   }
 
+  private async topLikers(value: unknown) {
+    const top = parseTopLikers(value) ?? [];
+    if (!top.length) return top;
+    const users = await this.prisma.user.findMany({
+      where: { id: { in: top.map((entry) => entry.userId) } },
+      select: { id: true, ...avatarSelect },
+    });
+    const avatars = new Map(users.map((user) => [user.id, viewerAvatar(user)]));
+    return top.map((entry) => ({ ...entry, avatarUrl: avatars.get(entry.userId) ?? null }));
+  }
+
   async detail(liveId: string, userId: string | null = null, admin = false) {
     const live = await this.prisma.live.findUnique({
       where: { id: liveId },
@@ -525,7 +539,7 @@ export class LivesService {
     });
     if (!live) throw new NotFoundException(MSG_LIVE_NOT_FOUND);
     const isOwner = !!userId && live.seller.userId === userId;
-    if (!isOwner && !admin) await assertStoreVisible(this.prisma, live.sellerId);
+    if (!isOwner && !admin) await assertPublicStoreVisible(this.prisma, live.sellerId);
     return {
       ...this.listView(live, await this.flags([live], userId)),
       isOwner,
@@ -537,7 +551,7 @@ export class LivesService {
       endedReason: live.endedReason,
       ...(isOwner ? { giftsCoins: live.giftsCoins } : {}),
       ...(isOwner || admin
-        ? { topLikers: parseTopLikers(live.topLikers) ?? [] }
+        ? { topLikers: await this.topLikers(live.topLikers) }
         : {}),
       products: this.catalogView(live.products, live.status),
     };

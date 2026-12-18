@@ -8,7 +8,7 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { ApiEndpoint } from '../swagger/api-endpoint.decorator';
-import { IdentityService, USE_DIDIT } from './identity.service';
+import { ATTEMPTS_EXHAUSTED, DUPLICATE_CI, IdentityService, USE_DIDIT } from './identity.service';
 import { DIDIT_NOT_CONFIGURED, DIDIT_UNAVAILABLE } from './didit-session';
 import {
   IdentityDecisionDto,
@@ -38,7 +38,7 @@ export class IdentityController {
     summary: 'Iniciar la verificación de vendedor con Didit',
     auth: true,
     validation: true,
-    errors: { 409: 'Este carnet ya está verificado en otra cuenta', 502: DIDIT_UNAVAILABLE, 503: DIDIT_NOT_CONFIGURED },
+    errors: { 403: ATTEMPTS_EXHAUSTED, 409: DUPLICATE_CI, 502: DIDIT_UNAVAILABLE, 503: DIDIT_NOT_CONFIGURED },
   })
   startDiditSession(@CurrentUser() user: any, @Body() dto: StartDiditSessionDto) {
     return this.identity.startDiditSession(user.userId, dto.purpose, dto.ciNumber, dto.consent);
@@ -67,7 +67,7 @@ export class IdentityController {
     auth: true,
     throttle: '5 solicitudes / hora',
     validation: true,
-    errors: { 400: [USE_DIDIT, 'Número de carnet inválido', 'Debes aceptar el tratamiento de tus datos para verificar tu identidad'], 409: 'Este carnet ya está verificado en otra cuenta' },
+    errors: { 400: [USE_DIDIT, 'Número de carnet inválido', 'Debes aceptar el tratamiento de tus datos para verificar tu identidad'], 409: DUPLICATE_CI },
   })
   start(@CurrentUser() user: any, @Body() dto: StartIdentityDto) {
     return this.identity.start(user.userId, dto.purpose, dto.ciNumber, dto.consent);
@@ -130,7 +130,7 @@ export class AdminIdentityController {
     description: 'Aprobar sincroniza el KYC del vendedor (kycStatus=APPROVED). Un CI aprobado no puede aprobarse en otra cuenta.',
     auth: ['ADMIN'],
     validation: true,
-    errors: { 400: ['Indica el motivo del rechazo', 'Solo se deciden verificaciones en revisión'], 404: 'Verificación no encontrada', 409: 'Este carnet ya está verificado en otra cuenta' },
+    errors: { 400: ['Indica el motivo del rechazo', 'Solo se deciden verificaciones en revisión'], 404: 'Verificación no encontrada', 409: DUPLICATE_CI },
   })
   decide(@CurrentUser() user: any, @Param('id') id: string, @Body() dto: IdentityDecisionDto) {
     return this.identity.adminDecide(user.userId, id, dto.decision, dto.reason);

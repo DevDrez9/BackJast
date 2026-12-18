@@ -18,6 +18,7 @@ export function activeOfferWhere(now = new Date()): Prisma.OfferWhereInput {
 export function productCardSelect(now = new Date()) {
   return {
     id: true,
+    audience: true,
     title: true,
     price: true,
     imageUrls: true,
@@ -32,7 +33,7 @@ export function productCardSelect(now = new Date()) {
     sellerId: true,
     subcategoryId: true,
     subcategory: { select: { categoryId: true } },
-    seller: { select: { id: true, storeName: true, logoUrl: true, kycStatus: true } },
+    seller: { select: { id: true, storeName: true, logoUrl: true, followersCount: true, kycStatus: true } },
     offers: {
       where: activeOfferWhere(now),
       take: 1,
@@ -88,6 +89,7 @@ export function toProductCard(
   const rating = ratings.get(p.sellerId);
   return {
     id: p.id,
+    audience: p.audience ?? null,
     title: p.title,
     price: p.price,
     imageUrl: p.imageUrls?.[0] ?? null,
@@ -111,6 +113,7 @@ export function toProductCard(
     seller: {
       id: p.seller?.id ?? p.sellerId,
       storeName: p.seller?.storeName ?? null,
+      followersCount: p.seller?.followersCount,
       logoUrl: p.seller?.logoUrl ?? null,
       averageRating: rating?.averageRating ?? 0,
       totalReviews: rating?.totalReviews ?? 0,
