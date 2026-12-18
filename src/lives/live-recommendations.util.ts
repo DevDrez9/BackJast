@@ -68,6 +68,8 @@ export const RECO_REASONS = {
   reminder: 'Te recordamos este live',
   popular: 'Popular ahora',
   fresh: 'Recién empezó',
+  // Motivo que manda la app al abrir un live desde el feed general (sin recomendación).
+  feed: 'En vivo ahora',
 } as const;
 
 export function searchDecay(ageDays: number) {

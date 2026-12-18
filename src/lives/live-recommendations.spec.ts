@@ -59,5 +59,14 @@ describe('recomendaciones v2', () => {
     const response = await service.recommended(null, { interests: 'Zapatillas' });
     expect(response).toMatchObject({ personalized: true, data: [{ reason: 'Porque buscaste "zapatilla"' }] });
   });
+
+  it('acepta el motivo del feed general que manda la app y rechaza los desconocidos', async () => {
+    const redis = { incrementCounter: jest.fn().mockResolvedValue(true) };
+    const service = new LivesService({} as never, {} as never, redis as never);
+    const event = { liveId: 'live', section: 'live', kind: 'impression' } as const;
+    await expect(service.recordRecommendation({ ...event, reason: 'En vivo ahora' })).resolves.toEqual({ ok: true });
+    expect(redis.incrementCounter).toHaveBeenCalledTimes(1);
+    await expect(service.recordRecommendation({ ...event, reason: 'Otro' })).rejects.toThrow('Motivo de recomendación inválido');
+  });
 });
 
