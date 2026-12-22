@@ -49,7 +49,12 @@ http://{$API_DOMAIN}, :80 {
 		-Server
 	}
 
-	request_body {
+	@storage path /storage/* /api/storage/*
+	request_body @storage {
+		max_size 55MiB
+	}
+	@other not path /storage/* /api/storage/*
+	request_body @other {
 		max_size 26MiB
 	}
 

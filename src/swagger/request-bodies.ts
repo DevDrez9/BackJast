@@ -22,7 +22,7 @@ export class UploadSingleBody {
 }
 
 export class UploadMultipleBody {
-  @ApiProperty({ type: 'array', items: { type: 'string', format: 'binary' }, description: 'Hasta 5 archivos, máx. 5 MB cada uno. Campo repetido "files"' })
+  @ApiProperty({ type: 'array', items: { type: 'string', format: 'binary' }, maxItems: 10, description: 'Hasta 10 archivos, máx. 5 MB cada uno. Campo repetido "files"' })
   files: any[];
   @ApiProperty({ enum: ['products', 'profiles', 'chat', 'categories'], example: 'products' })
   context: string;

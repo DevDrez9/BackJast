@@ -2,12 +2,13 @@ import { ProductAudience } from '@prisma/client';
 import { UPLOAD_URL_OPTIONS } from '../../common/validation/url-options';
 import { Type } from 'class-transformer';
 import { CreateProductVariantDto } from './product-variant.dto';
-import { MaxLength, IsNotEmpty, IsString, IsEnum, IsNumber, Min, IsArray, IsOptional, IsUrl, ArrayMaxSize, IsObject, ValidateNested } from 'class-validator';
+import { IsUUID, MaxLength, IsNotEmpty, IsString, IsEnum, IsNumber, Min, IsArray, IsOptional, IsUrl, ArrayMaxSize, IsObject, ValidateNested } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { BolivianDepartment } from '@prisma/client';
 import { CanonicalCity } from '../../common/decorators/canonical-city.decorator';
 
 export class CreateProductDto {
+  @ApiPropertyOptional({type:String,nullable:true}) @IsOptional() @IsUUID() businessId?:string|null;
   @ApiProperty({ required: false, enum: ProductAudience })
   @IsOptional()
   @IsEnum(ProductAudience)
@@ -75,9 +76,9 @@ export class CreateProductDto {
   @IsNotEmpty()
   subcategoryId: string;
 
-  @ApiProperty({ example: ['http://localhost:3003/img1.webp'] })
+  @ApiProperty({ maxItems:10, example: ['http://localhost:3003/img1.webp'] })
   @IsArray()
-  @ArrayMaxSize(5)
+  @ArrayMaxSize(10)
   @IsUrl(UPLOAD_URL_OPTIONS, { each: true, message: 'Cada imagen debe ser una URL válida' })
   @IsOptional()
   imageUrls?: string[];

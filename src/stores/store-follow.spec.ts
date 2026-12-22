@@ -119,16 +119,16 @@ describe('seguimiento de tiendas y portada', () => {
     expect(Reflect.getMetadata('__guards__', StoresController)).toContain(JwtAuthGuard);
     expect(new RolesGuard(new Reflector()).canActivate(context)).toBe(true);
     prisma.sellerProfile.findFirst
-      .mockResolvedValueOnce({ followersCount: 2, followers: [{ userId: 'buyer' }] })
+      .mockResolvedValueOnce({ followersCount: 2, followers: [{ userId: 'buyer',notifyLives:false }] })
       .mockResolvedValueOnce({ followersCount: 1, followers: [] })
       .mockResolvedValueOnce(null);
 
-    await expect(controller.getFollowStatus(user, 'store')).resolves.toEqual({ isFollowing: true, followersCount: 2 });
-    await expect(controller.getFollowStatus(user, 'store')).resolves.toEqual({ isFollowing: false, followersCount: 1 });
+    await expect(controller.getFollowStatus(user, 'store')).resolves.toEqual({ isFollowing: true, followersCount: 2,notifyLives:false });
+    await expect(controller.getFollowStatus(user, 'store')).resolves.toEqual({ isFollowing: false, followersCount: 1,notifyLives:true });
     await expect(controller.getFollowStatus(user, 'store')).rejects.toMatchObject({ status: 404 });
     expect(prisma.sellerProfile.findFirst).toHaveBeenCalledWith({
       where: { id: 'store', deletedAt: null },
-      select: { followersCount: true, followers: { where: { userId: 'buyer' }, select: { userId: true }, take: 1 } },
+      select: { followersCount: true, followers: { where: { userId: 'buyer' }, select: { userId: true,notifyLives:true }, take: 1 } },
     });
     expect(cache.del).not.toHaveBeenCalled();
     expect(prisma.review.aggregate).not.toHaveBeenCalled();
@@ -140,6 +140,18 @@ describe('seguimiento de tiendas y portada', () => {
     prisma.user.findUnique.mockResolvedValue({ status: 'SUSPENDED' });
     await expect(service.setFollowing('buyer', 'store', true)).rejects.toMatchObject({ status: 403 });
     expect(prisma.storeFollow.createMany).not.toHaveBeenCalled();
+  });
+
+  it('reserva el pin oculto al dueño y cuenta los videos vigentes', async () => {
+    const { service, prisma } = setup();
+    const pin = { publicLat: 1, publicLng: 2, publicAddress: 'Calle' };
+    const store = { ...pin, userId: 'owner', showOnMap: false, _count: { videos: 4 } };
+    prisma.sellerProfile.findFirst.mockResolvedValue(store);
+    const controller = new StoresController(service, {} as never);
+    expect(await controller.getPublicStore('store')).toMatchObject({ publicLat: null, publicLng: null, publicAddress: null, videosCount: 4 });
+    expect(await controller.getPublicStore('store', { roles: [], userId: 'owner' })).toMatchObject(pin);
+    prisma.sellerProfile.findFirst.mockResolvedValue({ ...store, showOnMap: true });
+    expect(await controller.getPublicStore('store')).toMatchObject(pin);
   });
 
   it('devuelve la portada, actualiza la imagen y borra el archivo reemplazado', async () => {

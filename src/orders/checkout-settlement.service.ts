@@ -35,14 +35,14 @@ type PaidOrder = {
   id: string;
   buyerId: string;
   productId: string;
-  product: { sellerId: string; title: string; seller: { userId: string } };
+  product: { sellerId: string; title: string; seller: { userId: string; storeName:string } };
   fulfillmentMode?: string;
   sourceSaleOfferId?: string | null;
   chatId?: string;
   shipment?: { deliveryType: DeliveryType } | null;
 };
 
-const ORDER_PRODUCT_SELECT = { select: { sellerId: true, title: true, seller: { select: { userId: true } } } } as const;
+const ORDER_PRODUCT_SELECT = { select: { sellerId: true, title: true, seller: { select: { userId: true, storeName:true } } } } as const;
 const ORDER_SHIPMENT_SELECT = { select: { deliveryType: true } } as const;
 
 /** Un producto ya no se puede vender al recuperar un pago tardío. */
@@ -322,11 +322,13 @@ export class CheckoutSettlementService {
   /** Efectos secundarios (fuera de la transacción: nunca revierten un pago). */
   private async afterPaid(orders: PaidOrder[], buyerUserId: string | null, late: boolean) {
     for (const order of orders) {
+      if (buyerUserId) await this.notify(buyerUserId,'Compra realizada',
+        `Compraste ${order.product.title} en ${order.product.seller.storeName}.${late?' Recuperamos tu pago después del vencimiento del QR.':''}`,
+        'ORDER',order.chatId?'/chat/'+order.chatId:'/orders/'+order.id);
       if (order.chatId) {
         const link = `/chat/${order.chatId}`;
         const message = `El pedido de "${order.product.title}" fue pagado. Coordinen la entrega en el chat.`;
         await this.notify(order.product.seller.userId, 'Pago recibido', message, 'ORDER', link);
-        if (buyerUserId) await this.notify(buyerUserId, 'Pago recibido', message, 'ORDER', link);
         continue;
       }
       try {
@@ -343,17 +345,6 @@ export class CheckoutSettlementService {
           : `El pedido de "${order.product.title}" fue pagado. Prepáralo para que el repartidor lo recoja.`,
         'ORDER',
         `/orders/${order.id}`,
-      );
-    }
-    if (buyerUserId && orders.some((order) => !order.chatId)) {
-      await this.notify(
-        buyerUserId,
-        'Pago exitoso',
-        late
-          ? 'Tu pago llegó después de que venciera el QR, pero tu compra se recuperó. Te avisaremos cuando el repartidor recoja tu pedido.'
-          : 'Tu pago fue confirmado. Te avisaremos cuando el repartidor recoja tu pedido.',
-        'ORDER',
-        '/orders',
       );
     }
   }

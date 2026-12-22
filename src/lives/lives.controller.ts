@@ -1,3 +1,4 @@
+import {ParticipantDto} from './dto/participant.dto';
 import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import {
@@ -64,7 +65,8 @@ export class LivesController {
   @UseGuards(OptionalJwtAuthGuard)
   @ApiEndpoint({
     summary: 'Lives EN VIVO, programados o terminados',
-    description: 'Por defecto muestra hasta los 500 EN VIVO más recientes que coinciden con los filtros, ordenados por `viewerCount * 10 + likesCount` y luego por inicio más reciente. Cada live incluye `viewerCount` y `likesCount`. `status=SCHEDULED` = próximos (fecha ascendente). `q` busca en título, tags, tienda y productos del catálogo.',
+    description:
+      'Por defecto muestra hasta los 500 EN VIVO más recientes que coinciden con los filtros, ordenados por `viewerCount * 10 + likesCount` y luego por inicio más reciente. Cada live incluye `viewerCount` y `likesCount`. `status=SCHEDULED` = próximos (fecha ascendente). `q` busca en título, tags, tienda y productos del catálogo.',
     validation: true,
   })
   @ApiOkResponse({
@@ -138,7 +140,11 @@ export class LivesController {
   @Patch('schedules/:id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.SELLER)
-  updateSchedule(@CurrentUser() user: { userId: string }, @Param('id', uuid) id: string, @Body() dto: UpdateLiveScheduleDto) {
+  updateSchedule(
+    @CurrentUser() user: { userId: string },
+    @Param('id', uuid) id: string,
+    @Body() dto: UpdateLiveScheduleDto,
+  ) {
     return this.programming.updateSchedule(user.userId, id, dto);
   }
 
@@ -189,8 +195,7 @@ export class LivesController {
   @Roles(Role.SELLER)
   @ApiEndpoint({
     summary: 'Requisitos de mi tienda para hacer lives',
-    description:
-      '`required` es 0 para tiendas exentas. `canSell` indica si el plan permite vender.',
+    description: '`required` es 0 para tiendas exentas. `canSell` indica si el plan permite vender.',
     auth: ['SELLER'],
     errors: { 403: 'Necesitas una tienda para hacer lives' },
   })
@@ -206,7 +211,8 @@ export class LivesController {
   @Roles(Role.SELLER)
   @ApiEndpoint({
     summary: 'Ganancias de regalos y ventas pagadas de mis lives',
-    description: '`pending` = regalos todavía no asignados a un depósito. `processing` / `paid` / `failed` = depósitos. ' +
+    description:
+      '`pending` = regalos todavía no asignados a un depósito. `processing` / `paid` / `failed` = depósitos. ' +
       '`available` es el saldo que cumplió la retención. `canWithdraw` indica si puede retirarse y `missingBs` cuánto falta para el mínimo. ' +
       '`sales` contiene `totalBs` (decimal como string), `orders` y `byLive` (filas con `liveId`, `title`, `orders` y `totalBs`).',
     auth: ['SELLER'],
@@ -228,11 +234,13 @@ export class LivesController {
   @Roles(Role.SELLER)
   @ApiEndpoint({
     summary: 'Crear (programar) un live',
-    description:
-      'Aplica el mínimo de seguidores de la tienda. Queda SCHEDULED hasta POST /lives/:id/start.',
+    description: 'Aplica el mínimo de seguidores de la tienda. Queda SCHEDULED hasta POST /lives/:id/start.',
     auth: ['SELLER'],
     validation: true,
-    errors: { 400: [MSG_LIVE_PRODUCT_NOT_OWNED, 'La fecha programada ya pasó'], 403: 'Necesitas una tienda para hacer lives' },
+    errors: {
+      400: [MSG_LIVE_PRODUCT_NOT_OWNED, 'La fecha programada ya pasó'],
+      403: 'Necesitas una tienda para hacer lives',
+    },
   })
   create(@CurrentUser() user: any, @Body() dto: CreateLiveDto) {
     return this.lives.create(user.userId, dto);
@@ -256,8 +264,10 @@ export class LivesController {
   ) {
     res.vary('Accept').vary('User-Agent');
     const html = /(?:^|,)\s*text\/html\s*(?:;|,|$)/i.test(req.get('Accept') ?? '');
-    if (PREVIEW_BOT.test(req.get('User-Agent') ?? '') ||
-        (html && req.accepts('application/json', 'text/html') === 'text/html')) {
+    if (
+      PREVIEW_BOT.test(req.get('User-Agent') ?? '') ||
+      (html && req.accepts('application/json', 'text/html') === 'text/html')
+    ) {
       res.status(302).location(`/l/${encodeURIComponent(id)}`);
       return;
     }
@@ -277,7 +287,8 @@ export class LivesController {
   @Roles(Role.SELLER)
   @ApiEndpoint({
     summary: 'Catálogo del live (reemplaza la lista)',
-    description: 'Productos ACTIVOS de tu tienda con precio de live opcional (menor al normal). Si el live está EN VIVO, los espectadores lo ven al instante (evento catalog.updated).',
+    description:
+      'Productos ACTIVOS de tu tienda con precio de live opcional (menor al normal). Si el live está EN VIVO, los espectadores lo ven al instante (evento catalog.updated).',
     auth: ['SELLER'],
     validation: true,
     errors: { 400: [MSG_LIVE_PRODUCT_NOT_OWNED, MSG_LIVE_PRICE_HIGHER, 'Hay productos repetidos en el catálogo'] },
@@ -290,7 +301,12 @@ export class LivesController {
   @HttpCode(200)
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.SELLER)
-  @ApiEndpoint({ summary: 'Fijar en pantalla un producto del catálogo (productId null = quitar)', auth: ['SELLER'], validation: true, errors: { 400: [MSG_LIVE_NOT_ON_AIR, MSG_PRODUCT_NOT_IN_CATALOG] } })
+  @ApiEndpoint({
+    summary: 'Fijar en pantalla un producto del catálogo (productId null = quitar)',
+    auth: ['SELLER'],
+    validation: true,
+    errors: { 400: [MSG_LIVE_NOT_ON_AIR, MSG_PRODUCT_NOT_IN_CATALOG] },
+  })
   pin(@CurrentUser() user: any, @Param('id', uuid) id: string, @Body() dto: PinLiveProductDto) {
     return this.lives.pin(user.userId, id, dto);
   }
@@ -324,7 +340,12 @@ export class LivesController {
   @HttpCode(200)
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.SELLER)
-  @ApiEndpoint({ summary: 'Silenciar / expulsar a un espectador', auth: ['SELLER'], validation: true, errors: { 400: MSG_LIVE_NOT_ON_AIR, 503: MSG_LIVES_UNAVAILABLE } })
+  @ApiEndpoint({
+    summary: 'Silenciar / expulsar a un espectador',
+    auth: ['SELLER'],
+    validation: true,
+    errors: { 400: MSG_LIVE_NOT_ON_AIR, 503: MSG_LIVES_UNAVAILABLE },
+  })
   moderate(@CurrentUser() user: any, @Param('id', uuid) id: string, @Body() dto: ModerateLiveDto) {
     return this.lives.moderate(user.userId, id, dto);
   }
@@ -337,12 +358,24 @@ export class LivesController {
     return this.gifts.liveSummary(user.userId, id);
   }
 
+  @Get(':id/users/:userId')
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiOkResponse({ type: ParticipantDto })
+  participant(
+    @Param('id', uuid) id: string,
+    @Param('userId', uuid) userId: string,
+    @CurrentUser() user?: { userId: string },
+  ) {
+    return this.lives.participant(id, userId, user?.userId);
+  }
+
   @Post(':id/join')
   @HttpCode(200)
   @UseGuards(OptionalJwtAuthGuard)
   @ApiEndpoint({
     summary: 'Unirse a un live (token del microservicio)',
-    description: 'Devuelve `playbackUrl`, `wsUrl` y un `token` VIEWER de vida corta para conectarse al microservicio. Sin sesión se puede mirar pero no comentar, dar like ni regalar (`canInteract: false`).',
+    description:
+      'Devuelve `playbackUrl`, `wsUrl` y un `token` VIEWER de vida corta para conectarse al microservicio. Sin sesión se puede mirar pero no comentar, dar like ni regalar (`canInteract: false`).',
     errors: { 400: MSG_LIVE_NOT_ON_AIR, 503: MSG_LIVES_UNAVAILABLE },
   })
   join(@CurrentUser() user: any, @Param('id', uuid) id: string) {
@@ -353,10 +386,14 @@ export class LivesController {
   @UseGuards(JwtAuthGuard, LiveGiftsEnabledGuard)
   @ApiEndpoint({
     summary: 'Enviar un regalo',
-    description: 'Descuenta las monedas y registra el regalo en una sola operación. Reintentar con el mismo `clientRequestId` no descuenta dos veces (`duplicate: true`). Devuelve el saldo nuevo.',
+    description:
+      'Descuenta las monedas y registra el regalo en una sola operación. Reintentar con el mismo `clientRequestId` no descuenta dos veces (`duplicate: true`). Devuelve el saldo nuevo.',
     auth: true,
     validation: true,
-    errors: { 400: [MSG_INSUFFICIENT_COINS, MSG_LIVE_NOT_ON_AIR, MSG_GIFT_OWN_LIVE], 404: ['Live no encontrado', 'Regalo no encontrado'] },
+    errors: {
+      400: [MSG_INSUFFICIENT_COINS, MSG_LIVE_NOT_ON_AIR, MSG_GIFT_OWN_LIVE],
+      404: ['Live no encontrado', 'Regalo no encontrado'],
+    },
   })
   sendGift(@CurrentUser() user: any, @Param('id', uuid) id: string, @Body() dto: SendGiftDto) {
     return this.gifts.send(user.userId, id, dto);

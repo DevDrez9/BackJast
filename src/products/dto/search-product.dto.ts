@@ -6,6 +6,7 @@ import { BolivianDepartment } from '@prisma/client';
 import { CanonicalCity } from '../../common/decorators/canonical-city.decorator';
 
 export class SearchProductDto {
+  @ApiProperty({required:false}) @IsOptional() @IsUUID() businessId?:string;
   @ApiProperty({ required: false, enum: ProductAudience })
   @IsOptional()
   @IsEnum(ProductAudience)

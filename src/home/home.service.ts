@@ -1,3 +1,4 @@
+import {businessSelect} from '../products/product-card';
 import { storeCategories, withCategories } from '../stores/store-categories';
 import { HOME_CATALOG_VERSION } from '../products/product-cache.service';
 import { createHash } from 'crypto';
@@ -14,9 +15,10 @@ import { HomeFeaturedQueryDto } from './home.dto';
 import { availabilityOf, salesBlockedSellers } from '../plans/sales-limit.util';
 
 const TRENDING_DAYS = 7;
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_TTL_MS = 3 * 60 * 1000;
 
 const PRODUCT_CARD = {
+  business:businessSelect,
   id: true,
   audience: true,
   title: true,
@@ -42,6 +44,7 @@ const STORE_CARD = {
   department: true,
   city: true,
   viewCount: true,
+  createdAt:true,
   kycStatus: true,
   ...storeCategories,
   storeCategory: { select: { id: true, name: true } },
@@ -69,7 +72,7 @@ export class HomeService {
     const key = `home:featured:${type}:${query.department ?? ''}:${normalizeCity(query.city)}:${limit}:${availabilityKey}:${version ?? ''}`;
     try {
       const cached = (await this.cache?.get(key)) as { type: string; items: any[] } | undefined;
-      // N2 del 19-11: la portada se cachea 5 min; una tienda que llegó a su
+      // N2 del 19-11: la portada se cachea 3 min; una tienda que llegó a su
       // límite de ventas en ese rato salía «disponible». Se vuelve a aplicar el
       // bloqueo actual (caché de 60 s) sobre la respuesta cacheada.
       if (cached?.items) {
@@ -163,12 +166,11 @@ export class HomeService {
       const found = await this.prisma.product.findMany({ where: { ...baseWhere, id: { in: ids } }, select: PRODUCT_CARD });
       organic = ids.map((id) => found.find((p) => p.id === id)).filter((p): p is (typeof found)[number] => !!p).slice(0, remaining);
 
-      // Relleno si aún no hay suficientes vistas recientes: más vistos de siempre
       if (organic.length < remaining) {
         const exclude = [...taken, ...organic.map((p) => p.id)];
         const fill = await this.prisma.product.findMany({
-          where: { ...baseWhere, id: { notIn: exclude } },
-          orderBy: [{ viewCount: 'desc' }, { publishedAt: 'desc' }],
+          where: { ...baseWhere, publishedAt: {gte:new Date(Date.now()-TRENDING_DAYS*86400000)}, id: { notIn: exclude } },
+          orderBy: [{ publishedAt: 'desc' }],
           take: remaining - organic.length,
           select: PRODUCT_CARD,
         });
@@ -210,8 +212,8 @@ export class HomeService {
       if (organic.length < remaining) {
         const exclude = [...seen, ...organic.map((s) => s.id)];
         const fill = await this.prisma.sellerProfile.findMany({
-          where: { ...baseWhere, id: { notIn: exclude } },
-          orderBy: [{ viewCount: 'desc' }, { createdAt: 'desc' }],
+          where: { ...baseWhere, createdAt: {gte:new Date(Date.now()-TRENDING_DAYS*86400000)}, id: { notIn: exclude } },
+          orderBy: [{ createdAt: 'desc' }],
           take: remaining - organic.length,
           select: STORE_CARD,
         });

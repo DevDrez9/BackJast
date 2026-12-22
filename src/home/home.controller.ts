@@ -14,7 +14,7 @@ export class HomeController {
     summary: 'Destacados de la portada (productos o tiendas)',
     description:
       'Primero los destacados PAGADOS vigentes (`sponsored: true`, rotación diaria si hay más que el límite) y luego los más vistos ' +
-      'de los últimos 7 días (`sponsored: false`). Filtros opcionales por departamento y ciudad. Cacheado 5 min.',
+      'de los últimos 7 días (`sponsored: false`). Filtros opcionales por departamento y ciudad. Cacheado 3 min.',
     validation: true,
   })
   @ApiOkResponse({ type: HomeFeaturedResponseDto })

@@ -14,6 +14,11 @@ import { ContactChangeService, MSG } from './contact-change.service';
 export class ContactChangeController {
   constructor(private readonly service: ContactChangeService) {}
 
+  @Post('cancel')
+  @HttpCode(200)
+  @ApiOkResponse({schema:{type:'object',properties:{cancelled:{type:'boolean'}}}})
+  cancel(@CurrentUser() user: any) { return this.service.cancel(user.userId); }
+
   @Throttle({ default: { limit: 3, ttl: 3600000 } })
   @Post()
   @ApiEndpoint({

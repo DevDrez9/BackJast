@@ -27,6 +27,21 @@ describe('public config and delivery switch', () => {
     }
   });
 
+  it('expone el WhatsApp configurado o null', async () => {
+    const controller = new PublicConfigController({
+      appSetting: { findUnique: jest.fn().mockResolvedValue(null) },
+    } as never);
+    const env = jest.replaceProperty(process, 'env', { ...process.env });
+    try {
+      delete process.env.SUPPORT_WHATSAPP;
+      expect((await controller.getConfig()).supportWhatsapp).toBeNull();
+      process.env.SUPPORT_WHATSAPP = '+59170000001';
+      expect((await controller.getConfig()).supportWhatsapp).toBe('+59170000001');
+    } finally {
+      env.restore();
+    }
+  });
+
   it('exposes defaults and configured values for GET /config', async () => {
     const findUnique = jest.fn().mockResolvedValue(null);
     const controller = new PublicConfigController({ appSetting: { findUnique } } as never);

@@ -1,5 +1,5 @@
 import { NormalizeEmail } from '../../common/decorators/email.decorator';
-import { IsEmail, IsNotEmpty, IsString, Matches, MinLength, ValidateIf } from 'class-validator';
+import { Allow, IsEmail, IsNotEmpty, IsString, Matches, MinLength, ValidateIf } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 /** Misma regla de contraseña que el registro (RegisterDto). */
@@ -20,6 +20,7 @@ export class ChangePasswordDto {
 }
 
 export class ForgotPasswordDto {
+  @ApiProperty({required:false}) @Allow() phone?:string;
   @ApiProperty({ example: 'user@market.com' })
   @NormalizeEmail()
   @IsEmail({}, { message: 'Debe ser un correo electrónico válido' })

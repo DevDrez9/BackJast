@@ -1,3 +1,4 @@
+import {BusinessDto,EditBusinessDto,WallDto,BoundsDto} from './community.dto';
 import { storeCategories, withCategories } from './store-categories';
 import { ProductCacheService } from '../products/product-cache.service';
 import { LivesClientService } from '../lives/lives-client.service';
@@ -60,6 +61,7 @@ const PUBLIC_STORE_SELECT = {
 
 const OWNER_STORE_SELECT = {
   ...PUBLIC_STORE_SELECT,
+  publicLat:true, publicLng:true, publicAddress:true, showOnMap:true,
   pickupZoneId: true,
   pickupZone: { select: ZONE_VIEW_SELECT },
   pickupReference: true,
@@ -83,16 +85,146 @@ export class StoresService {
     @Optional() private readonly rooms?: LivesClientService,
   ) {}
 
+  async businesses(
+    userId: string,
+    action?: { create: BusinessDto } | { id: string; data?: EditBusinessDto } | { ids: string[] },
+  ) {
+    const store = await this.prisma.sellerProfile.findFirst({ where: { userId, deletedAt: null }, select: { id: true } });
+    if (!store) throw new NotFoundException('Tienda no encontrada');
+    const sellerId = store.id;
+    const where = { sellerId, deletedAt: null };
+    const orderBy = { sortOrder: 'asc' } as const;
+    if (!action) return this.prisma.storeBusiness.findMany({ where, orderBy });
+    const result = await this.prisma.$transaction(async (tx) => {
+      // El bloqueo precede al recuento para serializar las altas y el orden por tienda.
+      await tx.$queryRaw`SELECT id FROM "SellerProfile" WHERE id = ${sellerId} FOR UPDATE`;
+      const rows = await tx.storeBusiness.findMany({ where, orderBy });
+      if ('create' in action) {
+        if (rows.length >= 5) throw new ConflictException('Ya tienes cinco negocios');
+        return tx.storeBusiness.create({
+          data: { ...action.create, sellerId, sortOrder: (rows.at(-1)?.sortOrder ?? -1) + 1 },
+        });
+      }
+      if ('ids' in action) {
+        if (action.ids.length !== rows.length || rows.some((r) => !action.ids.includes(r.id)))
+          throw new BadRequestException('Incluye todos tus negocios una sola vez');
+        return Promise.all(
+          action.ids.map((id, sortOrder) => tx.storeBusiness.update({ where: { id }, data: { sortOrder } })),
+        );
+      }
+      const { id, data } = action;
+      if (!rows.some((r) => r.id === id)) throw new NotFoundException('Negocio no encontrado');
+      if (data) return tx.storeBusiness.update({ where: { id }, data });
+      await tx.storeBusiness.update({ where: { id }, data: { deletedAt: new Date() } });
+      await tx.product.updateMany({ where: { businessId: id }, data: { businessId: null } });
+      return { deleted: true };
+    });
+    await this.invalidatePublicStore(sellerId);
+    return result;
+  }
+
+  async preference(userId: string, sellerId: string, notifyLives: boolean) {
+    const result = await this.prisma.storeFollow.updateMany({ where: { userId, sellerId }, data: { notifyLives } });
+    if (!result.count) throw new NotFoundException('No sigues esta tienda');
+    return { notifyLives };
+  }
+
+  async map({ north, south, east, west }: BoundsDto) {
+    if (north < south || east < west) throw new BadRequestException('Límites de mapa inválidos');
+    const visible = await this.visibleStoresWhere();
+    const pins = await this.prisma.sellerProfile.findMany({
+      where: { ...visible, showOnMap: true, publicLat: { gte: south, lte: north }, publicLng: { gte: west, lte: east } },
+      select: {
+        id: true,
+        storeName: true,
+        logoUrl: true,
+        city: true,
+        department: true,
+        publicLat: true,
+        publicLng: true,
+        publicAddress: true,
+      },
+      orderBy: [{ followersCount: 'desc' }, { id: 'asc' }],
+      take: 200,
+    });
+    const groups = await this.prisma.sellerProfile.groupBy({
+      by: ['city', 'department'],
+      where: { AND: [visible, { id: { notIn: pins.map((p) => p.id) }, city: { not: null } }] },
+      _count: { _all: true },
+    });
+    return { pins, cities: groups.map(({ city, department, _count }) => ({ city, department, count: _count._all })) };
+  }
+
+  async wall({ cursor = 0, limit = 20 }: WallDto) {
+    const key = 'stores:wall:v1';
+    const load = async () => {
+      const since = new Date(Date.now() - 7 * 86400000);
+      const [stores, views] = await Promise.all([
+        this.prisma.sellerProfile.findMany({
+          where: await this.visibleStoresWhere(),
+          select: {
+            id: true,
+            storeName: true,
+            logoUrl: true,
+            bannerUrl: true,
+            city: true,
+            department: true,
+            followersCount: true,
+            kycStatus: true,
+            lives: { where: { status: 'LIVE' }, take: 1, select: { id: true } },
+            products: {
+              where: { status: 'ACTIVE', deletedAt: null },
+              orderBy: { publishedAt: 'desc' },
+              take: 3,
+              select: { imageUrls: true },
+            },
+            _count: {
+              select: {
+                videos: { where: { status: 'READY', deletedAt: null, publishedAt: { gte: since }, expiresAt: { gt: new Date() } } },
+                followers: { where: { createdAt: { gte: since } } },
+                lives: { where: { startedAt: { gte: since } } },
+                products: { where: { status: 'ACTIVE', deletedAt: null, publishedAt: { gte: since } } },
+              },
+            },
+          },
+        }),
+        this.prisma.viewDaily.groupBy({
+          by: ['targetId'],
+          where: { targetType: 'STORE', day: { gte: since } },
+          _sum: { views: true },
+        }),
+      ]);
+      const counts = new Map(views.map((v) => [v.targetId, v._sum.views ?? 0]));
+      return stores
+        .map(({ products, lives, _count, kycStatus, ...s }) => ({
+          ...s,
+          isVerified: kycStatus === 'APPROVED',
+          isLive: lives.length > 0,
+          previewImages: products.flatMap((p) => p.imageUrls.slice(0, 1)),
+          score: (counts.get(s.id) ?? 0) + 3 * (_count.videos ?? 0) + 5 * _count.lives + 2 * _count.products + _count.followers,
+        }))
+        .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+    };
+    let rows = await this.cacheManager.get<Awaited<ReturnType<typeof load>>>(key);
+    if (!rows) {
+      rows = await load();
+      await this.cacheManager.set(key, rows, 300000);
+    }
+    return { items: rows.slice(cursor, cursor + limit), nextCursor: cursor + limit < rows.length ? cursor + limit : null };
+  }
+
   async liveWords(userId: string, words?: string[]) {
     const seller = await this.prisma.sellerProfile.findFirst({
-      where: { userId, deletedAt: null }, select: { id: true, liveBlockedWords: true },
+      where: { userId, deletedAt: null },
+      select: { id: true, liveBlockedWords: true },
     });
     if (!seller) throw new NotFoundException('Tienda no encontrada');
     if (!words) return { words: seller.liveBlockedWords };
-    const normalized = [...new Set(words.map(word => word.trim().toLowerCase()))];
+    const normalized = [...new Set(words.map((word) => word.trim().toLowerCase()))];
     await this.prisma.sellerProfile.update({ where: { id: seller.id }, data: { liveBlockedWords: normalized } });
     const lives = await this.prisma.live.findMany({
-      where: { sellerId: seller.id, status: 'LIVE', roomId: { not: null } }, select: { roomId: true },
+      where: { sellerId: seller.id, status: 'LIVE', roomId: { not: null } },
+      select: { roomId: true },
     });
     for (const { roomId } of lives) {
       if (!roomId) continue;
@@ -121,7 +253,7 @@ export class StoresService {
         id: true,
         bankName: true,
         bankAccount: true,
-      }
+      },
     });
     await this.requeueFailedPayouts(seller.id);
     return updated;
@@ -138,7 +270,10 @@ export class StoresService {
     const clear = { payoutFailedAt: null, payoutFailureCode: null, payoutFailureReason: null };
     try {
       await this.prisma.orderTicket.updateMany({ where: { ...base, payoutFailureCode: 'NO_BANK_ACCOUNT' }, data: clear });
-      await this.prisma.orderTicket.updateMany({ where: { ...base, payoutFailureCode: 'REJECTED' }, data: { ...clear, payoutAttempt: { increment: 1 } } });
+      await this.prisma.orderTicket.updateMany({
+        where: { ...base, payoutFailureCode: 'REJECTED' },
+        data: { ...clear, payoutAttempt: { increment: 1 } },
+      });
     } catch {
       // No bloquea guardar la cuenta: el admin puede reintentar desde /admin/orders
     }
@@ -147,7 +282,7 @@ export class StoresService {
   async getBankDetails(userId: string) {
     const seller = await this.prisma.sellerProfile.findUnique({
       where: { userId },
-      select: { bankName: true, bankAccount: true, bankCode: true, accountNumber: true }
+      select: { bankName: true, bankAccount: true, bankCode: true, accountNumber: true },
     });
     if (!seller) throw new NotFoundException('Perfil de vendedor no encontrado');
 
@@ -184,19 +319,28 @@ export class StoresService {
     return {
       deletedAt: null,
       user: { status: 'ACTIVE' },
-      ...(await isSellerIdentityRequired(this.prisma) ? { kycStatus: 'APPROVED' as const } : {}),
-      ...await sellingStoresWhere(this.prisma),
+      ...((await isSellerIdentityRequired(this.prisma)) ? { kycStatus: 'APPROVED' as const } : {}),
+      ...(await sellingStoresWhere(this.prisma)),
     };
   }
 
   async searchStores({ q = '', categoryId, limit = 20, cursor = 0 }: SearchStoresQueryDto) {
     const visible = await this.visibleStoresWhere();
     // Mantener el AND de sellingStoresWhere y tratar los comodines de LIKE como texto.
-    const words = q.split(/\s+/).filter(Boolean).map((word) => ({
-      storeName: { contains: word.replace(/[\\%_]/g, (c) => '\\' + c), mode: 'insensitive' as const },
-    }));
+    const words = q
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((word) => ({
+        storeName: { contains: word.replace(/[\\%_]/g, (c) => '\\' + c), mode: 'insensitive' as const },
+      }));
     const candidates = await this.prisma.sellerProfile.findMany({
-      where: { AND: [visible, ...words, ...(categoryId ? [{ categoryLinks: { some: { categoryId, category: { deletedAt: null } } } }] : [])] },
+      where: {
+        AND: [
+          visible,
+          ...words,
+          ...(categoryId ? [{ categoryLinks: { some: { categoryId, category: { deletedAt: null } } } }] : []),
+        ],
+      },
       select: { id: true, storeName: true, followersCount: true },
     });
     if (cursor >= candidates.length) return { data: [], nextCursor: null };
@@ -205,11 +349,12 @@ export class StoresService {
     const prefix = q.toLowerCase();
     const starts = (name: string) => Number(name.toLowerCase().startsWith(prefix));
     const average = (id: string) => ratings.get(id)?._avg.rating ?? 0;
-    candidates.sort((a, b) =>
-      starts(b.storeName) - starts(a.storeName) ||
-      b.followersCount - a.followersCount ||
-      average(b.id) - average(a.id) ||
-      a.id.localeCompare(b.id),
+    candidates.sort(
+      (a, b) =>
+        starts(b.storeName) - starts(a.storeName) ||
+        b.followersCount - a.followersCount ||
+        average(b.id) - average(a.id) ||
+        a.id.localeCompare(b.id),
     );
 
     // Cargar el perfil público completo únicamente para la página solicitada.
@@ -223,11 +368,20 @@ export class StoresService {
       const store = byId.get(sellerId);
       if (!store) return [];
       const { storeName, logoUrl, bannerUrl, followersCount, city, department } = store;
-      return [{
-        sellerId, storeName, logoUrl, bannerUrl, followersCount, city, department, categories: withCategories(store).categories,
-        averageRating: average(sellerId),
-        totalReviews: ratings.get(sellerId)?._count._all ?? 0,
-      }];
+      return [
+        {
+          sellerId,
+          storeName,
+          logoUrl,
+          bannerUrl,
+          followersCount,
+          city,
+          department,
+          categories: withCategories(store).categories,
+          averageRating: average(sellerId),
+          totalReviews: ratings.get(sellerId)?._count._all ?? 0,
+        },
+      ];
     });
     return { data, nextCursor: cursor + limit < candidates.length ? cursor + limit : null };
   }
@@ -258,13 +412,24 @@ export class StoresService {
 
     const sellers = await this.prisma.sellerProfile.findMany({
       where: {
-        ...await this.visibleStoresWhere(),
+        ...(await this.visibleStoresWhere()),
         ...(query.city ? { city: { equals: query.city, mode: 'insensitive' as const } } : {}),
-        ...(query.categoryId ? { categoryLinks: { some: { categoryId: query.categoryId, category: { deletedAt: null } } } } : {}),
+        ...(query.categoryId
+          ? { categoryLinks: { some: { categoryId: query.categoryId, category: { deletedAt: null } } } }
+          : {}),
         ...(candidateIds ? { id: { in: candidateIds } } : {}),
         ...(query.department ? { department: query.department } : {}),
       },
-      select: { id: true, storeName: true, logoUrl: true, bannerUrl: true, followersCount: true, city: true, department: true, categoryLinks: PUBLIC_STORE_SELECT.categoryLinks },
+      select: {
+        id: true,
+        storeName: true,
+        logoUrl: true,
+        bannerUrl: true,
+        followersCount: true,
+        city: true,
+        department: true,
+        categoryLinks: PUBLIC_STORE_SELECT.categoryLinks,
+      },
     });
     if (sellers.length === 0) return [];
 
@@ -378,7 +543,9 @@ export class StoresService {
         where: { id: seller.id },
         data: {
           ...dto,
-          ...(ids ? { categoryLinks: { deleteMany: {}, create: ids.map((categoryId, position) => ({ categoryId, position })) } } : {}),
+          ...(ids
+            ? { categoryLinks: { deleteMany: {}, create: ids.map((categoryId, position) => ({ categoryId, position })) } }
+            : {}),
           ...(zoneLocation ?? {}),
           ...(dto.storeName ? { storeName: dto.storeName.trim() } : {}),
           ...(dto.description !== undefined ? { description: dto.description.replace(/<[^>]*>/g, '').trim() || null } : {}),
@@ -386,7 +553,9 @@ export class StoresService {
         select: OWNER_STORE_SELECT,
       });
       invalidateStore(this.prisma, seller.id);
-      const obsolete = new Set([seller.logoUrl, seller.bannerUrl].filter((url) => url && url !== updated.logoUrl && url !== updated.bannerUrl));
+      const obsolete = new Set(
+        [seller.logoUrl, seller.bannerUrl].filter((url) => url && url !== updated.logoUrl && url !== updated.bannerUrl),
+      );
       for (const url of obsolete) {
         if (url) void this.storageService.deleteFile(url).catch(() => undefined);
       }
@@ -405,7 +574,8 @@ export class StoresService {
 
   async getStoreProfile(userId: string) {
     const profile = await this.prisma.sellerProfile.findFirst({
-      where: { userId, deletedAt: null }, select: OWNER_STORE_SELECT,
+      where: { userId, deletedAt: null },
+      select: OWNER_STORE_SELECT,
     });
     if (!profile) throw new NotFoundException('Perfil de vendedor no encontrado');
     return withCategories(profile);
@@ -413,7 +583,8 @@ export class StoresService {
 
   async followers(userId: string, { cursor, limit = 20 }: FollowersQueryDto) {
     const owner = await this.prisma.sellerProfile.findFirst({
-      where: { userId, deletedAt: null }, select: { id: true },
+      where: { userId, deletedAt: null },
+      select: { id: true },
     });
     if (!owner) throw new NotFoundException('Perfil de vendedor no encontrado');
     const where = { sellerId: owner.id, user: { deletedAt: null } };
@@ -421,38 +592,63 @@ export class StoresService {
     if (cursor) {
       const [iso, id, extra] = Buffer.from(cursor, 'base64url').toString().split('|');
       const createdAt = new Date(iso);
-      if (!id || extra !== undefined || !Number.isFinite(createdAt.getTime())) throw new BadRequestException('Cursor inválido');
+      if (!id || extra !== undefined || !Number.isFinite(createdAt.getTime()))
+        throw new BadRequestException('Cursor inválido');
       page.OR = [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: id } }];
     }
     const [rows, total] = await Promise.all([
       this.prisma.storeFollow.findMany({
-        where: page, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: limit + 1,
-        select: { id: true, createdAt: true, user: { select: {
-          id: true, email: true, displayName: true, profilePictureUrl: true,
-        } } },
+        where: page,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit + 1,
+        select: {
+          id: true,
+          createdAt: true,
+          user: {
+            select: {
+              id: true,
+              email: true,
+              displayName: true,
+              profilePictureUrl: true,
+            },
+          },
+        },
       }),
       this.prisma.storeFollow.count({ where }),
     ]);
     const visible = rows.slice(0, limit);
-    const stores = visible.length ? await this.prisma.sellerProfile.findMany({
-      where: {
-        userId: { in: visible.map(row => row.user.id) }, deletedAt: null,
-        user: { status: 'ACTIVE' }, ...await sellingStoresWhere(this.prisma),
-      },
-      select: {
-        userId: true, id: true, storeName: true, logoUrl: true, followersCount: true,
-        followers: { where: { userId }, select: { userId: true }, take: 1 },
-      },
-    }) : [];
-    const byUser = new Map(stores.map(({ userId, followers, ...store }) =>
-      [userId, { ...store, isFollowing: followers.length > 0 }] as const));
+    const stores = visible.length
+      ? await this.prisma.sellerProfile.findMany({
+          where: {
+            userId: { in: visible.map((row) => row.user.id) },
+            deletedAt: null,
+            user: { status: 'ACTIVE' },
+            ...(await sellingStoresWhere(this.prisma)),
+          },
+          select: {
+            userId: true,
+            id: true,
+            storeName: true,
+            logoUrl: true,
+            followersCount: true,
+            followers: { where: { userId }, select: { userId: true }, take: 1 },
+          },
+        })
+      : [];
+    const byUser = new Map(
+      stores.map(({ userId, followers, ...store }) => [userId, { ...store, isFollowing: followers.length > 0 }] as const),
+    );
     const last = visible[visible.length - 1];
     return {
       items: visible.map(({ user, createdAt }) => ({
-        userId: user.id, displayName: resolveDisplayName(user), avatarUrl: user.profilePictureUrl,
-        followedAt: createdAt, store: byUser.get(user.id) ?? null,
+        userId: user.id,
+        displayName: resolveDisplayName(user),
+        avatarUrl: user.profilePictureUrl,
+        followedAt: createdAt,
+        store: byUser.get(user.id) ?? null,
       })),
-      nextCursor: rows.length > limit ? Buffer.from(last.createdAt.toISOString() + '|' + last.id).toString('base64url') : null,
+      nextCursor:
+        rows.length > limit ? Buffer.from(last.createdAt.toISOString() + '|' + last.id).toString('base64url') : null,
       total,
     };
   }
@@ -460,11 +656,18 @@ export class StoresService {
   async getFollowStatus(userId: string, sellerId: string) {
     const store = await this.prisma.sellerProfile.findFirst({
       where: { id: sellerId, deletedAt: null },
-      select: { followersCount: true, followers: { where: { userId }, select: { userId: true }, take: 1 } },
+      select: {
+        followersCount: true,
+        followers: { where: { userId }, select: { userId: true, notifyLives: true }, take: 1 },
+      },
     });
     if (!store) throw new NotFoundException('Tienda no encontrada');
     await assertPublicStoreVisible(this.prisma, sellerId);
-    return { isFollowing: store.followers.length > 0, followersCount: store.followersCount };
+    return {
+      notifyLives: store.followers[0]?.notifyLives ?? true,
+      isFollowing: store.followers.length > 0,
+      followersCount: store.followersCount,
+    };
   }
 
   async setFollowing(userId: string, sellerId: string, following: boolean) {
@@ -495,33 +698,64 @@ export class StoresService {
 
   async following(userId: string) {
     const rows = await this.prisma.storeFollow.findMany({
-      where: { userId, seller: { deletedAt: null, ...await sellingStoresWhere(this.prisma) } },
+      where: { userId, seller: { deletedAt: null, ...(await sellingStoresWhere(this.prisma)) } },
       orderBy: { createdAt: 'desc' },
       select: { seller: { select: PUBLIC_STORE_SELECT } },
     });
-    return { data: rows.map(({ seller: { kycStatus, ...seller } }) => ({ ...withCategories(seller), isVerified: kycStatus === 'APPROVED', isFollowing: true })) };
+    return {
+      data: rows.map(({ seller: { kycStatus, ...seller } }) => ({
+        ...withCategories(seller),
+        isVerified: kycStatus === 'APPROVED',
+        isFollowing: true,
+      })),
+    };
   }
 
   /** Perfil público de una tienda con su resumen de reseñas y cantidad de productos activos. */
-  async getPublicStore(sellerId: string, admin = false) {
+  async getPublicStore(sellerId: string, admin = false, viewer?: string) {
     const store = await this.prisma.sellerProfile.findFirst({
       where: { id: sellerId, deletedAt: null },
-      select: { ...PUBLIC_STORE_SELECT, userId: true },
+      select: {
+        ...PUBLIC_STORE_SELECT,
+        userId: true,
+        publicLat: true, publicLng: true, publicAddress: true, showOnMap: true,
+        _count: { select: { videos: { where: { deletedAt: null, status: 'READY', expiresAt: { gt: new Date() },
+          seller: { user: { status: 'ACTIVE', ...(viewer ? { blocksSent: { none: { blockedId: viewer } }, blocksReceived: { none: { blockerId: viewer } } } : {}) } }
+        } } } },
+        businesses: {
+          where: { deletedAt: null },
+          orderBy: { sortOrder: 'asc' },
+          select: {
+            id: true,
+            name: true,
+            logoUrl: true,
+            color: true,
+            icon: true,
+            description: true,
+            _count: { select: { products: { where: { status: 'ACTIVE', deletedAt: null } } } },
+          },
+        },
+      },
     });
     if (!store) throw new NotFoundException('Tienda no encontrada');
 
-    if (!admin) await assertPublicStoreVisible(this.prisma, sellerId);
+    if (!admin && (!viewer || viewer !== store.userId)) await assertPublicStoreVisible(this.prisma, sellerId);
     const [rating, activeProducts] = await Promise.all([
       this.prisma.review.aggregate({ where: { sellerId, deletedAt: null }, _avg: { rating: true }, _count: true }),
       this.prisma.product.count({ where: { sellerId, status: 'ACTIVE', deletedAt: null } }),
     ]);
-    const { kycStatus, ...rest } = withCategories(store);
+    const { kycStatus, _count, publicLat, publicLng, publicAddress, ...rest } = withCategories(store);
+    const show = store.showOnMap || (!!viewer && viewer === store.userId);
     return {
       ...rest,
       isVerified: kycStatus === 'APPROVED',
       averageRating: rating._avg.rating ?? 0,
       totalReviews: rating._count,
       activeProducts,
+      productsCount: activeProducts,
+      videosCount: _count?.videos ?? 0,
+      publicLat: show ? publicLat : null, publicLng: show ? publicLng : null, publicAddress: show ? publicAddress : null,
+      businesses: (store.businesses ?? []).map(({ _count, ...b }) => ({ ...b, productsCount: _count.products })),
     };
   }
 
@@ -541,7 +775,10 @@ export class StoresService {
    * (publishedAt, id). Con groupBy=day agrupa por día en hora de Bolivia.
    */
   async getCatalog(sellerId: string, query: CatalogQueryDto, admin = false) {
-    const store = await this.prisma.sellerProfile.findFirst({ where: { id: sellerId, deletedAt: null }, select: { id: true } });
+    const store = await this.prisma.sellerProfile.findFirst({
+      where: { id: sellerId, deletedAt: null },
+      select: { id: true },
+    });
     if (!store) throw new NotFoundException('Tienda no encontrada');
 
     if (!admin) await assertPublicStoreVisible(this.prisma, sellerId);
@@ -567,13 +804,19 @@ export class StoresService {
     const page = hasMore ? rows.slice(0, limit) : rows;
     const last = page[page.length - 1];
     const data = await toProductCards(this.prisma, page);
-    const nextCursor = hasMore && last?.publishedAt
-      ? Buffer.from(`${last.publishedAt.toISOString()}|${last.id}`, 'utf8').toString('base64url')
-      : null;
+    const nextCursor =
+      hasMore && last?.publishedAt
+        ? Buffer.from(`${last.publishedAt.toISOString()}|${last.id}`, 'utf8').toString('base64url')
+        : null;
 
     if (query.groupBy !== 'day') return { data, nextCursor };
 
-    const dayOf = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz', year: 'numeric', month: '2-digit', day: '2-digit' });
+    const dayOf = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/La_Paz',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
     const groups: { date: string; products: typeof data }[] = [];
     for (const p of data) {
       const date = dayOf.format(new Date(p.publishedAt!));

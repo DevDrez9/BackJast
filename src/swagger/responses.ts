@@ -116,7 +116,19 @@ export class ProductCardOfferDto {
  * Tarjeta de producto de los LISTADOS (GET /products, GET /stores/:id/catalog,
  * favoritos). Descripción, medidas y todas las fotos: solo en GET /products/:id.
  */
+class BusinessSummary {
+  @ApiProperty() id: string;
+  @ApiProperty() name: string;
+  @ApiProperty() color: string;
+  @ApiProperty() icon: string;
+  @ApiProperty({ type: String, nullable: true }) logoUrl: string | null;
+}
+class PublicBusiness extends BusinessSummary {
+  @ApiProperty({ type: String, nullable: true }) description: string | null;
+  @ApiProperty() productsCount: number;
+}
 export class ProductCardDto {
+  @ApiProperty({type:BusinessSummary,nullable:true}) business:BusinessSummary|null;
   @ApiProperty({ enum: ProductAudience, nullable: true }) audience: ProductAudience | null;
   @ApiProperty({ example: UUID }) id: string;
   @ApiProperty({ example: 'Falda plisada negro' }) title: string;
@@ -168,6 +180,7 @@ class ProductDetailSellerDto extends SellerRatingFieldsDto {
 }
 
 export class ProductDetailDto extends OmitType(ProductEntity, ['deletedAt', 'stockReserved'] as const) {
+  @ApiProperty({type:BusinessSummary,nullable:true}) business:BusinessSummary|null;
   @ApiProperty({ type: () => ProductDetailSellerDto }) seller: ProductDetailSellerDto;
   @ApiProperty({ type: () => PublicSubcategoryWithCategoryDto }) subcategory: PublicSubcategoryWithCategoryDto;
   @ApiProperty({ type: () => [OfferEntity], description: 'Oferta activa vigente: array de 0 o 1 elemento' }) offers: OfferEntity[];
@@ -485,6 +498,8 @@ export class ChatSessionListItemDto extends ChatSessionEntity {
 }
 
 export class ChatSessionDetailDto extends ChatSessionEntity {
+  @ApiProperty() canReview:boolean;
+  @ApiProperty({type:String,nullable:true}) reviewId:string|null;
   @ApiProperty({ type: () => ChatAvatarBuyerDto }) buyer: ChatAvatarBuyerDto;
   @ApiProperty({ type: () => ChatAvatarSellerDto }) seller: ChatAvatarSellerDto;
 }
@@ -741,6 +756,10 @@ class StoreBaseDto {
 
 /** Perfil propio de la tienda (PATCH /stores/profile): incluye recojo y respuesta automática. */
 export class StoreProfileDto extends StoreBaseDto {
+  @ApiProperty({type:Number,nullable:true}) publicLat:number|null;
+  @ApiProperty({type:Number,nullable:true}) publicLng:number|null;
+  @ApiProperty({type:String,nullable:true}) publicAddress:string|null;
+  @ApiProperty() showOnMap:boolean;
   @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ enum: KycStatus, example: 'APPROVED' }) kycStatus: KycStatus;
   @ApiProperty({ example: 340 }) viewCount: number;
@@ -756,11 +775,19 @@ export class StoreProfileDto extends StoreBaseDto {
 }
 
 export class StoreFollowStatusDto {
+  @ApiPropertyOptional() notifyLives?:boolean;
   @ApiProperty({ example: true }) isFollowing: boolean;
   @ApiProperty({ example: 123 }) followersCount: number;
 }
 
 export class PublicStoreDto extends StoreBaseDto {
+  @ApiProperty() showOnMap: boolean;
+  @ApiProperty({ type: Number, nullable: true }) publicLat: number | null;
+  @ApiProperty({ type: Number, nullable: true }) publicLng: number | null;
+  @ApiProperty({ type: String, nullable: true }) publicAddress: string | null;
+  @ApiProperty({type:[PublicBusiness]}) businesses:PublicBusiness[];
+  @ApiProperty() productsCount:number;
+  @ApiProperty() videosCount:number;
   @ApiProperty({ example: UUID, format: 'uuid', description: 'User.id del dueño de la tienda' }) userId: string;
   @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ example: true, description: 'KYC aprobado (identidad verificada)' }) isVerified: boolean;

@@ -24,6 +24,34 @@ export class ReviewsService {
     private readonly notificationsService: NotificationsService,
   ) {}
 
+  async createChatReview(chatSessionId: string, userId: string, dto: CreateReviewDto) {
+    const session = await this.prisma.chatSession.findUnique({
+      where: { id: chatSessionId },
+      select: {
+        buyerId: true,
+        sellerId: true,
+        orderId: true,
+        stage: true,
+        buyer: { select: { userId: true } },
+      },
+    });
+    if (!session) throw new NotFoundException('Chat no encontrado');
+    if (session.buyer.userId !== userId) throw new ForbiddenException('Solo el comprador puede reseñar esta compra');
+    if (session.stage !== 'VENTA_CONCLUIDA' || session.orderId)
+      throw new BadRequestException('Necesitas una compra pagada por chat');
+    const comment = dto.comment ? sanitizeText(dto.comment, 1000) : undefined;
+    if (!Number.isInteger(dto.rating) || (comment && isTextFlagged(comment)))
+      throw new BadRequestException('Calificación o comentario no permitido');
+    try {
+      return await this.prisma.review.create({
+        data: { chatSessionId, buyerId: session.buyerId, sellerId: session.sellerId, rating: dto.rating, comment },
+      });
+    } catch (error) {
+      if (error?.code === 'P2002') throw new BadRequestException('Ya dejaste tu reseña');
+      throw error;
+    }
+  }
+
   async createReview(orderId: string, userId: string, dto: CreateReviewDto) {
     const buyerProfile = await this.prisma.buyerProfile.findUnique({ where: { userId } });
     if (!buyerProfile) throw new BadRequestException('Perfil de comprador no encontrado');
@@ -31,15 +59,18 @@ export class ReviewsService {
     // 1. Validar la orden
     const order = await this.prisma.orderTicket.findUnique({
       where: { id: orderId },
-      include: { product: true }
+      include: { product: true },
     });
 
     if (!order) throw new NotFoundException('Orden no encontrada');
     if (order.buyerId !== buyerProfile.id) throw new BadRequestException('No eres el comprador de esta orden');
 
-    const coordinatedDeliveryComplete = order.fulfillmentMode === 'COORDINATED' && order.deliveryStatus === 'DELIVERED'
-      && !!order.sellerDeliveredAt && !!order.buyerConfirmedAt
-      && (order.paymentStatus === 'HELD_IN_ESCROW' || order.paymentStatus === 'PROCESSING_PAYOUT');
+    const coordinatedDeliveryComplete =
+      order.fulfillmentMode === 'COORDINATED' &&
+      order.deliveryStatus === 'DELIVERED' &&
+      !!order.sellerDeliveredAt &&
+      !!order.buyerConfirmedAt &&
+      (order.paymentStatus === 'HELD_IN_ESCROW' || order.paymentStatus === 'PROCESSING_PAYOUT');
     if (order.paymentStatus !== 'RELEASED_TO_SELLER' && !coordinatedDeliveryComplete) {
       throw new BadRequestException('No puedes reseñar una orden antes de que el pago haya sido liberado al vendedor');
     }
@@ -67,7 +98,9 @@ export class ReviewsService {
     // que en vez de censurar-y-guardar simplemente rechazamos el comentario.
     const comment = dto.comment ? sanitizeText(dto.comment, 1000) : undefined;
     if (comment && isTextFlagged(comment)) {
-      throw new BadRequestException('El comentario contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)');
+      throw new BadRequestException(
+        'El comentario contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)',
+      );
     }
 
     // 4. Crear reseña
@@ -78,13 +111,13 @@ export class ReviewsService {
         sellerId: order.product.sellerId,
         rating: dto.rating,
         comment,
-      }
+      },
     });
 
     // 5. Notificar al vendedor
     const sellerUser = await this.prisma.sellerProfile.findUnique({
       where: { id: order.product.sellerId },
-      select: { userId: true }
+      select: { userId: true },
     });
 
     if (sellerUser) {
@@ -94,7 +127,7 @@ export class ReviewsService {
           '¡Has recibido una nueva reseña!',
           `El comprador calificó tu venta de ORD-${orderId} con ${dto.rating} estrellas.`,
           'ORDER',
-          `/orders/${orderId}`
+          `/orders/${orderId}`,
         );
       } catch (err) {
         // Notification failure shouldn't fail the review creation
@@ -118,7 +151,7 @@ export class ReviewsService {
 
     const take = Math.min(Math.max(limit || 20, 1), 50);
     const skip = Math.max(page - 1, 0) * take;
-    const where = { deletedAt: null, order: { productId } };
+    const where = { deletedAt: null, OR: [{ order: { productId } }, { chatSession: { productId } }] };
 
     const [items, summary] = await Promise.all([
       this.prisma.review.findMany({
@@ -193,20 +226,30 @@ export class ReviewsService {
     const buyerProfile = await this.prisma.buyerProfile.findUnique({ where: { userId } });
     if (!buyerProfile) throw new BadRequestException('Perfil de comprador no encontrado');
 
-    return this.prisma.review.findMany({
-      where: { buyerId: buyerProfile.id, deletedAt: null },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        order: {
-          select: {
-            id: true,
-            size: true,
-            product: { select: { id: true, title: true, imageUrls: true } },
+    return this.prisma.review
+      .findMany({
+        where: { buyerId: buyerProfile.id, deletedAt: null },
+        orderBy: { createdAt: 'desc' },
+        include: {
+          chatSession: { select: { product: { select: { id: true, title: true, imageUrls: true } } } },
+          order: {
+            select: {
+              id: true,
+              size: true,
+              product: { select: { id: true, title: true, imageUrls: true } },
+            },
           },
+          seller: { select: { id: true, storeName: true, logoUrl: true } },
         },
-        seller: { select: { id: true, storeName: true, logoUrl: true } },
-      },
-    }).then((rows) => rows.map(({ order, ...r }) => ({ ...r, product: order?.product ?? null, size: order?.size ?? null, seller: r.seller ?? null })));
+      })
+      .then((rows) =>
+        rows.map(({ order, chatSession, ...r }) => ({
+          ...r,
+          product: order?.product ?? chatSession?.product ?? null,
+          size: order?.size ?? null,
+          seller: r.seller ?? null,
+        })),
+      );
   }
 
   /**
@@ -235,7 +278,9 @@ export class ReviewsService {
     if (dto.comment !== undefined) {
       const comment = sanitizeText(dto.comment, 1000);
       if (comment && isTextFlagged(comment)) {
-        throw new BadRequestException('El comentario contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)');
+        throw new BadRequestException(
+          'El comentario contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)',
+        );
       }
       data.comment = comment || null;
     }
@@ -282,7 +327,9 @@ export class ReviewsService {
     const reply = sanitizeText(dto.reply, 1000);
     if (!reply) throw new BadRequestException('La respuesta no puede estar vacía');
     if (isTextFlagged(reply)) {
-      throw new BadRequestException('La respuesta contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)');
+      throw new BadRequestException(
+        'La respuesta contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)',
+      );
     }
 
     return this.prisma.review.update({

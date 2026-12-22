@@ -17,6 +17,7 @@ export const LIVE_TIMEZONE = 'America/La_Paz';
 const QUEUE = 'live-notifications';
 const MINUTE = 60_000;
 const DAY = 1440 * MINUTE;
+const ABANDONED_AFTER = 2 * DAY;
 const dateKey = (date: Date) => date.toISOString().slice(0, 10);
 const linkTo = (id: string) => `/lives/${id}`;
 const localDate = new Intl.DateTimeFormat('en-CA', { timeZone: LIVE_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -203,6 +204,20 @@ export class LiveProgrammingService {
     }
   }
 
+  /** Lives sin fecha que se prepararon y nunca se iniciaron. */
+  @Cron('30 10 * * * *')
+  async cancelAbandoned() {
+    const now = new Date();
+    const { count } = await this.prisma.live.updateMany({
+      where: {
+        status: 'SCHEDULED', scheduledAt: null, startedAt: null, scheduleId: null,
+        updatedAt: { lt: new Date(now.getTime() - ABANDONED_AFTER) },
+      },
+      data: { status: 'CANCELLED', endedAt: now, endedReason: 'El live no inició' },
+    });
+    if (count) this.logger.log(`Lives sin iniciar cancelados: ${count}`);
+  }
+
   async remind(userId: string, liveId: string, enabled: boolean) {
     const live = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "Live" WHERE "id" = ${liveId} FOR UPDATE`;
@@ -293,7 +308,14 @@ export class LiveProgrammingService {
         where: { id: liveId }, include: { seller: { select: { userId: true, storeName: true } } },
       });
       const [followers, reminders] = await Promise.all([
-        tx.storeFollow.findMany({ where: { sellerId: live.sellerId }, select: { userId: true } }),
+        tx.$queryRaw<{userId:string}[]>`
+          INSERT INTO "LiveFollowNotice" ("sellerId","userId","sentAt")
+          SELECT "sellerId","userId",NOW() FROM "StoreFollow"
+          WHERE "sellerId"=${live.sellerId} AND "notifyLives" AND "userId"<>${live.seller.userId}
+          ORDER BY "userId"
+          ON CONFLICT ("sellerId","userId") DO UPDATE SET "sentAt"=EXCLUDED."sentAt"
+          WHERE "LiveFollowNotice"."sentAt" <= EXCLUDED."sentAt" - INTERVAL '6 hours'
+          RETURNING "userId"`,
         tx.liveReminder.findMany({ where: { liveId }, select: { userId: true } }),
       ]);
       const users = [...new Set([...followers, ...reminders].map(({ userId }) => userId))].filter((id) => id !== live.seller.userId);

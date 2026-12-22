@@ -30,8 +30,8 @@ describe('enlaces para compartir', () => {
     const a = appleAppSiteAssociation({ IOS_APP_IDS: 'T1.bo.jota' } as any);
     expect(a.applinks.details[0]).toMatchObject({
       appID: 'T1.bo.jota',
-      paths: ['/p/*', '/t/*', '/l/*'],
-      components: [{ '/': '/p/*' }, { '/': '/t/*' }, { '/': '/l/*' }],
+      paths: ['/p/*', '/t/*', '/l/*', '/v/*'],
+      components: [{ '/': '/p/*' }, { '/': '/t/*' }, { '/': '/l/*' }, { '/': '/v/*' }],
     });
   });
 
@@ -55,7 +55,7 @@ describe('enlaces para compartir', () => {
     expect(escapeHtml(`a&b'`)).toBe('a&amp;b&#39;');
   });
 
-  it.each(['t', 'p', 'l'] as const)('abre la ruta /%s según la plataforma', (route) => {
+  it.each(['t', 'p', 'l', 'v'] as const)('abre la ruta /%s según la plataforma', (route) => {
     const html = renderSharePage({
       route,
       id: 'a/b?#',

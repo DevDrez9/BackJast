@@ -173,6 +173,13 @@ describe('AuthService', () => {
   });
 
   describe('forgotPassword', () => {
+    it('solo envía al correo registrado si coincide el celular normalizado', async()=>{
+      (usersService.findByEmail as jest.Mock).mockResolvedValue({id:'u1',email:'cuenta@mail.com',phone:'70000001'});
+      const wrong=await service.forgotPassword('cuenta@mail.com','70000002');
+      expect(notificationsService.enqueueEmail).not.toHaveBeenCalled();
+      expect(await service.forgotPassword('cuenta@mail.com','+591 70000001')).toEqual(wrong);
+      expect(notificationsService.enqueueEmail).toHaveBeenCalledWith('cuenta@mail.com',expect.any(String),expect.any(String),expect.any(String));
+    });
     it('should enqueue email and return success message', async () => {
       (usersService.findByEmail as jest.Mock).mockResolvedValue({ id: 'u1', email: 'test@test.com' });
       const res = await service.forgotPassword('test@test.com');

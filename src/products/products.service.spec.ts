@@ -111,6 +111,19 @@ describe('ProductsService', () => {
       });
     });
 
+    it('no permite vincular un negocio eliminado o ajeno', async () => {
+      (prismaService.sellerProfile.findUnique as jest.Mock).mockResolvedValue({
+        id: 'seller-id',
+        kycStatus: 'APPROVED',
+        accountNumber: '123',
+        plan: { activeProductsLimit: null },
+      });
+      await expect(
+        service.createProduct('user-id', { ...baseLocation, businessId: 'other' } as CreateProductDto),
+      ).rejects.toThrow('El negocio no pertenece a tu tienda');
+      expect(prismaService.product.create).not.toHaveBeenCalled();
+    });
+
     it('should fail if product limit reached', async () => {
       jest.spyOn(prismaService.sellerProfile, 'findUnique').mockResolvedValue({ 
         id: 'seller-id', kycStatus: 'APPROVED', accountNumber: '123', 
@@ -543,6 +556,16 @@ describe('ProductsService', () => {
   });
 
   describe('B3/B4: tarjeta liviana del listado', () => {
+    it('filtra por tienda y negocio y devuelve su resumen', async () => {
+      const business = { id: 'b', name: 'Moda', icon: 'shirt', color: 'pink', logoUrl: null };
+      (prismaService.product.findMany as jest.Mock).mockResolvedValue([{ ...row(), business }]);
+      (prismaService.product.count as jest.Mock).mockResolvedValue(1);
+      const res = await service.searchProducts({ sellerId: 's1', businessId: 'b' });
+      expect(prismaService.product.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ sellerId: 's1', businessId: 'b' }) }),
+      );
+      expect(res.data[0]).toMatchObject({ business });
+    });
     it('trae solo lo de la tarjeta, la oferta calculada y la calificación de la tienda', async () => {
       (prismaService as any).review.groupBy.mockResolvedValue([{ sellerId: 's1', _avg: { rating: 4.6 }, _count: { _all: 10 } }]);
       jest.spyOn(prismaService, '$transaction').mockResolvedValue([1, [row()]] as any);
@@ -551,6 +574,7 @@ describe('ProductsService', () => {
       const card: any = res.data[0];
 
       expect(card).toEqual({
+        business:null,
         audience: null,
         id: 'p1',
         title: 'Falda plisada negro',

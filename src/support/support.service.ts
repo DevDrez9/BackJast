@@ -72,7 +72,7 @@ export class SupportService {
     if (!dto.relatedEntityId) throw new BadRequestException('relatedEntityId es obligatorio');
     const relatedEntityId = dto.relatedEntityId;
 
-    const isReport = dto.entityType === 'USER' || dto.entityType === 'PRODUCT' || dto.entityType === 'LIVE';
+    const isReport = dto.entityType === 'USER' || dto.entityType === 'PRODUCT' || dto.entityType === 'LIVE' || dto.entityType === 'VIDEO';
     let coordinatedTicket: Awaited<ReturnType<PrismaService['supportTicket']['create']>> | undefined;
 
     // Si el ticket es sobre una orden, verificar permisos y duplicados
@@ -215,6 +215,9 @@ export class SupportService {
           if (entityType === 'PRODUCT' && !await tx.product.findUnique({ where, select })) {
             throw new NotFoundException('Producto no encontrado');
           }
+          if (entityType === 'VIDEO' && !await tx.storeVideo.findFirst({ where: { ...where, status: 'READY', expiresAt: { gt: new Date() } }, select })) {
+            throw new NotFoundException('Video no encontrado');
+          }
           if (entityType === 'LIVE' && !await tx.live.findUnique({ where: { id: relatedEntityId }, select })) {
             throw new NotFoundException('Live no encontrado');
           }
@@ -343,7 +346,7 @@ export class SupportService {
   /** Datos de la entidad de cada ticket para listar disputas sin una petición por ticket. */
   private async attachRelated<T extends { entityType: string; relatedEntityId: string }>(tickets: T[]) {
     const ids = (type: string) => tickets.filter((t) => t.entityType === type).map((t) => t.relatedEntityId);
-    const [orders, intents, reviews, creators, products, lives] = await Promise.all([
+    const [orders, intents, reviews, creators, products, videos, lives] = await Promise.all([
       this.prisma.orderTicket.findMany({
             where: { id: { in: ids('ORDER') } },
             select: {
@@ -369,6 +372,7 @@ export class SupportService {
               rating: true,
               seller: { select: { id: true, storeName: true } },
               buyer: { select: { user: { select: { email: true } } } },
+              chatSession:{select:{product:{select:{title:true}}}},
               order: { select: { totalAmount: true, product: { select: { title: true } } } },
             },
           }),
@@ -379,6 +383,10 @@ export class SupportService {
       ids('PRODUCT').length ? this.prisma.product.findMany({
         where: { id: { in: ids('PRODUCT') } },
         select: { id: true, title: true },
+      }) : [],
+      ids('VIDEO').length ? this.prisma.storeVideo.findMany({
+        where: { id: { in: ids('VIDEO') } },
+        select: { id: true, caption: true, sellerId: true, seller: { select: { storeName: true } } },
       }) : [],
       ids('LIVE').length ? this.prisma.live.findMany({
         where: { id: { in: ids('LIVE') } },
@@ -395,7 +403,10 @@ export class SupportService {
         if (i) related = { sellerId: i.seller?.id ?? null, storeName: i.seller?.storeName ?? null, amount: i.totalAmount, buyerEmail: i.buyer?.user.email ?? i.seller?.user.email ?? null, title: null };
       } else if (t.entityType === 'REVIEW') {
         const r = reviews.find((x) => x.id === t.relatedEntityId);
-        if (r) related = { sellerId: r.seller.id, storeName: r.seller.storeName, amount: r.order.totalAmount, buyerEmail: r.buyer.user.email, title: r.order.product.title };
+        if (r) related = { sellerId: r.seller.id, storeName: r.seller.storeName, amount: r.order?.totalAmount??null, buyerEmail: r.buyer.user.email, title: r.order?.product.title??r.chatSession?.product.title??null };
+      } else if (t.entityType === 'VIDEO') {
+        const v = [...videos].find((x) => x.id === t.relatedEntityId);
+        if (v) related = { sellerId: v.sellerId, storeName: v.seller.storeName, amount: null, buyerEmail: null, title: v.caption };
       } else if (t.entityType === 'PRODUCT' || t.entityType === 'LIVE') {
         const entity = (t.entityType === 'PRODUCT' ? products : lives).find((x) => x.id === t.relatedEntityId);
         if (entity) related = { sellerId: null, storeName: null, amount: null, buyerEmail: null, title: entity.title };

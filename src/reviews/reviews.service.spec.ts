@@ -190,10 +190,10 @@ describe('ReviewsService', () => {
       const result = await service.getProductReviews('prod1', 1, 20);
 
       expect(prisma.review.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { deletedAt: null, order: { productId: 'prod1' } } }),
+        expect.objectContaining({ where: { deletedAt: null, OR:[{order:{productId:'prod1'}},{chatSession:{productId:'prod1'}}] } }),
       );
       expect(prisma.review.aggregate).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { deletedAt: null, order: { productId: 'prod1' } } }),
+        expect.objectContaining({ where: { deletedAt: null, OR:[{order:{productId:'prod1'}},{chatSession:{productId:'prod1'}}] } }),
       );
       expect(result).toEqual(
         expect.objectContaining({

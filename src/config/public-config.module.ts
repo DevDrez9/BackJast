@@ -18,6 +18,7 @@ export class PublicConfigController {
     schema: {
       type: 'object',
       properties: {
+        supportWhatsapp: {type:'string',nullable:true},
         marketplaceDirectBuy: { type: 'boolean', default: false },
         deliveryEnabled: { type: 'boolean' },
         paymentsEnabled: { type: 'boolean', default: false },
@@ -51,6 +52,7 @@ export class PublicConfigController {
     ]);
     const configuredTtl = ttl && typeof ttl === 'object' && !Array.isArray(ttl) ? ttl : {};
     return {
+      supportWhatsapp: process.env.SUPPORT_WHATSAPP?.trim() || null,
       marketplaceDirectBuy: directBuy === true,
       deliveryEnabled: isDeliveryEnabled(),
       paymentsEnabled: isPaymentsEnabled(),

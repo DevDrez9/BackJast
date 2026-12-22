@@ -329,7 +329,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     return result.message;
   }
 
-  private async publishMessage(
+  async publishMessage(
     chatSessionId: string,
     { message: savedMessage, recipientUserId, sellerId, participant }: Pick<
       Awaited<ReturnType<ChatService['saveMessage']>>, 'message' | 'recipientUserId' | 'sellerId' | 'participant'

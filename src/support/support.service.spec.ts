@@ -16,6 +16,18 @@ describe('SupportService', () => {
   let payments: any;
   let reviews: any;
 
+  it('valida el video y evita reportes abiertos duplicados', async () => {
+    prisma.$transaction.mockImplementation(fn => fn(prisma));
+    prisma.storeVideo = { findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValue({ id: 'v' }) };
+    const report = () => service.createTicket({ entityType: 'VIDEO', relatedEntityId: 'v', reason: 'SPAM' }, 'u');
+    await expect(report()).rejects.toThrow(NotFoundException);
+    prisma.supportTicket.create.mockResolvedValue({ id: 'ticket' });
+    await expect(report()).resolves.toEqual({ id: 'ticket' });
+    prisma.supportTicket.findFirst.mockResolvedValue({ id: 'ticket' });
+    await expect(report()).rejects.toThrow(BadRequestException);
+    expect(prisma.supportTicket.create).toHaveBeenCalledTimes(1);
+  });
+
   beforeEach(async () => {
     prisma = {
       supportTicket: {

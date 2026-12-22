@@ -35,10 +35,12 @@ it('expone el top del live solo al dueño y al administrador', async () => {
   );
   await expect(service.detail('live')).resolves.not.toHaveProperty('topLikers');
 
-  prisma.user.findMany.mockResolvedValue([{ id: 'viewer', sellerProfile: { logoUrl: 'logo', deletedAt: null } }]);
+  prisma.user.findMany.mockResolvedValue([{ id: 'viewer', displayName:'Andrea', sellerProfile: { logoUrl: 'logo', deletedAt: null } }]);
   await expect(service.detail('live', 'owner')).resolves.toMatchObject({
-    topLikers: [{ ...liker, avatarUrl: null }],
+    topLikers: [{ ...liker, name:'Andrea', avatarUrl: null }],
   });
+  prisma.live.findUnique.mockResolvedValue({...live,seller:{userId:'owner',storeName:'Moda',logoUrl:'logo'},topLikers:[{...liker,userId:'owner'}]});
+  await expect(service.detail('live','owner')).resolves.toMatchObject({topLikers:[{name:'Moda',avatarUrl:'logo'}]});
   prisma.live.findUnique.mockResolvedValue({ ...live, topLikers: null });
   await expect(service.detail('live', 'owner')).resolves.toMatchObject({
     topLikers: [],

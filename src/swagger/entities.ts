@@ -500,7 +500,8 @@ export class ReviewEntity {
   @ApiProperty({ type: String, nullable: true, example: 'Excelente producto y atención' }) comment: string | null;
   @ApiProperty({ type: String, nullable: true, example: null }) sellerReply: string | null;
   @ApiProperty({ type: String, format: 'date-time', nullable: true, example: null }) sellerRepliedAt: string | null;
-  @ApiProperty({ example: UUID }) orderId: string;
+  @ApiProperty({ type:String,nullable:true }) orderId: string|null;
+  @ApiProperty({ type:String,nullable:true }) chatSessionId: string|null;
   @ApiProperty({ example: UUID }) buyerId: string;
   @ApiProperty({ example: UUID }) sellerId: string;
   @ApiProperty({ example: DATE }) createdAt: string;

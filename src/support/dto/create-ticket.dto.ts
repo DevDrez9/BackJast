@@ -4,7 +4,7 @@ import { SupportEntityType } from '@prisma/client';
 import { ApiProperty } from '@nestjs/swagger';
 
 export const REPORT_REASONS = ['SPAM', 'CONTENIDO_INAPROPIADO', 'FRAUDE', 'ACOSO', 'OTRO'] as const;
-const CREATE_TICKET_TYPES = ['ORDER', 'REVIEW', 'GENERAL', 'USER', 'PRODUCT', 'LIVE'];
+const CREATE_TICKET_TYPES = ['ORDER', 'REVIEW', 'GENERAL', 'USER', 'PRODUCT', 'LIVE', 'VIDEO'];
 
 export const SUPPORT_TOPICS = ['ACCOUNT', 'PAYOUT', 'RIDER', 'OTHER'] as const;
 export type SupportTopicValue = (typeof SUPPORT_TOPICS)[number];
@@ -39,7 +39,7 @@ export class CreateTicketDto {
   @IsIn(SUPPORT_TOPICS as unknown as string[], { message: 'topic debe ser ACCOUNT, PAYOUT, RIDER u OTHER' })
   topic?: SupportTopicValue;
 
-  @ApiProperty({ example: 'SPAM: Publica enlaces engañosos', description: 'Para USER, PRODUCT y LIVE, usa SPAM, CONTENIDO_INAPROPIADO, FRAUDE, ACOSO u OTRO. Puedes añadir texto después de dos puntos.' })
+  @ApiProperty({ example: 'SPAM: Publica enlaces engañosos', description: 'Para USER, PRODUCT, LIVE y VIDEO, usa SPAM, CONTENIDO_INAPROPIADO, FRAUDE, ACOSO u OTRO. Puedes añadir texto después de dos puntos.' })
   @IsString()
   @IsNotEmpty()
   @MaxLength(5000)

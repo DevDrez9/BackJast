@@ -9,6 +9,7 @@ function setup(id: string, photo: string | null, logo: string | null) {
   const findUnique = jest.fn().mockResolvedValue(seller);
   const prisma = {
     live: { findUnique: jest.fn().mockResolvedValue(live) },
+    liveViewer:{upsert:jest.fn()},
     sellerProfile: { findUnique },
     user: { findUnique: jest.fn().mockResolvedValue({ id, displayName: 'Ana', profilePictureUrl: photo }) },
   };

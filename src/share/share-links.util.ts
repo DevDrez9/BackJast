@@ -18,6 +18,7 @@ export interface ShareConfig {
   enabled: boolean;
   baseUrl: string | null;
   productUrlTemplate: string | null;
+  videoUrlTemplate: string | null;
   storeUrlTemplate: string | null;
   androidPackage: string;
   androidStoreUrl: string;
@@ -39,6 +40,7 @@ export function shareConfig(env: NodeJS.ProcessEnv = process.env): ShareConfig {
     enabled,
     baseUrl: enabled ? base : null,
     productUrlTemplate: enabled ? `${base}/p/{productId}` : null,
+    videoUrlTemplate: enabled ? base + '/v/{videoId}' : null,
     storeUrlTemplate: enabled ? `${base}/t/{sellerId}` : null,
     androidPackage,
     androidStoreUrl: env.ANDROID_STORE_URL?.trim() ||
@@ -67,7 +69,7 @@ export function appleAppSiteAssociation(env: NodeJS.ProcessEnv = process.env) {
   return {
     applinks: {
       apps: [],
-      details: ids.map((appID) => ({ appID, appIDs: [appID], paths: ['/p/*', '/t/*', '/l/*'], components: [{ '/': '/p/*' }, { '/': '/t/*' }, { '/': '/l/*' }] })),
+      details: ids.map((appID) => ({ appID, appIDs: [appID], paths: ['/p/*', '/t/*', '/l/*', '/v/*'], components: [{ '/': '/p/*' }, { '/': '/t/*' }, { '/': '/l/*' }, { '/': '/v/*' }] })),
     },
   };
 }
@@ -101,7 +103,7 @@ ${enabled ? `<div class="botones-tienda">
 }
 
 export interface SharePageInput {
-  route: 'p' | 't' | 'l';
+  route: 'p' | 't' | 'l' | 'v';
   id: string;
   title: string;
   description: string;

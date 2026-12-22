@@ -29,6 +29,17 @@ describe('página de live compartido', () => {
     jest.restoreAllMocks();
   });
 
+  it('sirve el enlace del video vigente y oculta el vencido', async () => {
+    const page = new ShareController({ storeVideo: { findFirst } } as unknown as PrismaService);
+    findFirst.mockResolvedValueOnce({ ...live, caption: 'Nuevo', posterUrl: live.coverUrl }).mockResolvedValueOnce(null);
+    await page.videoPage('abc', res as unknown as Response);
+    expect(res.send.mock.calls[0][0]).toContain('jast://open/v/abc');
+    expect(res.send.mock.calls[0][0]).toContain(live.coverUrl);
+    await page.videoPage('abc', res as unknown as Response);
+    expect(res.status).toHaveBeenLastCalledWith(404);
+    expect(res.send.mock.calls[1][0]).not.toContain(live.coverUrl);
+  });
+
   it.each([
     ['LIVE', 'En vivo ahora'],
     ['SCHEDULED', 'Programado para'],

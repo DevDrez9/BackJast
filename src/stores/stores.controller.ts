@@ -1,3 +1,4 @@
+import {BusinessRecordDto,MapResponseDto,WallResponseDto,BusinessDto,EditBusinessDto,BusinessOrderDto,FollowPreferenceDto,WallDto,BoundsDto} from './community.dto';
 import { LiveWordsDto } from './dto/live-words.dto';
 import { FollowersQueryDto, FollowersResponseDto } from './dto/followers.dto';
 import { Controller, Get, Post, Header, Patch, Put, Delete, Body, Param, UseGuards, UseInterceptors, Query, Optional, ParseUUIDPipe, BadRequestException, HttpCode } from '@nestjs/common';
@@ -46,10 +47,71 @@ export class StoresController {
     @Optional() private readonly lives?: LivesService,
   ) {}
 
+  @Get('me/businesses')
+  @ApiOkResponse({ type: [BusinessRecordDto] })
+  businesses(@CurrentUser() user: { userId: string }) {
+    return this.storesService.businesses(user.userId);
+  }
+
+  @Post('me/businesses')
+  @ApiCreatedResponse({ type: BusinessRecordDto })
+  createBusiness(@CurrentUser() user: { userId: string }, @Body() data: BusinessDto) {
+    return this.storesService.businesses(user.userId, { create: data });
+  }
+
+  @Patch('me/businesses/:id')
+  @ApiOkResponse({ type: BusinessRecordDto })
+  editBusiness(@CurrentUser() user: { userId: string }, @Param('id') id: string, @Body() data: EditBusinessDto) {
+    return this.storesService.businesses(user.userId, { id, data });
+  }
+
+  @Delete('me/businesses/:id')
+  @ApiOkResponse({ schema: { type: 'object', properties: { deleted: { type: 'boolean' } } } })
+  deleteBusiness(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
+    return this.storesService.businesses(user.userId, { id });
+  }
+
+  @Put('me/businesses/order')
+  @ApiOkResponse({ type: [BusinessRecordDto] })
+  orderBusinesses(@CurrentUser() user: { userId: string }, @Body() data: BusinessOrderDto) {
+    return this.storesService.businesses(user.userId, { ids: data.ids });
+  }
+
+  @Patch(':sellerId/follow')
+  @Roles()
+  @ApiOkResponse({ type: FollowPreferenceDto })
+  preference(
+    @CurrentUser() user: { userId: string },
+    @Param('sellerId') sellerId: string,
+    @Body() data: FollowPreferenceDto,
+  ) {
+    return this.storesService.preference(user.userId, sellerId, data.notifyLives);
+  }
+
+  @Get('wall')
+  @Public()
+  @Roles()
+  @ApiOkResponse({ type: WallResponseDto })
+  wall(@Query() query: WallDto) {
+    return this.storesService.wall(query);
+  }
+
+  @Get('map')
+  @Public()
+  @Roles()
+  @ApiOkResponse({ type: MapResponseDto })
+  map(@Query() query: BoundsDto) {
+    return this.storesService.map(query);
+  }
+
   @Get('me/followers')
   @Header('Cache-Control', 'no-store')
-  @ApiEndpoint({ summary: 'Seguidores de mi tienda, más recientes primero', auth: ['SELLER'], validation: true,
-    errors: { 400: 'Cursor inválido', 404: 'Perfil de vendedor no encontrado' } })
+  @ApiEndpoint({
+    summary: 'Seguidores de mi tienda, más recientes primero',
+    auth: ['SELLER'],
+    validation: true,
+    errors: { 400: 'Cursor inválido', 404: 'Perfil de vendedor no encontrado' },
+  })
   @ApiOkResponse({ type: FollowersResponseDto })
   followers(@CurrentUser() user: { userId: string }, @Query() query: FollowersQueryDto) {
     return this.storesService.followers(user.userId, query);
@@ -88,7 +150,10 @@ export class StoresController {
       '**Beneficio de suscripción:** solo para planes con `hasEarningsReport` (ver `benefits` en GET /plans). Sin el beneficio responde 403.',
     auth: ['SELLER'],
     validation: true,
-    errors: { 400: ['Rango de fechas inválido', 'El rango máximo es de 366 días'], 403: [MSG_EARNINGS_OWNER_ONLY, MSG_EARNINGS_REPORT_BENEFIT] },
+    errors: {
+      400: ['Rango de fechas inválido', 'El rango máximo es de 366 días'],
+      403: [MSG_EARNINGS_OWNER_ONLY, MSG_EARNINGS_REPORT_BENEFIT],
+    },
   })
   @ApiOkResponse({ type: EarningsResponseDto })
   getEarnings(@CurrentUser() user: any, @Query() query: EarningsQueryDto) {
@@ -114,7 +179,8 @@ export class StoresController {
   @Public()
   @ApiEndpoint({
     summary: 'Buscar tiendas por nombre en toda Bolivia',
-    description: 'Todas las palabras deben aparecer en el nombre, sin distinguir mayúsculas. Primero aparecen los nombres que empiezan por el texto buscado.',
+    description:
+      'Todas las palabras deben aparecer en el nombre, sin distinguir mayúsculas. Primero aparecen los nombres que empiezan por el texto buscado.',
     validation: true,
   })
   @ApiOkResponse({ type: SearchStoresResponseDto })
@@ -125,16 +191,14 @@ export class StoresController {
   @Patch('bank-details')
   @ApiEndpoint({
     summary: 'Configurar / actualizar mi cuenta bancaria',
-    description: 'Los 3 datos sensibles se guardan cifrados. Es requisito para publicar productos y para recibir los payouts.',
+    description:
+      'Los 3 datos sensibles se guardan cifrados. Es requisito para publicar productos y para recibir los payouts.',
     auth: ['SELLER'],
     validation: true,
     errors: { 404: 'Perfil de vendedor no encontrado' },
   })
   @ApiOkResponse({ type: BankDetailsUpdatedDto })
-  updateBankDetails(
-    @CurrentUser() user: any,
-    @Body() dto: UpdateBankDetailsDto,
-  ) {
+  updateBankDetails(@CurrentUser() user: any, @Body() dto: UpdateBankDetailsDto) {
     return this.storesService.updateBankDetails(user.userId, dto);
   }
 
@@ -156,7 +220,8 @@ export class StoresController {
   @Public()
   @ApiEndpoint({
     summary: 'Planes de suscripción disponibles (alias de GET /plans)',
-    description: 'Cada plan con sus `options` activas (NONE / MONTHLY / ANNUAL: precio y comisión). Para suscribirse: `POST /stores/me/subscription`. Cacheado 5 min.',
+    description:
+      'Cada plan con sus `options` activas (NONE / MONTHLY / ANNUAL: precio y comisión). Para suscribirse: `POST /stores/me/subscription`. Cacheado 5 min.',
   })
   @ApiOkResponse({ type: [PublicSubscriptionPlanDto] })
   getSubscriptionPlans() {
@@ -164,7 +229,11 @@ export class StoresController {
   }
 
   @Get('me/payment-qr')
-  @ApiEndpoint({ summary: 'Consultar el QR de cobro de mi tienda', auth: ['SELLER'], errors: { 404: 'Perfil de vendedor no encontrado' } })
+  @ApiEndpoint({
+    summary: 'Consultar el QR de cobro de mi tienda',
+    auth: ['SELLER'],
+    errors: { 404: 'Perfil de vendedor no encontrado' },
+  })
   @ApiOkResponse({ type: PaymentQrDto })
   getPaymentQr(@CurrentUser() user: { userId: string }) {
     return this.storesService.getPaymentQr(user.userId);
@@ -185,7 +254,11 @@ export class StoresController {
 
   @Delete('me/payment-qr')
   @HttpCode(204)
-  @ApiEndpoint({ summary: 'Quitar el QR de cobro de mi tienda', auth: ['SELLER'], errors: { 404: 'Perfil de vendedor no encontrado' } })
+  @ApiEndpoint({
+    summary: 'Quitar el QR de cobro de mi tienda',
+    auth: ['SELLER'],
+    errors: { 404: 'Perfil de vendedor no encontrado' },
+  })
   @ApiNoContentResponse()
   async deletePaymentQr(@CurrentUser() user: { userId: string }) {
     await this.storesService.deletePaymentQr(user.userId);
@@ -232,7 +305,11 @@ export class StoresController {
   @Get(':sellerId/lives')
   @Public()
   @UseGuards(OptionalJwtAuthGuard)
-  storeLives(@Param('sellerId', ParseUUIDPipe) sellerId: string, @Query() query: ListLivesQueryDto, @CurrentUser() user?: { userId: string }) {
+  storeLives(
+    @Param('sellerId', ParseUUIDPipe) sellerId: string,
+    @Query() query: ListLivesQueryDto,
+    @CurrentUser() user?: { userId: string },
+  ) {
     if (query.status === 'ENDED') throw new BadRequestException('Usa status=SCHEDULED o status=LIVE');
     return this.lives!.list({ ...query, sellerId }, { userId: user?.userId });
   }
@@ -307,7 +384,7 @@ export class StoresController {
     errors: { 404: 'Tienda no encontrada' },
   })
   @ApiOkResponse({ type: PublicStoreDto })
-  getPublicStore(@Param('sellerId') sellerId: string, @CurrentUser() user?: { roles: Role[] }) {
-    return this.storesService.getPublicStore(sellerId, user?.roles?.includes(Role.ADMIN));
+  getPublicStore(@Param('sellerId') sellerId: string, @CurrentUser() user?: { roles: Role[]; userId: string }) {
+    return this.storesService.getPublicStore(sellerId, user?.roles?.includes(Role.ADMIN), user?.userId);
   }
 }

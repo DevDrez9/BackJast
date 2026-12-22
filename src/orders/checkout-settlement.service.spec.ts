@@ -3,7 +3,7 @@ import { CheckoutSettlementService } from './checkout-settlement.service';
 describe('Liquidación de una compra coordinada', () => {
   const order = {
     id: 'order', buyerId: 'buyer', productId: 'product', quantity: 1, fulfillmentMode: 'COORDINATED',
-    product: { sellerId: 'seller', title: 'Polera', seller: { userId: 'seller-user' } },
+    product: { sellerId: 'seller', title: 'Polera', seller: { userId: 'seller-user',storeName:'Moda' } },
   };
 
   it.each([0, 1, 2])('abre el chat sin sustituir otro pedido activo (vínculos actualizados: %i)', async (count) => {
@@ -47,7 +47,7 @@ describe('Liquidación de una compra coordinada', () => {
       chatSessionId: count ? 'chat' : 'dedicated', kind: 'SYSTEM', content: expect.stringContaining('Pago recibido.'), meta: { orderId: 'order' },
     }) });
     for (const userId of ['buyer-user', 'seller-user']) {
-      expect(notifications.createNotification).toHaveBeenCalledWith(userId, 'Pago recibido', expect.any(String), 'ORDER', count ? '/chat/chat' : '/chat/dedicated');
+      expect(notifications.createNotification).toHaveBeenCalledWith(userId, userId==='buyer-user'?'Compra realizada':'Pago recibido', userId==='buyer-user'?expect.stringContaining('Polera en Moda'):expect.any(String), 'ORDER', count ? '/chat/chat' : '/chat/dedicated');
     }
   });
   it('liquida la tarjeta en su chat con un único mensaje de pago', async () => {

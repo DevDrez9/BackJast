@@ -12,7 +12,7 @@ import { positiveIntegerEnv } from '../common/config/positive-integer-env';
  * accidente al hacer `include: { product: true }`.
  */
 export const GLOBAL_OMIT = {
-  sellerProfile: { liveBlockedWords: true },
+  sellerProfile: { liveBlockedWords: true, publicLat: true, publicLng: true, publicAddress: true },
   chatSession: { buyerArchivedAt: true, sellerArchivedAt: true },
   product: { costPrice: true },
   orderTicket: { unitCost: true, costAmount: true, sourceSaleOfferId: true },

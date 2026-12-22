@@ -1,3 +1,4 @@
+import type { ParticipantDto } from './dto/participant.dto';
 import { avatarSelect, viewerAvatar } from './live-avatar';
 import { assertStoreVisible, assertPublicStoreVisible, sellingStoresWhere } from '../plans/store-availability';
 import { assertProductPrices } from '../products/max-price.util';
@@ -47,7 +48,7 @@ const LIVE_FEED_CANDIDATE_LIMIT = 500;
 const SELLER_SELECT = { id: true, storeName: true, logoUrl: true, bannerUrl: true, followersCount: true, userId: true, department: true, city: true } as const;
 const PUBLIC_SELLER = { deletedAt: null, user: { status: 'ACTIVE' as const } };
 
-const LIVE_LIST_INCLUDE = {
+export const LIVE_LIST_INCLUDE = {
   seller: { select: SELLER_SELECT },
   category: { select: { id: true, name: true } },
   _count: { select: { products: { where: { isActive: true } } } },
@@ -101,7 +102,10 @@ export class LivesService {
   // ------------------------------------------------------------------ helpers
 
   private async sellerOf(userId: string) {
-    const seller = await this.prisma.sellerProfile.findUnique({ where: { userId }, select: { id: true, storeName: true, logoUrl: true, liveBlockedWords: true, deletedAt: true, followersCount: true } });
+    const seller = await this.prisma.sellerProfile.findUnique({
+      where: { userId },
+      select: { id: true, storeName: true, logoUrl: true, liveBlockedWords: true, deletedAt: true, followersCount: true },
+    });
     if (!seller || seller.deletedAt) throw new ForbiddenException('Necesitas una tienda para hacer lives');
     return seller;
   }
@@ -114,7 +118,7 @@ export class LivesService {
     return { seller, live };
   }
 
-  private listView(l: LiveListRow, flags?: { following: Set<string>; reminded: Set<string> }) {
+  listView(l: LiveListRow, flags?: { following: Set<string>; reminded: Set<string> }) {
     return {
       id: l.id,
       title: l.title,
@@ -132,17 +136,33 @@ export class LivesService {
       replayUrl: l.replayUrl,
       scheduleId: l.scheduleId,
       ...(flags ? { isFollowing: flags.following.has(l.sellerId), isReminded: flags.reminded.has(l.id) } : {}),
-      store: { id: l.seller.id, storeName: l.seller.storeName, logoUrl: l.seller.logoUrl, bannerUrl: l.seller.bannerUrl, followersCount: l.seller.followersCount, city: l.seller.city },
+      store: {
+        id: l.seller.id,
+        storeName: l.seller.storeName,
+        logoUrl: l.seller.logoUrl,
+        bannerUrl: l.seller.bannerUrl,
+        followersCount: l.seller.followersCount,
+        city: l.seller.city,
+      },
     };
   }
 
   private async flags(rows: LiveListRow[], userId?: string | null) {
     if (!userId) return undefined;
     const [following, reminders] = await Promise.all([
-      this.prisma.storeFollow.findMany({ where: { userId, sellerId: { in: [...new Set(rows.map((row) => row.sellerId))] } }, select: { sellerId: true } }),
-      this.prisma.liveReminder.findMany({ where: { userId, liveId: { in: rows.map((row) => row.id) } }, select: { liveId: true } }),
+      this.prisma.storeFollow.findMany({
+        where: { userId, sellerId: { in: [...new Set(rows.map((row) => row.sellerId))] } },
+        select: { sellerId: true },
+      }),
+      this.prisma.liveReminder.findMany({
+        where: { userId, liveId: { in: rows.map((row) => row.id) } },
+        select: { liveId: true },
+      }),
     ]);
-    return { following: new Set(following.map(({ sellerId }) => sellerId)), reminded: new Set(reminders.map(({ liveId }) => liveId)) };
+    return {
+      following: new Set(following.map(({ sellerId }) => sellerId)),
+      reminded: new Set(reminders.map(({ liveId }) => liveId)),
+    };
   }
 
   /** Precio que se cobra ahora: el del live solo mientras está EN VIVO. */
@@ -188,9 +208,15 @@ export class LivesService {
   async create(userId: string, dto: CreateLiveDto) {
     const seller = await this.sellerOf(userId);
     await assertLiveEligibility(this.prisma, seller.id, seller.followersCount);
-    const open = await this.prisma.live.count({ where: { sellerId: seller.id, status: LiveStatus.SCHEDULED } });
-    if (open >= MAX_SCHEDULED_LIVES) throw new BadRequestException(`Tienes ${open} lives programados. Cancela alguno antes de crear otro.`);
-    if (dto.scheduledAt && new Date(dto.scheduledAt).getTime() < Date.now() - 5 * 60_000) throw new BadRequestException('La fecha programada ya pasó');
+    // Solo cuentan los que tienen fecha: preparar un live «para ahora» y no
+    // iniciarlo no debe impedir transmitir (esos los limpia cancelAbandoned).
+    const open = await this.prisma.live.count({
+      where: { sellerId: seller.id, status: LiveStatus.SCHEDULED, scheduledAt: { not: null } },
+    });
+    if (dto.scheduledAt && open >= MAX_SCHEDULED_LIVES)
+      throw new BadRequestException(`Tienes ${open} lives programados. Cancela alguno antes de crear otro.`);
+    if (dto.scheduledAt && new Date(dto.scheduledAt).getTime() < Date.now() - 5 * 60_000)
+      throw new BadRequestException('La fecha programada ya pasó');
     const productIds = [...new Set(dto.productIds ?? [])];
     await this.assertProducts(seller.id, productIds);
     const live = await this.prisma.live.create({
@@ -210,7 +236,8 @@ export class LivesService {
 
   async update(userId: string, liveId: string, dto: UpdateLiveDto) {
     const { seller, live } = await this.ownLive(userId, liveId);
-    if (live.status === LiveStatus.ENDED || live.status === LiveStatus.CANCELLED) throw new BadRequestException(MSG_LIVE_CLOSED);
+    if (live.status === LiveStatus.ENDED || live.status === LiveStatus.CANCELLED)
+      throw new BadRequestException(MSG_LIVE_CLOSED);
     const data = {
       ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
       ...(dto.description !== undefined ? { description: dto.description?.trim() || null } : {}),
@@ -227,7 +254,8 @@ export class LivesService {
         if (current?.status !== LiveStatus.SCHEDULED) throw new BadRequestException('El live debe estar programado');
         const changed = scheduledAt?.getTime() !== current.scheduledAt?.getTime();
         await tx.live.update({ where: { id: liveId }, data: { ...data, scheduledAt } });
-        if (changed) await tx.liveReminder.updateMany({ where: { liveId, notifiedAt: { not: null } }, data: { notifiedAt: null } });
+        if (changed)
+          await tx.liveReminder.updateMany({ where: { liveId, notifiedAt: { not: null } }, data: { notifiedAt: null } });
         return changed;
       });
       if (changed) await this.programming?.queueReminder(liveId, scheduledAt, true);
@@ -240,17 +268,25 @@ export class LivesService {
   /** Reemplaza el catálogo del live. Mientras está EN VIVO los espectadores lo ven al instante. */
   async setCatalog(userId: string, liveId: string, dto: SetLiveCatalogDto) {
     const { seller, live } = await this.ownLive(userId, liveId);
-    if (live.status === LiveStatus.ENDED || live.status === LiveStatus.CANCELLED) throw new BadRequestException(MSG_LIVE_CLOSED);
+    if (live.status === LiveStatus.ENDED || live.status === LiveStatus.CANCELLED)
+      throw new BadRequestException(MSG_LIVE_CLOSED);
     const ids = dto.items.map((i) => i.productId);
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Hay productos repetidos en el catálogo');
     const products = await this.assertProducts(seller.id, ids);
-    await assertProductPrices(this.prisma, dto.items.map((item) => item.livePrice));
+    await assertProductPrices(
+      this.prisma,
+      dto.items.map((item) => item.livePrice),
+    );
     const priceOf = new Map(products.map((p) => [p.id, new Prisma.Decimal(p.price)]));
     for (const i of dto.items) {
-      if (i.livePrice != null && !new Prisma.Decimal(i.livePrice).lt(priceOf.get(i.productId)!)) throw new BadRequestException(MSG_LIVE_PRICE_HIGHER);
+      if (i.livePrice != null && !new Prisma.Decimal(i.livePrice).lt(priceOf.get(i.productId)!))
+        throw new BadRequestException(MSG_LIVE_PRICE_HIGHER);
     }
     await this.prisma.$transaction([
-      this.prisma.liveProduct.updateMany({ where: { liveId, productId: { notIn: ids } }, data: { isActive: false, pinnedAt: null } }),
+      this.prisma.liveProduct.updateMany({
+        where: { liveId, productId: { notIn: ids } },
+        data: { isActive: false, pinnedAt: null },
+      }),
       ...dto.items.map((i, idx) =>
         this.prisma.liveProduct.upsert({
           where: { liveId_productId: { liveId, productId: i.productId } },
@@ -260,7 +296,8 @@ export class LivesService {
       ),
     ]);
     const view = await this.detail(liveId, userId);
-    if (live.status === LiveStatus.LIVE) await this.client.pushEvent(live.roomId, 'catalog.updated', { liveId, products: view.products });
+    if (live.status === LiveStatus.LIVE)
+      await this.client.pushEvent(live.roomId, 'catalog.updated', { liveId, products: view.products });
     return view;
   }
 
@@ -274,7 +311,14 @@ export class LivesService {
     }
     await this.prisma.$transaction([
       this.prisma.liveProduct.updateMany({ where: { liveId, pinnedAt: { not: null } }, data: { pinnedAt: null } }),
-      ...(dto.productId ? [this.prisma.liveProduct.updateMany({ where: { liveId, productId: dto.productId }, data: { pinnedAt: new Date() } })] : []),
+      ...(dto.productId
+        ? [
+            this.prisma.liveProduct.updateMany({
+              where: { liveId, productId: dto.productId },
+              data: { pinnedAt: new Date() },
+            }),
+          ]
+        : []),
     ]);
     const view = await this.detail(liveId, userId);
     const pinned = view.products.find((p) => p.pinned) ?? null;
@@ -289,22 +333,37 @@ export class LivesService {
    */
   async start(userId: string, liveId: string) {
     const { seller, live } = await this.ownLive(userId, liveId);
-    if (live.status === LiveStatus.ENDED || live.status === LiveStatus.CANCELLED) throw new BadRequestException(MSG_LIVE_CLOSED);
+    if (live.status === LiveStatus.ENDED || live.status === LiveStatus.CANCELLED)
+      throw new BadRequestException(MSG_LIVE_CLOSED);
     await assertLiveEligibility(this.prisma, seller.id, seller.followersCount);
     this.client.assertConfigured();
     if (live.status === LiveStatus.SCHEDULED) {
-      const other = await this.prisma.live.findFirst({ where: { sellerId: seller.id, status: LiveStatus.LIVE, id: { not: liveId } }, select: { id: true } });
+      const other = await this.prisma.live.findFirst({
+        where: { sellerId: seller.id, status: LiveStatus.LIVE, id: { not: liveId } },
+        select: { id: true },
+      });
       if (other) throw new ConflictException(MSG_ALREADY_LIVE);
     }
-    const room = await this.client.createRoom({ blockedWords: seller.liveBlockedWords, id: live.id, sellerId: seller.id, title: live.title });
+    const room = await this.client.createRoom({
+      blockedWords: seller.liveBlockedWords,
+      id: live.id,
+      sellerId: seller.id,
+      title: live.title,
+    });
     if (live.status === LiveStatus.SCHEDULED) {
       const transition = async (db: Prisma.TransactionClient) => {
         if (live.scheduleId) await db.$queryRaw`SELECT "id" FROM "LiveSchedule" WHERE "id" = ${live.scheduleId} FOR UPDATE`;
         const claim = await db.live.updateMany({
           where: { id: liveId, status: LiveStatus.SCHEDULED },
-          data: { status: LiveStatus.LIVE, startedAt: new Date(), roomId: room.roomId, playbackUrl: room.playbackUrl ?? null },
+          data: {
+            status: LiveStatus.LIVE,
+            startedAt: new Date(),
+            roomId: room.roomId,
+            playbackUrl: room.playbackUrl ?? null,
+          },
         });
-        if (claim.count && live.scheduleId) await db.liveSchedule.updateMany({ where: { id: live.scheduleId }, data: { missedCount: 0 } });
+        if (claim.count && live.scheduleId)
+          await db.liveSchedule.updateMany({ where: { id: live.scheduleId }, data: { missedCount: 0 } });
         return claim;
       };
       const claim = live.scheduleId ? await this.prisma.$transaction(transition) : await transition(this.prisma);
@@ -314,7 +373,10 @@ export class LivesService {
       }
       this.realtime?.emitToStore(seller.id, 'live.started', { liveId });
     } else if (!live.roomId || live.roomId !== room.roomId) {
-      await this.prisma.live.update({ where: { id: liveId }, data: { roomId: room.roomId, playbackUrl: room.playbackUrl ?? live.playbackUrl } });
+      await this.prisma.live.update({
+        where: { id: liveId },
+        data: { roomId: room.roomId, playbackUrl: room.playbackUrl ?? live.playbackUrl },
+      });
     }
     await this.programming?.enqueueFollowers(liveId);
     const token = this.client.token({
@@ -329,7 +391,13 @@ export class LivesService {
     });
     return {
       live: await this.detail(liveId, userId),
-      publish: { ingestUrl: room.ingestUrl, streamKey: room.streamKey, wsUrl: this.client.publicWsUrl, token: token.token, tokenExpiresAt: token.expiresAt },
+      publish: {
+        ingestUrl: room.ingestUrl,
+        streamKey: room.streamKey,
+        wsUrl: this.client.publicWsUrl,
+        token: token.token,
+        tokenExpiresAt: token.expiresAt,
+      },
     };
   }
 
@@ -356,12 +424,22 @@ export class LivesService {
         : (await this.ownLive(userId, liveId)).live;
     if (!live) throw new NotFoundException(MSG_LIVE_NOT_FOUND);
     if (live.status === LiveStatus.SCHEDULED) {
-      const claim = await this.prisma.live.updateMany({ where: { id: liveId, status: LiveStatus.SCHEDULED }, data: { status: LiveStatus.CANCELLED, endedAt: new Date(), endedReason: dto.reason ?? (actor === 'ADMIN' ? 'Cancelado por el administrador' : 'Cancelado por la tienda') } });
+      const claim = await this.prisma.live.updateMany({
+        where: { id: liveId, status: LiveStatus.SCHEDULED },
+        data: {
+          status: LiveStatus.CANCELLED,
+          endedAt: new Date(),
+          endedReason: dto.reason ?? (actor === 'ADMIN' ? 'Cancelado por el administrador' : 'Cancelado por la tienda'),
+        },
+      });
       if (claim.count) await this.programming?.notifyReminders(liveId, 'Live cancelado');
       return this.detail(liveId, actor === 'ADMIN' ? null : userId);
     }
     if (live.status !== LiveStatus.LIVE) return this.detail(liveId, actor === 'ADMIN' ? null : userId);
-    await this.closeLive(liveId, dto.reason ?? (actor === 'ADMIN' ? 'Terminado por el administrador' : 'Terminado por la tienda'));
+    await this.closeLive(
+      liveId,
+      dto.reason ?? (actor === 'ADMIN' ? 'Terminado por el administrador' : 'Terminado por la tienda'),
+    );
     if (live.roomId) {
       await this.client.pushEvent(live.roomId, 'live.ending', { liveId, reason: dto.reason ?? null });
       await this.client.endRoom(live.roomId, actor).catch(() => null);
@@ -369,11 +447,7 @@ export class LivesService {
     return this.detail(liveId, actor === 'ADMIN' ? null : userId);
   }
 
-  private async closeLive(
-    liveId: string,
-    reason: string,
-    stats?: Record<string, unknown>,
-  ) {
+  private async closeLive(liveId: string, reason: string, stats?: Record<string, unknown>) {
     const claim = await this.prisma.live.updateMany({
       where: { id: liveId, status: LiveStatus.LIVE },
       data: { status: LiveStatus.ENDED, endedAt: new Date(), endedReason: reason.slice(0, 200), viewerCount: 0 },
@@ -413,19 +487,102 @@ export class LivesService {
     return { followersCount, required, canSell };
   }
 
+  async participant(liveId: string, userId: string, viewerId?: string) {
+    const live = await this.prisma.live.findFirst({
+      where: { id: liveId, status: 'LIVE', seller: { ...PUBLIC_SELLER, ...(await sellingStoresWhere(this.prisma)) } },
+      select: { seller: { select: { userId: true } } },
+    });
+    if (!live) throw new NotFoundException(MSG_LIVE_NOT_FOUND);
+    const owner = live.seller.userId === userId;
+    const user = await this.prisma.user.findFirst({
+      where: { id: userId, deletedAt: null, status: 'ACTIVE', ...(!owner ? { liveViewers: { some: { liveId } } } : {}) },
+      select: {
+        displayName: true,
+        profilePictureUrl: true,
+        createdAt: true,
+        _count: { select: { storeFollows: true } },
+        sellerProfile: {
+          select: {
+            id: true,
+            deletedAt: true,
+            storeName: true,
+            logoUrl: true,
+            city: true,
+            followersCount: true,
+            kycStatus: true,
+            _count: { select: { products: { where: { status: 'ACTIVE', deletedAt: null } } } },
+          },
+        },
+      },
+    });
+    if (!user) throw new NotFoundException('Participante no encontrado');
+    const s = user.sellerProfile;
+    let store: ParticipantDto['store'] = null;
+    if (
+      s &&
+      !s.deletedAt &&
+      (await this.prisma.sellerProfile.findFirst({
+        where: { id: s.id, ...(await sellingStoresWhere(this.prisma)) },
+        select: { id: true },
+      }))
+    ) {
+      const stats = await this.prisma.review.aggregate({
+        where: { sellerId: s.id, deletedAt: null },
+        _avg: { rating: true },
+        _count: true,
+      });
+      store = {
+        sellerId: s.id,
+        storeName: s.storeName,
+        logoUrl: s.logoUrl,
+        city: s.city,
+        followersCount: s.followersCount,
+        productsCount: s._count.products,
+        rating: stats._avg.rating ?? 0,
+        reviewsCount: stats._count,
+        isVerified: s.kycStatus === 'APPROVED',
+        isFollowing:
+          !!viewerId &&
+          !!(await this.prisma.storeFollow.findUnique({ where: { userId_sellerId: { userId: viewerId, sellerId: s.id } } })),
+      };
+    }
+    return {
+      userId,
+      name: owner ? s?.storeName : user.displayName || 'Usuario',
+      avatarUrl: owner ? (s?.logoUrl ?? null) : user.profilePictureUrl,
+      memberSince: user.createdAt,
+      followingCount: user._count.storeFollows,
+      store,
+    };
+  }
+
   // ------------------------------------------------------------------ espectador
 
   /** Unirse a un live: token de espectador para el WebSocket / video del microservicio. */
   async join(user: { userId: string } | null, liveId: string) {
-    const live = await this.prisma.live.findUnique({ where: { id: liveId }, include: { seller: { select: SELLER_SELECT } } });
+    const live = await this.prisma.live.findUnique({
+      where: { id: liveId },
+      include: { seller: { select: SELLER_SELECT } },
+    });
     if (!live) throw new NotFoundException(MSG_LIVE_NOT_FOUND);
     if (live.status !== LiveStatus.LIVE || !live.roomId) throw new BadRequestException(MSG_LIVE_NOT_ON_AIR);
     await assertStoreVisible(this.prisma, live.sellerId);
     this.client.assertConfigured();
     const u = user
-      ? await this.prisma.user.findUnique({ where: { id: user.userId }, select: { id: true, displayName: true, email: true, profilePictureUrl: true, status: true } })
+      ? await this.prisma.user.findUnique({
+          where: { id: user.userId },
+          select: { id: true, displayName: true, email: true, profilePictureUrl: true, status: true },
+        })
       : null;
     const isOwner = !!u && u.id === live.seller.userId;
+    if (u && !isOwner) {
+      const lastSeenAt = new Date();
+      await this.prisma.liveViewer.upsert({
+        where: { userId_liveId: { userId: u.id, liveId } },
+        create: { userId: u.id, liveId, lastSeenAt },
+        update: { lastSeenAt },
+      });
+    }
     const avatarUrl = isOwner ? live.seller.logoUrl : viewerAvatar(u);
     const token = this.client.token({
       sub: u?.id ?? null,
@@ -457,10 +614,17 @@ export class LivesService {
     if (!opts.internal) this.searchHistory?.record(opts.userId, q, query.categoryId);
     const where: Prisma.LiveWhereInput = {
       ...(opts.anyStatus ? {} : { status }),
-      ...(status === LiveStatus.SCHEDULED && !opts.anyStatus ? { OR: [{ scheduledAt: null }, { scheduledAt: { gte: new Date(Date.now() - 2 * 60 * 60_000) } }] } : {}),
+      ...(status === LiveStatus.SCHEDULED && !opts.anyStatus
+        ? { OR: [{ scheduledAt: null }, { scheduledAt: { gte: new Date(Date.now() - 2 * 60 * 60_000) } }] }
+        : {}),
       ...(query.categoryId ? { categoryId: query.categoryId } : {}),
       ...(query.sellerId ? { sellerId: query.sellerId } : {}),
-      seller: { ...(opts.anyStatus || opts.internal ? { deletedAt: null } : { ...PUBLIC_SELLER, ...await sellingStoresWhere(this.prisma) }), ...(query.scope === 'following' ? { followers: { some: { userId: opts.userId! } } } : {}) },
+      seller: {
+        ...(opts.anyStatus || opts.internal
+          ? { deletedAt: null }
+          : { ...PUBLIC_SELLER, ...(await sellingStoresWhere(this.prisma)) }),
+        ...(query.scope === 'following' ? { followers: { some: { userId: opts.userId! } } } : {}),
+      },
       ...(q
         ? {
             AND: [
@@ -482,14 +646,18 @@ export class LivesService {
       : status === LiveStatus.SCHEDULED
         ? [{ scheduledAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }]
         : [{ endedAt: 'desc' }];
-    const [rows, total] = !opts.anyStatus && status === LiveStatus.LIVE
-      ? await this.listLiveByPopularity(where, offset, limit)
-      : await Promise.all([
-          this.prisma.live.findMany({ where, include: LIVE_LIST_INCLUDE, orderBy, skip: offset, take: limit }),
-          this.prisma.live.count({ where }),
-        ]);
+    const [rows, total] =
+      !opts.anyStatus && status === LiveStatus.LIVE
+        ? await this.listLiveByPopularity(where, offset, limit)
+        : await Promise.all([
+            this.prisma.live.findMany({ where, include: LIVE_LIST_INCLUDE, orderBy, skip: offset, take: limit }),
+            this.prisma.live.count({ where }),
+          ]);
     const flags = await this.flags(rows, opts.userId);
-    return { data: rows.map((r) => this.listView(r, flags)), meta: { total, page, limit, totalPages: Math.ceil(total / limit) } };
+    return {
+      data: rows.map((r) => this.listView(r, flags)),
+      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+    };
   }
 
   private async listLiveByPopularity(
@@ -505,8 +673,7 @@ export class LivesService {
     });
     const score = ({ viewerCount, likesCount }: (typeof candidates)[number]) =>
       viewerCount * LIVE_FEED_SCORE.viewerCount + likesCount * LIVE_FEED_SCORE.likesCount;
-    const startedAt = (live: (typeof candidates)[number]) =>
-      live.startedAt?.getTime() ?? Number.MIN_SAFE_INTEGER;
+    const startedAt = (live: (typeof candidates)[number]) => live.startedAt?.getTime() ?? Number.MIN_SAFE_INTEGER;
     const ids = candidates
       .sort((a, b) => score(b) - score(a) || startedAt(b) - startedAt(a))
       .slice(offset, offset + limit)
@@ -521,15 +688,19 @@ export class LivesService {
     return [ids.flatMap((id) => byId.get(id) ?? []), candidates.length];
   }
 
-  private async topLikers(value: unknown) {
+  private async topLikers(value: unknown, host: { userId: string; storeName: string; logoUrl: string | null }) {
     const top = parseTopLikers(value) ?? [];
     if (!top.length) return top;
     const users = await this.prisma.user.findMany({
       where: { id: { in: top.map((entry) => entry.userId) } },
-      select: { id: true, ...avatarSelect },
+      select: { id: true, displayName: true, ...avatarSelect },
     });
-    const avatars = new Map(users.map((user) => [user.id, viewerAvatar(user)]));
-    return top.map((entry) => ({ ...entry, avatarUrl: avatars.get(entry.userId) ?? null }));
+    const viewers = new Map(users.map((user) => [user.id, user]));
+    return top.map((entry) => {
+      if (entry.userId === host.userId) return { ...entry, name: host.storeName, avatarUrl: host.logoUrl };
+      const viewer = viewers.get(entry.userId);
+      return { ...entry, name: viewer?.displayName || entry.name, avatarUrl: viewerAvatar(viewer) };
+    });
   }
 
   async detail(liveId: string, userId: string | null = null, admin = false) {
@@ -550,14 +721,12 @@ export class LivesService {
       commentsCount: live.commentsCount,
       endedReason: live.endedReason,
       ...(isOwner ? { giftsCoins: live.giftsCoins } : {}),
-      ...(isOwner || admin
-        ? { topLikers: await this.topLikers(live.topLikers) }
-        : {}),
+      ...(isOwner || admin ? { topLikers: await this.topLikers(live.topLikers, live.seller) } : {}),
       products: this.catalogView(live.products, live.status),
     };
   }
 
-  private async recommendationSignals(userId: string, now: Date) {
+  async recommendationSignals(userId: string, now: Date) {
     const key = `reco:signals:${userId}`;
     const cached = await this.redis?.getJson<Awaited<ReturnType<LivesService['loadSignals']>>>(key);
     if (cached) return cached;
@@ -570,15 +739,28 @@ export class LivesService {
     const recent = (days: number) => ({ gte: new Date(now.getTime() - days * 86_400_000) });
     const category = { product: { select: { subcategory: { select: { categoryId: true } } } } } as const;
     const [searches, favorites, purchases, follows, reminders, viewers] = await Promise.all([
-      this.prisma.searchQuery.findMany({ where: { userId, createdAt: recent(30) }, select: { terms: true, categoryId: true, createdAt: true } }),
+      this.prisma.searchQuery.findMany({
+        where: { userId, createdAt: recent(30) },
+        select: { terms: true, categoryId: true, createdAt: true },
+      }),
       this.prisma.favorite.findMany({ where: { userId, createdAt: recent(90) }, select: category }),
       this.prisma.orderTicket.findMany({
-        where: { buyer: { userId }, createdAt: recent(90), paymentStatus: { in: ['HELD_IN_ESCROW', 'RELEASED_TO_SELLER', 'PROCESSING_PAYOUT'] } },
+        where: {
+          buyer: { userId },
+          createdAt: recent(90),
+          paymentStatus: { in: ['HELD_IN_ESCROW', 'RELEASED_TO_SELLER', 'PROCESSING_PAYOUT'] },
+        },
         select: category,
       }),
       this.prisma.storeFollow.findMany({ where: { userId }, select: { sellerId: true } }),
-      this.prisma.liveReminder.findMany({ where: { userId, live: { status: { in: ['SCHEDULED', 'LIVE'] } } }, select: { liveId: true } }),
-      this.prisma.liveViewer.findMany({ where: { userId, watchedSec: { gt: 60 }, lastSeenAt: recent(30) }, select: { live: { select: { sellerId: true } } } }),
+      this.prisma.liveReminder.findMany({
+        where: { userId, live: { status: { in: ['SCHEDULED', 'LIVE'] } } },
+        select: { liveId: true },
+      }),
+      this.prisma.liveViewer.findMany({
+        where: { userId, watchedSec: { gt: 60 }, lastSeenAt: recent(30) },
+        select: { live: { select: { sellerId: true } } },
+      }),
     ]);
     const categories = new Map<string, number>();
     for (const row of [...favorites, ...purchases]) {
@@ -604,26 +786,39 @@ export class LivesService {
         where: {
           status: upcoming ? 'SCHEDULED' : 'LIVE',
           ...(upcoming ? { scheduledAt: { gte: now, lt: new Date(now.getTime() + 86_400_000) } } : {}),
-          seller: { ...PUBLIC_SELLER, ...await sellingStoresWhere(this.prisma), ...(userId ? { userId: { not: userId } } : {}) },
+          seller: {
+            ...PUBLIC_SELLER,
+            ...(await sellingStoresWhere(this.prisma)),
+            ...(userId ? { userId: { not: userId } } : {}),
+          },
         },
         include: {
           ...LIVE_LIST_INCLUDE,
-          products: { where: { isActive: true }, take: 30, select: { product: { select: { title: true, subcategory: { select: { categoryId: true } } } } },
+          products: {
+            where: { isActive: true },
+            take: 30,
+            select: { product: { select: { title: true, subcategory: { select: { categoryId: true } } } } },
           },
         },
       }),
     ]);
     const terms = userId ? [] : interestTerms(query.interests);
-    const ranked = rankLives(lives.map((live) => ({
-      ...live,
-      storeName: live.seller.storeName,
-      productTitles: live.products.map(({ product }) => product.title),
-      productCategoryIds: live.products.map(({ product }) => product.subcategory.categoryId),
-    })), { ...signals, categories: new Map(signals?.categories), terms }, query.limit ?? 10, section, now);
+    const ranked = rankLives(
+      lives.map((live) => ({
+        ...live,
+        storeName: live.seller.storeName,
+        productTitles: live.products.map(({ product }) => product.title),
+        productCategoryIds: live.products.map(({ product }) => product.subcategory.categoryId),
+      })),
+      { ...signals, categories: new Map(signals?.categories), terms },
+      query.limit ?? 10,
+      section,
+      now,
+    );
     const flags = signals ? { following: new Set(signals.following), reminded: new Set(signals.reminders) } : undefined;
     return {
       data: ranked.map((live) => ({ ...this.listView(live, flags), matchedInterests: live.matched, reason: live.reason })),
-      personalized: terms.length > 0 || !!signals && Object.values(signals).some((items) => items.length > 0),
+      personalized: terms.length > 0 || (!!signals && Object.values(signals).some((items) => items.length > 0)),
     };
   }
 
@@ -631,8 +826,13 @@ export class LivesService {
     if (!Object.values<string>(RECO_REASONS).includes(event.reason) && !/^Porque buscaste "[a-z0-9]+"$/.test(event.reason)) {
       throw new BadRequestException('Motivo de recomendación inválido');
     }
-    const day = new Intl.DateTimeFormat('en-CA', { timeZone: LIVE_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-    if (!await this.redis?.incrementCounter(`reco:${day}:${event.section}:${event.reason}:${event.kind}`, 180 * 86400)) {
+    const day = new Intl.DateTimeFormat('en-CA', {
+      timeZone: LIVE_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    if (!(await this.redis?.incrementCounter(`reco:${day}:${event.section}:${event.reason}:${event.kind}`, 180 * 86400))) {
       throw new ServiceUnavailableException('No se pudo registrar el evento');
     }
     if (userId && event.kind === 'click') {
@@ -655,10 +855,22 @@ export class LivesService {
       for (const [liveId, list] of byLive) {
         const live = await this.prisma.live.findUnique({ where: { id: liveId }, select: { status: true, roomId: true } });
         if (live?.status !== LiveStatus.LIVE) continue;
-        const products = await this.prisma.product.findMany({ where: { id: { in: list.map((i) => i.productId) } }, select: { id: true, title: true, stockAvailable: true } });
+        const products = await this.prisma.product.findMany({
+          where: { id: { in: list.map((i) => i.productId) } },
+          select: { id: true, title: true, stockAvailable: true },
+        });
         for (const p of products) {
-          await this.client.pushEvent(live.roomId, 'product.stock', { liveId, productId: p.id, stockAvailable: p.stockAvailable });
-          await this.client.pushEvent(live.roomId, 'order.purchased', { liveId, productId: p.id, title: p.title, quantity: list.filter((i) => i.productId === p.id).reduce((a, i) => a + i.quantity, 0) });
+          await this.client.pushEvent(live.roomId, 'product.stock', {
+            liveId,
+            productId: p.id,
+            stockAvailable: p.stockAvailable,
+          });
+          await this.client.pushEvent(live.roomId, 'order.purchased', {
+            liveId,
+            productId: p.id,
+            title: p.title,
+            quantity: list.filter((i) => i.productId === p.id).reduce((a, i) => a + i.quantity, 0),
+          });
         }
       }
     } catch (err) {
@@ -694,8 +906,12 @@ export class LivesService {
    * deduplican por `id` 24 h. Ver docs/lives-microservicio.md §6.
    */
   async handleServiceEvent(evt: LiveServiceEventDto) {
-    if (this.redis && !(await this.redis.acquire(`lives:evt:${evt.id}`, 24 * 60 * 60_000).catch(() => true))) return { ok: true, duplicate: true };
-    const live = await this.prisma.live.findUnique({ where: { id: evt.liveId }, select: { id: true, status: true, roomId: true, sellerId: true, scheduleId: true } });
+    if (this.redis && !(await this.redis.acquire(`lives:evt:${evt.id}`, 24 * 60 * 60_000).catch(() => true)))
+      return { ok: true, duplicate: true };
+    const live = await this.prisma.live.findUnique({
+      where: { id: evt.liveId },
+      select: { id: true, status: true, roomId: true, sellerId: true, scheduleId: true },
+    });
     if (!live) return { ok: false, reason: 'LIVE_NOT_FOUND' };
     if (evt.roomId && live.roomId && evt.roomId !== live.roomId) return { ok: false, reason: 'ROOM_MISMATCH' };
     const d = evt.data ?? {};
@@ -703,18 +919,26 @@ export class LivesService {
       case 'stream.started':
         if (live.status === LiveStatus.SCHEDULED) {
           const transition = async (db: Prisma.TransactionClient) => {
-            if (live.scheduleId) await db.$queryRaw`SELECT "id" FROM "LiveSchedule" WHERE "id" = ${live.scheduleId} FOR UPDATE`;
+            if (live.scheduleId)
+              await db.$queryRaw`SELECT "id" FROM "LiveSchedule" WHERE "id" = ${live.scheduleId} FOR UPDATE`;
             const claim = await db.live.updateMany({
               where: { id: live.id, status: LiveStatus.SCHEDULED },
-              data: { status: LiveStatus.LIVE, startedAt: evt.occurredAt ? new Date(evt.occurredAt) : new Date(), roomId: evt.roomId ?? live.roomId },
+              data: {
+                status: LiveStatus.LIVE,
+                startedAt: evt.occurredAt ? new Date(evt.occurredAt) : new Date(),
+                roomId: evt.roomId ?? live.roomId,
+              },
             });
-            if (claim.count && live.scheduleId) await db.liveSchedule.updateMany({ where: { id: live.scheduleId }, data: { missedCount: 0 } });
+            if (claim.count && live.scheduleId)
+              await db.liveSchedule.updateMany({ where: { id: live.scheduleId }, data: { missedCount: 0 } });
           };
           if (live.scheduleId) await this.prisma.$transaction(transition);
           else await transition(this.prisma);
         }
-        if (live.status === LiveStatus.LIVE || live.status === LiveStatus.SCHEDULED) await this.programming?.enqueueFollowers(live.id);
-        if (typeof d.playbackUrl === 'string') await this.prisma.live.update({ where: { id: live.id }, data: { playbackUrl: d.playbackUrl } });
+        if (live.status === LiveStatus.LIVE || live.status === LiveStatus.SCHEDULED)
+          await this.programming?.enqueueFollowers(live.id);
+        if (typeof d.playbackUrl === 'string')
+          await this.prisma.live.update({ where: { id: live.id }, data: { playbackUrl: d.playbackUrl } });
         break;
       case 'stream.ended':
         if (live.status === LiveStatus.ENDED) {
@@ -725,8 +949,15 @@ export class LivesService {
         }
         break;
       case 'live.viewer.left': {
-        if (d.liveId !== live.id || typeof d.userId !== 'string' || !d.userId ||
-            typeof d.watchedSec !== 'number' || !Number.isInteger(d.watchedSec) || d.watchedSec < 0 || d.watchedSec > 2147483647) {
+        if (
+          d.liveId !== live.id ||
+          typeof d.userId !== 'string' ||
+          !d.userId ||
+          typeof d.watchedSec !== 'number' ||
+          !Number.isInteger(d.watchedSec) ||
+          d.watchedSec < 0 ||
+          d.watchedSec > 2147483647
+        ) {
           return { ok: false, reason: 'INVALID_VIEWER_DATA' };
         }
         const seen = evt.occurredAt ? new Date(evt.occurredAt) : new Date();
@@ -749,7 +980,8 @@ export class LivesService {
         if (live.status === LiveStatus.LIVE) await this.applyStats(live.id, d);
         break;
       case 'recording.ready':
-        if (typeof d.replayUrl === 'string') await this.prisma.live.update({ where: { id: live.id }, data: { replayUrl: d.replayUrl } });
+        if (typeof d.replayUrl === 'string')
+          await this.prisma.live.update({ where: { id: live.id }, data: { replayUrl: d.replayUrl } });
         break;
       case 'comment.flagged':
         this.logger.warn(`Comentario marcado en el live ${live.id}: ${JSON.stringify(d).slice(0, 300)}`);

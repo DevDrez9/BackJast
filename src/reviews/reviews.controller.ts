@@ -22,6 +22,13 @@ import { Role } from '@prisma/client';
 export class ReviewsController {
   constructor(private readonly reviewsService: ReviewsService) {}
 
+  @Post('chat/:sessionId')
+  @UseGuards(JwtAuthGuard)
+  @ApiCreatedResponse({ type: ReviewEntity })
+  createChatReview(@Param('sessionId') id: string, @CurrentUser() user: any, @Body() dto: CreateReviewDto) {
+    return this.reviewsService.createChatReview(id, user.userId, dto);
+  }
+
   @Post('order/:orderId')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER)
@@ -44,11 +51,7 @@ export class ReviewsController {
     },
   })
   @ApiCreatedResponse({ type: ReviewEntity })
-  createReview(
-    @Param('orderId') orderId: string,
-    @CurrentUser() user: any,
-    @Body() dto: CreateReviewDto,
-  ) {
+  createReview(@Param('orderId') orderId: string, @CurrentUser() user: any, @Body() dto: CreateReviewDto) {
     return this.reviewsService.createReview(orderId, user.userId, dto);
   }
 
@@ -67,7 +70,12 @@ export class ReviewsController {
     @Query('limit') limit?: string,
     @CurrentUser() user?: { roles: Role[] },
   ) {
-    return this.reviewsService.getProductReviews(productId, Number(page) || 1, Number(limit) || 20, user?.roles?.includes(Role.ADMIN));
+    return this.reviewsService.getProductReviews(
+      productId,
+      Number(page) || 1,
+      Number(limit) || 20,
+      user?.roles?.includes(Role.ADMIN),
+    );
   }
 
   @Get('seller/:sellerId')
@@ -86,7 +94,12 @@ export class ReviewsController {
     @Query('limit') limit?: string,
     @CurrentUser() user?: { roles: Role[] },
   ) {
-    return this.reviewsService.getSellerReviews(sellerId, Number(page) || 1, Number(limit) || 20, user?.roles?.includes(Role.ADMIN));
+    return this.reviewsService.getSellerReviews(
+      sellerId,
+      Number(page) || 1,
+      Number(limit) || 20,
+      user?.roles?.includes(Role.ADMIN),
+    );
   }
 
   @Get('mine')
@@ -94,7 +107,8 @@ export class ReviewsController {
   @Roles(Role.BUYER)
   @ApiEndpoint({
     summary: 'Mis reseñas',
-    description: 'Excluye las eliminadas/ocultas. Cada reseña trae el producto reseñado (`product`), la talla comprada y la tienda.',
+    description:
+      'Excluye las eliminadas/ocultas. Cada reseña trae el producto reseñado (`product`), la talla comprada y la tienda.',
     auth: ['BUYER'],
     errors: { 400: 'Perfil de comprador no encontrado' },
   })
@@ -112,17 +126,17 @@ export class ReviewsController {
     auth: ['BUYER'],
     validation: true,
     errors: {
-      400: ['No puedes editar una reseña eliminada', 'No enviaste ningún cambio (rating o comment)', 'El comentario contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)'],
+      400: [
+        'No puedes editar una reseña eliminada',
+        'No enviaste ningún cambio (rating o comment)',
+        'El comentario contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)',
+      ],
       403: 'No eres el autor de esta reseña',
       404: 'Reseña no encontrada',
     },
   })
   @ApiOkResponse({ type: ReviewEntity })
-  updateReview(
-    @Param('id') id: string,
-    @CurrentUser() user: any,
-    @Body() dto: UpdateReviewDto,
-  ) {
+  updateReview(@Param('id') id: string, @CurrentUser() user: any, @Body() dto: UpdateReviewDto) {
     return this.reviewsService.updateReview(id, user.userId, dto);
   }
 
@@ -146,11 +160,7 @@ export class ReviewsController {
     },
   })
   @ApiCreatedResponse({ type: ReviewEntity })
-  replyToReview(
-    @Param('id') id: string,
-    @CurrentUser() user: any,
-    @Body() dto: SellerReplyDto,
-  ) {
+  replyToReview(@Param('id') id: string, @CurrentUser() user: any, @Body() dto: SellerReplyDto) {
     return this.reviewsService.replyToReview(id, user.userId, dto);
   }
 

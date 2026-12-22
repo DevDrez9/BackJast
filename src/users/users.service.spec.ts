@@ -122,6 +122,27 @@ describe('UsersService', () => {
       await expect(service.createUser({ email: 'test@t.com', phone: '123', passwordHash: 'hash' })).rejects.toThrow(ConflictException);
     });
 
+    it.each([
+      ['SellerProfile_kycCiNumber_key', 409],
+      ['SellerProfile_storeName_key', undefined],
+    ])('upgradeToSeller traduce solo el carnet repetido (%s)', async (index, status) => {
+      const error = Object.assign(new Error('Unique constraint'), {
+        code: 'P2002',
+        meta: { modelName: 'SellerProfile', driverAdapterError: { cause: { kind: 'UniqueConstraintViolation', constraint: { index } } } },
+      });
+      prismaService.sellerProfile.findUnique = jest.fn().mockResolvedValue(null);
+      prismaService.sellerProfile.create = jest.fn().mockRejectedValue(error);
+      jest.spyOn(service, 'defaultPlanId').mockResolvedValue('plan');
+
+      const result = await service.upgradeToSeller('u', '1234567').catch((e) => e);
+      if (status) {
+        expect(result.status).toBe(status);
+        expect(result.message).toBe('El carnet de identidad ya está registrado');
+      } else {
+        expect(result).toBe(error);
+      }
+    });
+
     it('should create user successfully', async () => {
       const mockUser = { id: '1', email: 'test@t.com' };
       prismaService.user.create.mockResolvedValue(mockUser);

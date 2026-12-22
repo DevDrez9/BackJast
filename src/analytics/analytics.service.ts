@@ -29,7 +29,7 @@ export interface Viewer {
  * Conteo de vistas por clic en productos y tiendas.
  * 1. POST /analytics/views → dedupe en Redis por visitante (SET NX EX) y suma
  *    en un hash pendiente (HINCRBY). No toca Postgres en cada clic.
- * 2. Cada 5 min el job vuelca el hash a ViewDaily (por día) y a viewCount.
+ * 2. Cada minuto el job vuelca el hash a ViewDaily (por día) y a viewCount.
  * Si Redis no está disponible, se escribe directo en Postgres (sin dedupe).
  */
 @Injectable()
@@ -97,7 +97,7 @@ export class AnalyticsService implements OnModuleDestroy {
   }
 
   /** Vuelca las vistas pendientes de Redis a Postgres (atómico con RENAME). */
-  @Cron(CronExpression.EVERY_5_MINUTES)
+  @Cron(CronExpression.EVERY_MINUTE)
   async flush(): Promise<number> {
     const processing = `${PENDING_KEY}:flushing:${Date.now()}`;
     let entries: Record<string, string>;

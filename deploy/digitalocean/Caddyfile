@@ -9,8 +9,13 @@
 		-Server
 	}
 
-	# Hasta 5 archivos de 5 MiB, con margen para el formulario multipart.
-	request_body {
+	# Hasta 10 archivos de 5 MiB, con margen para el formulario multipart.
+	@storage path /storage/* /api/storage/*
+	request_body @storage {
+		max_size 55MiB
+	}
+	@other not path /storage/* /api/storage/*
+	request_body @other {
 		max_size 26MiB
 	}
 

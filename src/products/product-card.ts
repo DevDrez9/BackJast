@@ -2,6 +2,8 @@ import { Prisma } from '@prisma/client';
 import { productSizes } from './sizes.util';
 import { availabilityOf, salesBlockedSellers, SalesBlock } from '../plans/sales-limit.util';
 
+export const businessSelect = { select: { id:true, name:true, color:true, icon:true, logoUrl:true } } as const;
+
 /**
  * Tarjeta de producto para LISTADOS (GET /products, GET /stores/:id/catalog,
  * GET /users/me/favorites): solo lo que muestra una tarjeta. La descripción,
@@ -17,6 +19,7 @@ export function activeOfferWhere(now = new Date()): Prisma.OfferWhereInput {
 
 export function productCardSelect(now = new Date()) {
   return {
+    business: businessSelect,
     id: true,
     audience: true,
     title: true,
@@ -88,6 +91,7 @@ export function toProductCard(
   const offer = p.offers?.[0];
   const rating = ratings.get(p.sellerId);
   return {
+    business: p.business ?? null,
     id: p.id,
     audience: p.audience ?? null,
     title: p.title,

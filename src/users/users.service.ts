@@ -1,3 +1,4 @@
+import { VideoCleanup } from '../videos/video-media';
 import { isSellerIdentityRequired } from '../config/app-settings';
 import { storeCategories, withCategories } from '../stores/store-categories';
 import { invalidateStore } from '../plans/invalidate-store';
@@ -36,6 +37,7 @@ export class UsersService implements OnModuleInit {
     private prisma: PrismaService,
     private storageService: StorageService,
     @Optional() @Inject(CACHE_MANAGER) private cacheManager?: Cache,
+    @Optional() private readonly videoCleanup?: VideoCleanup,
   ) {}
 
   async blockUser(blockerId: string, blockedId: string) {
@@ -180,6 +182,7 @@ export class UsersService implements OnModuleInit {
             pickupReference: true,
             pickupPhone: true,
             pickupHours: true,
+            showOnMap: true, publicLat: true, publicLng: true, publicAddress: true,
             pickupLat: true,
             pickupLng: true,
             autoReplyEnabled: true,
@@ -467,7 +470,9 @@ export class UsersService implements OnModuleInit {
         planId,
       }
     }).catch((error) => {
-      if (error.code === 'P2002' && String(error.meta?.target).includes('kycCiNumber')) {
+      // Con el adaptador de Postgres `meta.target` no viene: el índice está en la causa.
+      const unique = error.meta?.driverAdapterError?.cause?.constraint?.index ?? error.meta?.target;
+      if (error.code === 'P2002' && String(unique).includes('kycCiNumber')) {
         throw new ConflictException('El carnet de identidad ya está registrado');
       }
       throw error;
@@ -720,6 +725,8 @@ export class UsersService implements OnModuleInit {
     if (user.sellerProfile) invalidateStore(this.prisma, user.sellerProfile.id);
 
     await this.invalidateSession(userId);
+    // El cron también detecta bajas si el proceso se interrumpe.
+    void this.videoCleanup?.account(userId).catch(error => this.logger.warn('Limpieza de videos pendiente', error));
     return { message: 'Cuenta eliminada' };
   }
 }

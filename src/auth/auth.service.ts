@@ -1,3 +1,4 @@
+import {normalizePhone} from '../common/utils/phone.util';
 import { isExpiredSuspension } from './jwt.strategy';
 import { Injectable, UnauthorizedException, BadRequestException, Inject, Optional } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -237,9 +238,9 @@ export class AuthService {
     return { message: '2FA desactivado' };
   }
 
-  async forgotPassword(email: string) {
+  async forgotPassword(email: string, phone?: string) {
     const user = await this.usersService.findByEmail(email);
-    if (!user || user.deletedAt) {
+    if (!user || user.deletedAt || (phone !== undefined && (typeof phone !== "string" || !phone.trim() || !user.phone || normalizePhone(phone) !== normalizePhone(user.phone)))) {
       // Avoid user enumeration
       return { message: FORGOT_PASSWORD_MESSAGE };
     }

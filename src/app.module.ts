@@ -1,3 +1,4 @@
+import { VideosModule } from './videos/videos.module';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
@@ -136,6 +137,7 @@ import { LivesModule } from './lives/lives.module';
     IdentityModule,
     DeliveryModule,
     LivesModule,
+    VideosModule,
     FeaturedModule,
     AnalyticsModule,
     HomeModule,

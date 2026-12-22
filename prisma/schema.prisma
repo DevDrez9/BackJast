@@ -54,6 +54,9 @@ enum ConsentType {
 }
 
 model User {
+  videoLikes StoreVideoLike[]
+  videoViews StoreVideoView[]
+  chatVideos ChatVideo[]
   consents UserConsent[]
   id                String        @id @default(uuid())
   email             String        @unique
@@ -245,7 +248,31 @@ model StoreCategoryLink {
   @@index([categoryId])
 }
 
+model StoreBusiness {
+  videos StoreVideo[]
+  id String @id @default(uuid())
+  sellerId String
+  seller SellerProfile @relation(fields: [sellerId], references: [id])
+  name String @db.VarChar(40)
+  logoUrl String?
+  color String
+  icon String
+  description String? @db.VarChar(200)
+  sortOrder Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
+  products Product[]
+  @@index([sellerId, deletedAt, sortOrder])
+}
+
 model SellerProfile {
+  videos StoreVideo[]
+  businesses StoreBusiness[]
+  publicLat Float?
+  publicLng Float?
+  publicAddress String? @db.VarChar(120)
+  showOnMap Boolean @default(false)
   categoryLinks StoreCategoryLink[]
   liveBlockedWords String[] @default([])
   id     String @id @default(uuid())
@@ -656,6 +683,10 @@ enum ProductAudience {
 }
 
 model Product {
+  videos StoreVideo[]
+  businessId String?
+  business StoreBusiness? @relation(fields: [businessId], references: [id], onDelete: SetNull)
+  @@index([businessId])
   audience ProductAudience?
   id             String   @id @default(uuid())
   title          String
@@ -1029,6 +1060,8 @@ enum ChatStage {
 }
 
 model ChatSession {
+  videos ChatVideo[]
+  review Review?
   buyerArchivedAt DateTime?
   sellerArchivedAt DateTime?
   id           String    @id @default(uuid())
@@ -1148,6 +1181,8 @@ model StaffResponseStat {
 }
 
 model Review {
+  chatSessionId String? @unique
+  chatSession ChatSession? @relation(fields: [chatSessionId], references: [id])
   id      String  @id @default(uuid())
   rating  Int     @db.SmallInt
   comment String?
@@ -1166,8 +1201,8 @@ model Review {
   // un cambio de modelo de datos (¿puede una orden tener más de una reseña
   // a lo largo del tiempo?), no un ajuste de índice — se dejó fuera de esta
   // migración a propósito, ver auditoría del Módulo 6.
-  orderId  String        @unique
-  order    OrderTicket   @relation(fields: [orderId], references: [id])
+  orderId  String?        @unique
+  order    OrderTicket?   @relation(fields: [orderId], references: [id], onDelete: Restrict)
   buyerId  String
   buyer    BuyerProfile  @relation(fields: [buyerId], references: [id])
   sellerId String
@@ -1179,6 +1214,7 @@ model Review {
 }
 
 enum SupportEntityType {
+  VIDEO
   ORDER
   PAYMENT // el comprador reporta haber pagado un QR vencido (relatedEntityId = PaymentIntent.id)
   REVIEW
@@ -2113,7 +2149,15 @@ enum FulfillmentMode {
   COORDINATED
 }
 
+model LiveFollowNotice {
+  sellerId String
+  userId String
+  sentAt DateTime
+  @@id([sellerId,userId])
+}
+
 model StoreFollow {
+  notifyLives Boolean @default(true)
   id        String        @id @default(uuid())
   userId    String
   sellerId  String
@@ -2188,4 +2232,82 @@ model LiveViewer {
 
   @@unique([userId, liveId])
   @@index([userId, lastSeenAt])
+}
+
+enum VideoStatus {
+  UPLOADING
+  PROCESSING
+  READY
+  FAILED
+}
+
+model StoreVideo {
+  id String @id @default(uuid())
+  sellerId String
+  seller SellerProfile @relation(fields: [sellerId], references: [id])
+  businessId String?
+  business StoreBusiness? @relation(fields: [businessId], references: [id], onDelete: SetNull)
+  productId String?
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  caption String? @db.VarChar(150)
+  status VideoStatus @default(UPLOADING)
+  failReason String?
+  videoUrl String?
+  posterUrl String?
+  width Int?
+  height Int?
+  durationMs Int?
+  sizeBytes Int?
+  viewCount Int @default(0)
+  likesCount Int @default(0)
+  sharesCount Int @default(0)
+  publishedAt DateTime?
+  expiresAt DateTime?
+  deletedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  likes StoreVideoLike[]
+  views StoreVideoView[]
+  @@index([sellerId, status, expiresAt])
+  @@index([status, expiresAt])
+}
+
+model StoreVideoLike {
+  videoId String
+  userId String
+  video StoreVideo @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([videoId, userId])
+  @@index([userId])
+}
+
+model StoreVideoView {
+  videoId String
+  userId String
+  watchedMs Int
+  video StoreVideo @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([videoId, userId])
+  @@index([userId])
+}
+
+model ChatVideo {
+  id String @id @default(uuid())
+  sessionId String
+  session ChatSession @relation(fields: [sessionId], references: [id])
+  userId String
+  user User @relation(fields: [userId], references: [id])
+  status VideoStatus @default(UPLOADING)
+  failReason String?
+  deletedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([userId, createdAt])
+  @@index([sessionId])
+  @@index([status, createdAt])
+}
+
+model VideoDeletion {
+  id String @id
+  createdAt DateTime @default(now())
 }

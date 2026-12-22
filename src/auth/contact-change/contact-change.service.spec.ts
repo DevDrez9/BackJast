@@ -35,6 +35,10 @@ describe('ContactChangeService (cambio de correo / celular)', () => {
     (bcrypt.compare as jest.Mock).mockResolvedValue(true);
   });
 
+  it('cancela solo solicitudes pendientes propias',async()=>{
+    expect(await service.cancel('u1')).toEqual({cancelled:true});
+    expect(prisma.contactChangeRequest.updateMany).toHaveBeenCalledWith({where:{userId:'u1',confirmedAt:null,cancelledAt:null},data:{cancelledAt:expect.any(Date)}});
+  });
   describe('request', () => {
     it('exige correo O celular (uno a la vez)', async () => {
       await expect(service.request('u1', { currentPassword: 'x' } as any)).rejects.toThrow(MSG.oneField);
@@ -74,7 +78,9 @@ describe('ContactChangeService (cambio de correo / celular)', () => {
       const data = prisma.contactChangeRequest.create.mock.calls[0][0].data;
       expect(data).toMatchObject({ id: res.changeId, userId: 'u1', newEmail: 'nuevo@mail.com', newPhone: null });
       expect(data.codeHash).toMatch(/^[0-9a-f]{64}$/);
-      const [to, , text] = notifications.enqueueEmail.mock.calls[0];
+      expect(notifications.enqueueEmail.mock.calls[0][0]).toBe('viejo@mail.com');
+      expect(notifications.enqueueEmail.mock.calls[0][2]).not.toMatch(/\d{6}/);
+      const [to, , text] = notifications.enqueueEmail.mock.calls[1];
       expect(to).toBe('nuevo@mail.com');
       const code = text.match(/(\d{6})/)[1];
       expect(data.codeHash).toBe(hashVerificationCode('contact-change', res.changeId, code));

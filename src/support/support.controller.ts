@@ -30,7 +30,7 @@ export class SupportController {
     description:
       '**ORDER**: solo el comprador y con el pago HELD_IN_ESCROW; congela los fondos (orden → DISPUTED). ' +
       '**REVIEW**: el comprador o el vendedor de esa reseña. Solo un ticket abierto por entidad. ' +
-      '**USER, PRODUCT, LIVE**: requieren el id de la entidad y un motivo de reporte. Se admite un reporte abierto por usuario y entidad. ' +
+      '**USER, PRODUCT, LIVE, VIDEO**: requieren el id de la entidad y un motivo de reporte. Se admite un reporte abierto por usuario y entidad. ' +
       '**GENERAL**: cualquier usuario, sin `relatedEntityId` y con `topic` (ACCOUNT | PAYOUT | RIDER | OTHER); no toca órdenes ni fondos. ' +
       'Máximo 3 consultas GENERAL abiertas por usuario. Soporte la cierra con `PATCH /support/ticket/:id/resolve` (DISMISS o sin acción) y una `resolutionNote` que el usuario ve en «Mis tickets». ' +
       'La evidencia (imageUrls, máx. 10) se sube antes con `POST /storage/upload` (context=documents).',
@@ -50,7 +50,7 @@ export class SupportController {
         'Ya reportaste esto; soporte lo está revisando',
         'Ya tienes 3 consultas abiertas. Espera la respuesta de soporte antes de abrir otra.',
       ],
-      404: ['Orden no encontrada', 'Reseña no encontrada', 'Usuario no encontrado', 'Producto no encontrado', 'Live no encontrado'],
+      404: ['Orden no encontrada', 'Reseña no encontrada', 'Usuario no encontrado', 'Producto no encontrado', 'Live no encontrado', 'Video no encontrado'],
     },
   })
   @ApiCreatedResponse({ type: SupportTicketEntity })

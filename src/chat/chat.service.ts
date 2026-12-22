@@ -47,6 +47,8 @@ export const MSG_NOT_ORDER_STORE = 'Solo la tienda de la orden (dueño o encarga
 export const MSG_ORDER_NOT_PAID = 'La orden todavía no fue pagada';
 
 /** Rol de quien participa en una conversación. */
+export class VideoAlreadyHandled extends Error {}
+export type VideoMeta = { type: 'video'; videoId: string; url: string; posterUrl: string; width: number; height: number; durationMs: number };
 export type ChatParticipant = 'BUYER' | 'SELLER' | 'STAFF';
 
 /** Inicio de la hora (UTC) para el rollup de métricas por hora. */
@@ -309,17 +311,7 @@ export class ChatService {
     return this.persistMessage(chatSessionId, senderId, PAYMENT_PROOF_CONTENT, { paymentProof: { imageUrl } });
   }
 
-  private async persistMessage(
-    chatSessionId: string,
-    senderId: string,
-    rawContent: string,
-    { location, fromLiveClaim, paymentQr, paymentProof }: {
-      location?: MessageLocation;
-      fromLiveClaim?: boolean;
-      paymentQr?: boolean;
-      paymentProof?: { imageUrl: string };
-    },
-  ) {
+  async checkMessageAccess(chatSessionId: string, senderId: string, paymentQr?: boolean, paymentProof?: { imageUrl: string }) {
     const session = await this.prisma.chatSession.findUnique({
       where: { id: chatSessionId },
       include: { buyer: true, seller: true },
@@ -361,13 +353,33 @@ export class ChatService {
       if (!paidOrder) await assertStoreActive(this.prisma, session.sellerId);
     }
 
+    return { session, participant, qrMeta };
+  }
+
+  saveVideo(chatSessionId: string, senderId: string, video: VideoMeta) {
+    return this.persistMessage(chatSessionId, senderId, 'Video: ' + video.url, { video });
+  }
+
+  private async persistMessage(
+    chatSessionId: string,
+    senderId: string,
+    rawContent: string,
+    { location, fromLiveClaim, paymentQr, paymentProof, video }: {
+      video?: VideoMeta;
+      location?: MessageLocation;
+      fromLiveClaim?: boolean;
+      paymentQr?: boolean;
+      paymentProof?: { imageUrl: string };
+    },
+  ) {
+    const { session, participant, qrMeta } = await this.checkMessageAccess(chatSessionId, senderId, paymentQr, paymentProof);
     const content = this.sanitizeContent(rawContent) || (location ? 'Ubicación compartida' : '');
     if (!content) {
       throw new BadRequestException('El mensaje no puede estar vacío');
     }
 
-    const finalContent = paymentQr || paymentProof ? content : this.filterContent(content);
-    const isFlagged = finalContent !== content;
+    const finalContent = video ? rawContent : paymentQr || paymentProof ? content : this.filterContent(content);
+    const isFlagged = !video && finalContent !== content;
 
     const now = new Date();
     const kind: MessageKind =
@@ -386,6 +398,14 @@ export class ChatService {
     // en una sola transacción.
     const { message, sanction, automaticPaymentQr } = await this.prisma.$transaction(async (tx) => {
       let sanction: { status: 'BANNED' | 'SUSPENDED'; suspendedUntil: Date | null } | undefined;
+
+      if (video) {
+        const claimed = await tx.chatVideo.updateMany({
+          where: { id: video.videoId, userId: senderId, sessionId: chatSessionId, deletedAt: null, status: { in: ['UPLOADING', 'PROCESSING'] } },
+          data: { status: 'READY' },
+        });
+        if (!claimed.count) throw new VideoAlreadyHandled();
+      }
 
       // Si detectamos infracciones, penalizamos al remitente
       if (isFlagged) {
@@ -410,7 +430,7 @@ export class ChatService {
           kind,
           content: finalContent,
           flaggedByFilter: isFlagged,
-          ...(paymentProof ? { meta: paymentProof } : qrMeta ? { meta: qrMeta } : {}),
+          ...(video ? { meta: video } : paymentProof ? { meta: paymentProof } : qrMeta ? { meta: qrMeta } : {}),
           ...(location ? { meta: { lat: location.lat, lng: location.lng, label: location.label && this.sanitizeContent(location.label) ? finalContent : null } } : {}),
           responseTimeSec,
         },
@@ -527,7 +547,7 @@ export class ChatService {
       }
       return tx.message.create({
         include: messageParticipants,
-        data: { chatSessionId, kind: MessageKind.SYSTEM, content: 'La tienda marcó este pedido como pagado' },
+        data: { chatSessionId, kind: MessageKind.SYSTEM, content: 'La tienda marcó este pedido como pagado. Ya puedes dejar tu reseña.', meta:{type:'review_request'} },
       });
     });
 
@@ -535,6 +555,9 @@ export class ChatService {
       this.realtime?.emitToRoom(chatSessionId, 'newMessage', message);
       this.realtime?.emitToUser(session.buyer.userId, 'inboxMessage', message);
       this.realtime?.emitToStore(session.sellerId, 'storeMessage', message);
+      await this.notifications?.createNotification(session.buyer.userId,'Compra realizada',
+        `Compraste ${session.product.title} en ${session.seller.storeName}.`,'CHAT','/chat/'+chatSessionId)
+        .catch(error=>this.logger.error('No se pudo avisar de la compra',error));
     }
     return this.getSessionDetail(chatSessionId, userId);
   }
@@ -633,7 +656,7 @@ export class ChatService {
         userId: buyer.userId,
         user: { displayName: resolveDisplayName(buyer.user), profilePictureUrl: buyer.user.profilePictureUrl },
       },
-      assignedStaff: assignedStaff
+      assignedStaff: assignedStaff && buyer.userId !== userId
         ? { id: assignedStaff.id, email: assignedStaff.email, displayName: resolveDisplayName(assignedStaff) }
         : null,
       ...(saleOffers?.[0] ? { activeOffer: saleOfferView(saleOffers[0]) } : {}),
@@ -747,7 +770,7 @@ export class ChatService {
     const session = await this.prisma.chatSession.findUnique({
       where: { id: chatSessionId },
       omit: { buyerArchivedAt: false, sellerArchivedAt: false },
-      include: { seller: true, buyer: chatParticipants.buyer },
+      include: { seller: true, buyer: chatParticipants.buyer, product:{select:{title:true}}, review:{select:{id:true}} },
     });
 
     if (!session) throw new NotFoundException('Sesión no encontrada');
@@ -762,9 +785,11 @@ export class ChatService {
     const session = await this.getSessionForUser(chatSessionId, userId);
     const active = activeSaleOffer();
     const offer = await this.prisma.saleOffer.findFirst({ include: active.include, orderBy: active.orderBy, where: { ...active.where, chatSessionId } });
-    const { buyer, seller, buyerArchivedAt, sellerArchivedAt, ...details } = session;
+    const { buyer, seller, product, review, buyerArchivedAt, sellerArchivedAt, ...details } = session;
     return {
       ...details,
+      canReview:buyer.userId===userId && session.stage===ChatStage.VENTA_CONCLUIDA && !review && !session.orderId,
+      reviewId:review?.id??null,
       archived: !!(buyer.userId === userId ? buyerArchivedAt : sellerArchivedAt),
       buyer: { userId: buyer.userId, user: buyer.user },
       seller: { userId: seller.userId, storeName: seller.storeName, logoUrl: seller.logoUrl },

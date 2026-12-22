@@ -1,5 +1,5 @@
 import { UPLOAD_URL_OPTIONS } from '../../common/validation/url-options';
-import { IsArray, ArrayMaxSize, ArrayMinSize, ArrayUnique, ValidateIf, IsBoolean, IsEnum, IsLatitude, IsLongitude, IsNotEmpty, IsOptional, IsString, IsUrl, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsNumber, IsArray, ArrayMaxSize, ArrayMinSize, ArrayUnique, ValidateIf, IsBoolean, IsEnum, IsLatitude, IsLongitude, IsNotEmpty, IsOptional, IsString, IsUrl, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { BolivianDepartment } from '@prisma/client';
@@ -7,7 +7,17 @@ import { CanonicalCity } from '../../common/decorators/canonical-city.decorator'
 import { CleanPhone } from '../../common/decorators/phone.decorator';
 
 export class UpdateStoreProfileDto {
-  @ApiPropertyOptional({ example: 'Tienda Don Pepe', minLength: 3, maxLength: 60, description: 'Nombre público de la tienda (único)' })
+  @ApiPropertyOptional({ type: Number, nullable: true }) @IsOptional() @IsNumber() @IsLatitude() publicLat?: number | null;
+  @ApiPropertyOptional({ type: Number, nullable: true }) @IsOptional() @IsNumber() @IsLongitude() publicLng?: number | null;
+  @ApiPropertyOptional({ type: String, nullable: true }) @IsOptional() @IsString() @MaxLength(120) publicAddress?:
+    string | null;
+  @ApiPropertyOptional() @ValidateIf((_, v) => v !== undefined) @IsBoolean() showOnMap?: boolean;
+  @ApiPropertyOptional({
+    example: 'Tienda Don Pepe',
+    minLength: 3,
+    maxLength: 60,
+    description: 'Nombre público de la tienda (único)',
+  })
   @IsOptional()
   @IsString()
   @IsNotEmpty()
@@ -15,7 +25,10 @@ export class UpdateStoreProfileDto {
   @MaxLength(60)
   storeName?: string;
 
-  @ApiPropertyOptional({ example: 'http://localhost:3003/uploads/profiles/logo.webp', description: 'Subir antes con POST /storage/upload (context=profiles)' })
+  @ApiPropertyOptional({
+    example: 'http://localhost:3003/uploads/profiles/logo.webp',
+    description: 'Subir antes con POST /storage/upload (context=profiles)',
+  })
   @IsOptional()
   @IsUrl(UPLOAD_URL_OPTIONS, { message: 'El logo debe ser una URL válida' })
   logoUrl?: string;
@@ -25,7 +38,11 @@ export class UpdateStoreProfileDto {
   @IsUrl(UPLOAD_URL_OPTIONS, { message: 'La portada debe ser una URL válida' })
   bannerUrl?: string;
 
-  @ApiPropertyOptional({ example: 'Ropa urbana importada. Envíos a todo el país.', maxLength: 1000, description: '«Sobre la tienda» (perfil público). Cadena vacía = quitarla' })
+  @ApiPropertyOptional({
+    example: 'Ropa urbana importada. Envíos a todo el país.',
+    maxLength: 1000,
+    description: '«Sobre la tienda» (perfil público). Cadena vacía = quitarla',
+  })
   @IsOptional()
   @IsString()
   @MaxLength(1000)
@@ -65,12 +82,18 @@ export class UpdateStoreProfileDto {
 
   // ---- Ubicación de recojo (obligatoria para vender): zona + pin + referencia. Sin dirección escrita.
 
-  @ApiPropertyOptional({ format: 'uuid', description: 'Zona de recojo (GET /delivery-zones). Fija también department y city de la tienda' })
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Zona de recojo (GET /delivery-zones). Fija también department y city de la tienda',
+  })
   @IsOptional()
   @IsUUID()
   pickupZoneId?: string;
 
-  @ApiPropertyOptional({ example: 'Galería Central, planta baja, puesto 12', description: 'Referencia corta para el repartidor' })
+  @ApiPropertyOptional({
+    example: 'Galería Central, planta baja, puesto 12',
+    description: 'Referencia corta para el repartidor',
+  })
   @IsOptional()
   @IsString()
   @MaxLength(250)
@@ -102,7 +125,10 @@ export class UpdateStoreProfileDto {
 
   // ---- Respuesta automática del chat
 
-  @ApiPropertyOptional({ default: true, description: 'Enviar un mensaje automático con los detalles del producto al iniciar una conversación' })
+  @ApiPropertyOptional({
+    default: true,
+    description: 'Enviar un mensaje automático con los detalles del producto al iniciar una conversación',
+  })
   @IsOptional()
   @IsBoolean()
   autoReplyEnabled?: boolean;

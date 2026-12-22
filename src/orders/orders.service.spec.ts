@@ -60,7 +60,7 @@ describe('OrdersService (QR único + escrow)', () => {
       { id: 'sh2', deliveryFee: new Prisma.Decimal('15'), intercityFee: new Prisma.Decimal('35') },
     ],
     orders: [
-      { id: 'o1', buyerId: 'b1', productId: 'p1', quantity: 2, product: { sellerId: 's1', title: 'Polera', seller: { userId: 'sellerUser1' } } },
+      { id: 'o1', buyerId: 'b1', productId: 'p1', quantity: 2, product: { sellerId: 's1', title: 'Polera', seller: { storeName:'Moda', userId: 'sellerUser1' } } },
       { id: 'o2', buyerId: 'b1', productId: 'p2', quantity: 1, product: { sellerId: 's2', title: 'Jean', seller: { userId: 'sellerUser2' } } },
     ],
   });
@@ -613,7 +613,7 @@ describe('OrdersService (QR único + escrow)', () => {
       expect(events).toEqual(expect.arrayContaining(['PAYMENT_RECEIVED', 'DELIVERY_FEE_COLLECTED', 'LATE_PAYMENT_RECOVERED']));
       expect(payments.createRefund).not.toHaveBeenCalled();
       for (const c of prisma.shipment.update.mock.calls) expect(decrypt(c[0].data.deliveryCodeEnc)).toMatch(/^\d{6}$/);
-      expect(notifications.createNotification).toHaveBeenCalledWith('buyerUser', 'Pago exitoso', expect.stringContaining('se recuperó'), 'ORDER', '/orders');
+      expect(notifications.createNotification).toHaveBeenCalledWith('buyerUser', 'Compra realizada', expect.stringContaining('Polera en Moda. Recuperamos tu pago'), 'ORDER', '/orders/o1');
     });
 
     it('si un producto ya no tiene stock no recupera nada y devuelve el dinero', async () => {

@@ -47,10 +47,10 @@ export class StorageController {
 
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('upload-multiple')
-  @UseInterceptors(FilesInterceptor('files', 5, { limits: { fileSize: 5 * 1024 * 1024 } }))
+  @UseInterceptors(FilesInterceptor('files', 10, { limits: { fileSize: 5 * 1024 * 1024 } }))
   @ApiEndpoint({
-    summary: 'Subir hasta 5 archivos',
-    description: '`multipart/form-data` con el campo `files` repetido (máx. 5) y `context`. Devuelve las URLs en el mismo orden.',
+    summary: 'Subir hasta 10 archivos',
+    description: '`multipart/form-data` con el campo `files` repetido (máx. 10) y `context`. Devuelve las URLs en el mismo orden.',
     auth: true,
     validation: true,
     throttle: '10 solicitudes / minuto',

@@ -23,7 +23,7 @@ import { meiliQuote } from '../search/search-document';
 import {
   activeOfferWhere,
   loadSellerRatings,
-  productCardSelect,
+  productCardSelect, businessSelect,
   stripInternalProductFields,
   toProductCards,
 } from './product-card';
@@ -145,6 +145,7 @@ export class ProductsService {
     let product;
     try {
       product = await this.prisma.$transaction(async (prisma) => {
+        await checkBusiness(prisma, seller.id, dto.businessId);
         if (seller.plan.activeProductsLimit !== null) {
           const activeProductsCount = await prisma.product.count({
             where: { sellerId: seller.id, status: 'ACTIVE' }
@@ -217,6 +218,7 @@ export class ProductsService {
       // Categoría padre: productos de todas sus subcategorías
       where.subcategory = { categoryId: query.categoryId };
     }
+    if (query.businessId) where.businessId = query.businessId;
     if (query.sellerId) where.sellerId = query.sellerId;
     // N2 del 19-11: las tiendas que llegaron al límite de ventas de su plan no
     // salen en el catálogo ni en la búsqueda (igual que en destacados). En la
@@ -230,7 +232,7 @@ export class ProductsService {
     // N7 del 19-11: cualquier fallo del camino de MeiliSearch (también al armar las
     // tarjetas) cae a Postgres en vez de responder 500.
     try {
-      if (!admin && q && this.searchIndex?.enabled && !query.sellerId && !idCursor) {
+      if (!admin && q && this.searchIndex?.enabled && !query.sellerId && !query.businessId && !idCursor) {
         const offset = cursorOffset ?? (page - 1) * limit;
         const hits = await orderedHits(blocks, offset, limit, (extra, skip, take) => this.searchIndex!.search(q, {
           limit: take,
@@ -348,6 +350,7 @@ export class ProductsService {
     if (view === 'card') return { select: productCardSelect() };
     return {
       include: {
+        business: businessSelect,
         seller: { select: { id: true, storeName: true, logoUrl: true, city: true, kycStatus: true, followersCount: true } },
         subcategory: { include: { category: true } },
         offers: { where: activeOfferWhere(), take: 1 },
@@ -372,6 +375,7 @@ export class ProductsService {
     const product = await this.prisma.product.findUnique({
       where: { id },
       include: {
+        business: businessSelect,
         seller: {
           select: { id: true, storeName: true, logoUrl: true, department: true, city: true, kycStatus: true, followersCount: true },
         },
@@ -450,12 +454,16 @@ export class ProductsService {
 
     let updated;
     try {
-      updated = await this.prisma.product.update({
+      const update = (tx: Prisma.TransactionClient) => tx.product.update({
         where: { id: productId },
         data,
         include: { subcategory: true },
         omit: WITH_COST,
       });
+      updated = dto.businessId ? await this.prisma.$transaction(async tx => {
+        await checkBusiness(tx,seller.id,dto.businessId);
+        return update(tx);
+      }) : await update(this.prisma);
     } catch (error) {
       if (error.code === 'P2003') {
         throw new NotFoundException('Subcategoría no encontrada o inválida');
@@ -500,6 +508,7 @@ export class ProductsService {
         skip: (page - 1) * limit,
         take: limit,
         include: {
+          business: businessSelect,
           subcategory: { include: { category: true } },
           offers: { where: { status: 'ACTIVE' }, take: 1 },
         },
@@ -701,4 +710,12 @@ export class ProductsService {
   async syncViewCounts(updates: { id: string; viewCount: number }[]) {
     await this.searchIndex?.updateViewCounts(updates);
   }
+}
+
+async function checkBusiness(tx: Prisma.TransactionClient, sellerId: string, id?: string | null) {
+  if (id == null) return;
+  const rows = await tx.$queryRaw<
+    { id: string }[]
+  >`SELECT id FROM "StoreBusiness" WHERE id = ${id} AND "sellerId" = ${sellerId} AND "deletedAt" IS NULL FOR SHARE`;
+  if (!rows.length) throw new BadRequestException('El negocio no pertenece a tu tienda');
 }

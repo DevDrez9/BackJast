@@ -153,6 +153,17 @@ describe('programación de lives', () => {
     expect(notifications.createBatch).toHaveBeenCalledWith(['reminded'], 'Live cancelado', 'Estreno', '/lives/future');
   });
 
+  it('cancela solo los lives sin fecha abandonados hace dos días', async () => {
+    const { service, prisma } = setup();
+    prisma.live.updateMany.mockResolvedValueOnce({ count: 3 });
+    const cutoff = new Date(Date.now() - 2 * 24 * 60 * 60_000);
+    await service.cancelAbandoned();
+    expect(prisma.live.updateMany).toHaveBeenCalledWith({
+      where: { status: 'SCHEDULED', scheduledAt: null, startedAt: null, scheduleId: null, updatedAt: { lt: cutoff } },
+      data: { status: 'CANCELLED', endedAt: new Date(), endedReason: 'El live no inició' },
+    });
+  });
+
   it('registra y retira recordatorios y programa un job a diez minutos', async () => {
     const { service, prisma, queue, notifications } = setup();
     await expect(service.remind('reminded', 'live', true)).resolves.toEqual({ isReminded: true });
@@ -165,9 +176,24 @@ describe('programación de lives', () => {
     expect(prisma.liveReminder.deleteMany).toHaveBeenCalledWith({ where: { liveId: 'live', userId: 'reminded' } });
   });
 
+  it('reserva por tienda y seguidor durante seis horas y mantiene recordatorios', async () => {
+    const { service, prisma, notifications } = setup();
+    prisma.$queryRaw.mockResolvedValueOnce([{ userId: 'fan' }]).mockResolvedValueOnce([]);
+    for (const liveId of ['live', 'otro']) await service.notifyFollowers({ data: { liveId } } as Job<{ liveId: string }>);
+    const sql = prisma.$queryRaw.mock.calls[0][0].join('');
+    expect(sql).toContain('"notifyLives"');
+    expect(sql).toContain('ON CONFLICT ("sellerId","userId")');
+    expect(sql).toContain("INTERVAL '6 hours'");
+    expect(notifications.pushBatch.mock.calls.map((c) => c[0])).toEqual([
+      ['fan', 'both', 'reminded'],
+      ['both', 'reminded'],
+    ]);
+  });
+
   it('envía un solo aviso inicial por usuario y excluye al dueño', async () => {
     const { service, prisma, notifications } = setup();
     prisma.live.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    prisma.$queryRaw.mockResolvedValueOnce([{userId:'both'}]);
     const job = { data: { liveId: 'live' } } as Job<{ liveId: string }>;
     await service.notifyFollowers(job);
     await service.notifyFollowers(job);

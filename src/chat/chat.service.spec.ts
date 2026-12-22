@@ -52,6 +52,25 @@ describe('ChatService', () => {
     prisma = module.get<PrismaService>(PrismaService);
   });
 
+  it.each([['buyer', 'BUYER'], ['owner', 'SELLER'], ['staff', 'STAFF']])('video de %s conserva el texto en historial y bandeja', async (sender, kind) => {
+    const session = { id: 'chat', sellerId: 'store', seller: { userId: 'owner' }, buyer: { userId: 'buyer' } };
+    prisma.chatSession.findUnique.mockResolvedValue(session);
+    prisma.storeStaff.findUnique.mockResolvedValue({ sellerId: 'store', isActive: true });
+    prisma.chatVideo = { updateMany: jest.fn().mockResolvedValueOnce({ count: 1 }).mockResolvedValue({ count: 0 }) };
+    prisma.message.create.mockImplementation(({ data }) => ({ id: 'message', ...data }));
+    const meta = { type: 'video' as const, videoId: 'v', url: 'https://example.com/media/v/12345678.mp4', posterUrl: 'poster', width: 1, height: 2, durationMs: 4500 };
+    const { message } = await service.saveVideo('chat', sender, meta);
+    const expected = { kind, content: 'Video: ' + meta.url, meta };
+    expect(message).toMatchObject({ ...expected, showDisclaimer: false });
+    prisma.message.findMany.mockResolvedValue([message]);
+    expect(await service.getSessionMessages('chat', sender)).toMatchObject([expected]);
+    prisma.chatSession.findMany.mockResolvedValue([{ ...session, buyer: { userId: 'buyer', user: { displayName: 'Cliente' } }, messages: [message] }]);
+    const [inbox] = await service.getUserSessions('buyer', { role: 'buyer' });
+    expect(inbox.lastMessage).toMatchObject(expected);
+    await expect(service.saveVideo('chat', sender, meta)).rejects.toThrow();
+    expect(prisma.message.create).toHaveBeenCalledTimes(1);
+  });
+
   describe('comprobante de pago', () => {
     const base = 'https://cdn.example.com/media';
     const imageUrl = base + '/uploads/chat/proof.webp';
@@ -136,17 +155,21 @@ describe('ChatService', () => {
     });
 
     it('marca pagado un chat sin orden y no duplica el mensaje al repetir', async () => {
+      const notify=jest.fn().mockResolvedValue(undefined);
+      service=new ChatService(prisma,undefined,undefined,{createNotification:notify} as never);
       const concluded = { ...session, stage: 'VENTA_CONCLUIDA' };
       prisma.chatSession.updateMany.mockResolvedValueOnce({ count: 1 });
-      prisma.chatSession.findUnique.mockResolvedValueOnce(session).mockResolvedValue(concluded);
+      prisma.chatSession.findUnique.mockResolvedValueOnce({...session,product:{title:"Polera"},seller:{...session.seller,storeName:"Moda"}}).mockResolvedValue(concluded);
       jest.spyOn(service, 'getSessionDetail').mockResolvedValue(concluded);
 
       await expect(service.markPaid('chat', 'owner')).resolves.toMatchObject({ stage: 'VENTA_CONCLUIDA', orderId: null });
       await expect(service.markPaid('chat', 'owner')).resolves.toMatchObject({ stage: 'VENTA_CONCLUIDA', orderId: null });
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith('buyer','Compra realizada','Compraste Polera en Moda.','CHAT','/chat/chat');
       expect(prisma.message.create).toHaveBeenCalledTimes(1);
       expect(prisma.message.create).toHaveBeenCalledWith({
         include: expect.objectContaining({ chatSession: expect.any(Object) }),
-        data: { chatSessionId: 'chat', kind: 'SYSTEM', content: 'La tienda marcó este pedido como pagado' },
+        data: { chatSessionId: 'chat', kind: 'SYSTEM', content: 'La tienda marcó este pedido como pagado. Ya puedes dejar tu reseña.',meta:{type:'review_request'} },
       });
     });
 
@@ -757,6 +780,7 @@ describe('ChatService', () => {
     prisma.saleOffer = { findFirst: jest.fn().mockResolvedValue(null) };
 
     await expect(service.getSessionDetail('chat1', 'buyer1')).resolves.toEqual({
+      canReview:false, reviewId:null,
       archived: false,
       id: 'chat1', stage: 'CONSULTA_NUEVA', buyerId: 'buyerProfile1', sellerId: 'sellerProfile1',
       buyer: { userId: 'buyer1' },
@@ -772,6 +796,15 @@ describe('ChatService', () => {
       product: { id: 'p1', title: 'Polera', imageUrls: [] },
       assignedStaff: null,
       messages: last ? [last] : [],
+    });
+
+    it('oculta la identidad personal del encargado al comprador', async () => {
+      prisma.chatSession.findMany.mockResolvedValue([
+        { ...session('chat', 'buyer'), assignedStaff: { id: 'e', displayName: 'Ana', email: 'staff@mail.com' } },
+      ]);
+      const [row] = await service.getUserSessions('buyer', { role: 'buyer' });
+      expect(row.assignedStaff).toBeNull();
+      expect(row.seller.storeName).toBe('Tienda');
     });
 
     it('returns the buyer photo and store logo in both list and detail', async () => {

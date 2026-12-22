@@ -1,3 +1,4 @@
+import { isSellerIdentityRequired } from '../config/app-settings';
 import { assertPublicStoreVisible } from '../plans/store-availability';
 import { Controller, Get, Headers, Param, Res } from '@nestjs/common';
 import { ApiExcludeEndpoint, ApiOkResponse, ApiTags } from '@nestjs/swagger';
@@ -147,6 +148,24 @@ export class ShareController {
           config: cfg,
         });
     this.sendPage(res, html, store ? 200 : 404);
+  }
+
+  @Public()
+  @Get('v/:id')
+  @ApiExcludeEndpoint()
+  async videoPage(@Param('id') id: string, @Res() res: Response) {
+    const config = shareConfig();
+    const video = await this.prisma.storeVideo.findFirst({
+      where: { id, status: 'READY', deletedAt: null, expiresAt: { gt: new Date() }, seller: { deletedAt: null, user: { status: 'ACTIVE' }, ...((await isSellerIdentityRequired(this.prisma)) ? { kycStatus: 'APPROVED' as const } : {}) } },
+      select: { sellerId: true, caption: true, posterUrl: true, seller: { select: { storeName: true } } },
+    });
+    const available = video && await assertPublicStoreVisible(this.prisma, video.sellerId).then(() => true, () => false);
+    const title = available ? video.seller.storeName : 'Video no disponible';
+    const description = available ? video.caption || 'Mira este video en Jast' : 'Este video ya no está disponible.';
+    return this.sendPage(res, renderSharePage({
+      route: 'v', id, config, canonicalUrl: config.baseUrl ? config.baseUrl + '/v/' + encodeURIComponent(id) : null,
+      title, description, heading: title, subheading: description, imageUrl: available ? video.posterUrl : null,
+    }), available ? 200 : 404);
   }
 
   @Public()

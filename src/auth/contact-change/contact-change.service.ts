@@ -116,6 +116,8 @@ export class ContactChangeService {
       }),
     ]);
 
+    if (email) await this.notifications.enqueueEmail(user.email, 'Solicitud de cambio de correo en Jast',
+      'Se solicitó cambiar tu correo. Si no fuiste tú, cancela la solicitud desde tu cuenta y cambia tu contraseña.');
     const what = email ? 'tu correo' : 'tu celular';
     const target = email ? email : phone!;
     await this.notifications.enqueueEmail(
@@ -128,6 +130,13 @@ export class ContactChangeService {
     );
 
     return { changeId: id, channel, sentTo: maskEmail(sendTo), expiresAt };
+  }
+
+  async cancel(userId:string) {
+    const result=await this.prisma.contactChangeRequest.updateMany({
+      where:{userId,confirmedAt:null,cancelledAt:null},data:{cancelledAt:new Date()}
+    });
+    return {cancelled:result.count>0};
   }
 
   async confirm(userId: string, changeId: string, code: string) {

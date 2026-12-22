@@ -197,7 +197,7 @@ export class AuthController {
   @ApiEndpoint({
     summary: 'Solicitar email de recuperación de contraseña (enlace + código de 6 dígitos)',
     description:
-      'Responde siempre el mismo mensaje, exista o no el email (evita enumeración de usuarios). Si existe, el correo trae:\n\n' +
+      'Responde siempre el mismo mensaje, exista o no el email (evita enumeración de usuarios). Si envías phone, debe coincidir con el celular de la misma cuenta. El correo trae:\n\n' +
       '- un **código de 6 dígitos** para restablecer desde la app: `POST /auth/reset-password { email, code, password }`;\n' +
       '- el link `FRONTEND_URL/reset-password?token=<jwt>` (web): `POST /auth/reset-password { token, password }`.\n\n' +
       'Ambos vencen en 15 minutos. Pedir otro correo anula el código anterior.',
@@ -206,7 +206,7 @@ export class AuthController {
   })
   @ApiCreatedResponse({ type: MessageResponseDto, example: { message: 'Si el correo existe, se enviará un enlace de recuperación' } })
   async forgotPassword(@Body() dto: ForgotPasswordDto) {
-    return this.authService.forgotPassword(dto.email);
+    return dto.phone === undefined ? this.authService.forgotPassword(dto.email) : this.authService.forgotPassword(dto.email, dto.phone);
   }
 
   @Throttle({ default: { limit: 5, ttl: 60000 } })

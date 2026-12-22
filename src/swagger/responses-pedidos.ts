@@ -134,6 +134,7 @@ export class AdminModeratedProductDto extends ProductEntity {
 // ───────────────────────────── Compartir ─────────────────────────────
 
 export class ShareConfigDto {
+  @ApiProperty({ type: String, nullable: true }) videoUrlTemplate: string | null;
   @ApiProperty({ example: true, description: 'false = no mostrar «Compartir» (falta PUBLIC_WEB_URL)' }) enabled: boolean;
   @ApiProperty({ type: String, nullable: true, example: 'https://jota.bo' }) baseUrl: string | null;
   @ApiProperty({ type: String, nullable: true, example: 'https://jota.bo/p/{productId}' }) productUrlTemplate: string | null;
