@@ -13,6 +13,7 @@ import {
 } from '../swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { Throttle } from '@nestjs/throttler';
 
 class UpgradeToSellerDto extends PickType(RegisterDto, ['ci'] as const) {}
 
@@ -22,10 +23,41 @@ class BlockedUserDto {
   @ApiProperty({ type: String, nullable: true }) profilePictureUrl: string | null;
 }
 
+class UserFollowStatusDto {
+  @ApiProperty() isFollowing: boolean;
+  @ApiProperty() followersCount: number;
+}
+
 @ApiTags('Users')
 @Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
+
+  @Post(':id/follow')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @ApiEndpoint({
+    summary: 'Seguir a una persona',
+    auth: true,
+    errors: { 400: 'Cuenta propia o con tienda', 404: 'Usuario no encontrado', 429: 'Demasiadas solicitudes' },
+  })
+  @ApiCreatedResponse({ type: UserFollowStatusDto })
+  follow(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
+    return this.usersService.setFollowing(user.userId, id, true);
+  }
+
+  @Delete(':id/follow')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @ApiEndpoint({
+    summary: 'Dejar de seguir a una persona',
+    auth: true,
+    errors: { 400: 'Cuenta propia o con tienda', 404: 'Usuario no encontrado', 429: 'Demasiadas solicitudes' },
+  })
+  @ApiOkResponse({ type: UserFollowStatusDto })
+  unfollow(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
+    return this.usersService.setFollowing(user.userId, id, false);
+  }
 
   @Post(':id/block')
   @HttpCode(204)

@@ -47,6 +47,25 @@ describe('StoresService', () => {
     expect(service).toBeDefined();
   });
 
+  it('rota solo la vitrina y conserva el orden por puntaje al paginar el muro', async () => {
+    const rows = Array.from({ length: 65 }, (_, i) => ({ id: `store-${i}`, score: 65 - i, isLive: i % 4 === 0 }));
+    const cache = { get: jest.fn().mockResolvedValue(rows) };
+    const wall = new StoresService(prismaService, {} as never, {} as never, cache as never);
+    const random = jest.spyOn(Math, 'random').mockReturnValueOnce(0.1).mockReturnValueOnce(0.2);
+    try {
+      const first = await wall.wall({ cursor: 0, limit: 10 });
+      const second = await wall.wall({ cursor: 0, limit: 10 });
+      expect(first.items).toHaveLength(10);
+      expect(first.items).not.toEqual(second.items);
+      expect([...first.items, ...second.items].every(row => row.score > 5)).toBe(true);
+      expect(first.nextCursor).toBe(10);
+      await expect(wall.wall({ cursor: 0, limit: 20 })).resolves.toEqual({ items: rows.slice(0, 20), nextCursor: 20 });
+      await expect(wall.wall({ cursor: 20, limit: 10 })).resolves.toEqual({ items: rows.slice(20, 30), nextCursor: 30 });
+    } finally {
+      random.mockRestore();
+    }
+  });
+
   describe('updatePaymentQr', () => {
     const imageUrl = 'https://images.example.com/qr.webp';
 

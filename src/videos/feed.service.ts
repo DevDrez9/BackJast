@@ -8,11 +8,23 @@ import { RedisService } from '../common/redis/redis.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { LivesService, LIVE_LIST_INCLUDE } from '../lives/lives.service';
 import { normalizeText, rankLives } from '../lives/live-recommendations.util';
-import { ready, videoDto, videoInclude, visibleSeller } from './videos.service';
+import { videoDto, videoInclude } from './videos.service';
+import {
+  otherVideos,
+  ready,
+  visibleSeller,
+  visibleVideos,
+} from './video-visibility';
 import { hour } from './video-media';
+import { followedPeople, personFollows } from '../users/user-follow.util';
 
 type Tab = 'foryou' | 'following' | 'lives';
-type Candidate = { id: string; sellerId: string; live: boolean; score: number };
+type Candidate = { id: string; ownerKey: string; live: boolean; score: number };
+type ForYouCandidate = Candidate & { seen: boolean };
+const ownerKey = (video: {
+  sellerId: string | null;
+  authorId: string | null;
+}) => video.sellerId ?? `user-${video.authorId!}`;
 export function feedScore(
   ageHours: number,
   views: number,
@@ -43,12 +55,12 @@ export function mix(rows: Candidate[]) {
   const result: Candidate[] = [];
   let turn = Number(!sorted[0]?.live);
   while (queues[0].length || queues[1].length) {
-    const last = result.at(-1)?.sellerId;
-    const avoid = last && result.at(-2)?.sellerId === last ? last : null;
+    const last = result.at(-1)?.ownerKey;
+    const avoid = last && result.at(-2)?.ownerKey === last ? last : null;
     let picked = false;
     for (const i of [turn, 1 - turn]) {
       let j = queues[i].length - 1;
-      while (j >= 0 && queues[i][j].sellerId === avoid) j--;
+      while (j >= 0 && queues[i][j].ownerKey === avoid) j--;
       if (j < 0) continue;
       result.push(...queues[i].splice(j, 1));
       turn = 1 - i;
@@ -60,7 +72,53 @@ export function mix(rows: Candidate[]) {
   return result;
 }
 
-type Snapshot = { userId: string; tab: Tab; ids: string[] };
+export function mixForYou(rows: ForYouCandidate[], random = Math.random) {
+  const sorted = rows
+    // Primero lo no visto, por puntaje; lo ya visto va después, al azar.
+    .map((row) => ({
+      row,
+      tier: Number(!row.seen),
+      key: row.seen ? random() : row.score,
+    }))
+    .sort(
+      (a, b) =>
+        a.tier - b.tier || a.key - b.key || b.row.id.localeCompare(a.row.id),
+    );
+  const videos: ForYouCandidate[] = [];
+  const lives: ForYouCandidate[] = [];
+  for (const { row } of sorted) (row.live ? lives : videos).push(row);
+
+  const result: ForYouCandidate[] = [];
+  const blockSize = () => 3 + Math.floor(random() * 3);
+  let videosUntilLive = blockSize();
+  while (videos.length || lives.length) {
+    const last = result.at(-1)?.ownerKey;
+    const avoid = last === result.at(-2)?.ownerKey ? last : undefined;
+    const preferVideo =
+      videos.length > 0 && (videosUntilLive > 0 || !lives.length);
+    let queue = preferVideo ? videos : lives;
+    let index = queue.findLastIndex((row) => row.ownerKey !== avoid);
+    if (index < 0) {
+      const alternative = preferVideo ? lives : videos;
+      const alternativeIndex = alternative.findLastIndex(
+        (row) => row.ownerKey !== avoid,
+      );
+      if (alternativeIndex >= 0) {
+        queue = alternative;
+        index = alternativeIndex;
+      } else {
+        index = queue.length - 1;
+      }
+    }
+    const [row] = queue.splice(index, 1);
+    result.push(row);
+    if (row.live) videosUntilLive = blockSize();
+    else videosUntilLive--;
+  }
+  return result;
+}
+
+type Snapshot = { userId: string; tab: Tab; authors?: 'all'; ids: string[] };
 @Injectable()
 export class FeedService {
   constructor(
@@ -78,6 +136,7 @@ export class FeedService {
         select: {
           id: true,
           sellerId: true,
+          authorId: true,
           publishedAt: true,
           caption: true,
           likesCount: true,
@@ -135,9 +194,10 @@ export class FeedService {
     tab: Tab,
     userId: string | undefined,
     visible: Awaited<ReturnType<typeof visibleSeller>>,
+    allAuthors: boolean,
   ) {
     const now = new Date();
-    const [{ videos, lives }, signals, views, sales, stores] =
+    const [{ videos, lives }, signals, views, sales, stores, nonStoreVideos] =
       await Promise.all([
         this.candidates(),
         userId ? this.lives.recommendationSignals(userId, now) : undefined,
@@ -147,7 +207,7 @@ export class FeedService {
               select: {
                 videoId: true,
                 watchedMs: true,
-                video: { select: { sellerId: true } },
+                video: { select: { sellerId: true, authorId: true } },
               },
             })
           : [],
@@ -167,6 +227,24 @@ export class FeedService {
           where: visible,
           select: { id: true },
         }),
+        allAuthors
+          ? this.db.storeVideo.findMany({
+              where: {
+                ...ready(),
+                ...(tab === 'following'
+                  ? {
+                      authorType: 'BUYER',
+                      author: {
+                        followsReceived: {
+                          some: { followerId: userId, ...personFollows(userId) },
+                        },
+                      },
+                    }
+                  : { OR: otherVideos(userId) }),
+              },
+              select: { id: true },
+            })
+          : [],
       ]);
     const following = new Set(signals?.following);
     const eligible = new Set(
@@ -201,14 +279,16 @@ export class FeedService {
     }
     const affinity = new Set([
       ...(signals?.affinity ?? []),
-      ...[...views].filter((v) => v.watchedMs > 0).map((v) => v.video.sellerId),
+      ...[...views]
+        .filter((v) => v.watchedMs > 0)
+        .map((v) => ownerKey(v.video)),
     ]);
     const seen = new Set(views.map((v) => v.videoId));
     const terms = new Set(signals?.searches.flatMap((s) => s.terms));
     for (const s of signals?.searches ?? [])
       if (s.categoryId) categories.set(s.categoryId, 1);
     const score = (
-      seller: string,
+      owner: string,
       date: Date | null,
       n: number,
       likes: number,
@@ -223,23 +303,27 @@ export class FeedService {
           normalizeText(title)
             .split(' ')
             .some((t) => terms.has(t)));
-      return feedScore(
-        date ? (+now - +date) / hour : 0,
-        n,
-        likes,
-        shares,
-        following.has(seller),
-        interest,
-        affinity.has(seller),
-        watched,
-      );
+      return {
+        score: feedScore(
+          date ? (+now - +date) / hour : 0,
+          n,
+          likes,
+          shares,
+          following.has(owner) || (tab === 'following' && owner.startsWith('user-')),
+          interest,
+          affinity.has(owner),
+          watched,
+        ),
+        seen: watched,
+      };
     };
-    return mix([
+    const eligibleNonStore = new Set(nonStoreVideos.map((v) => v.id));
+    const rows = [
       ...active.map((l) => ({
         id: 'L' + l.id,
-        sellerId: l.sellerId,
+        ownerKey: l.sellerId,
         live: true,
-        score: score(
+        ...score(
           l.sellerId,
           l.startedAt,
           l.viewerCount,
@@ -251,30 +335,40 @@ export class FeedService {
         ),
       })),
       ...videos
-        .filter((v) => eligible.has(v.sellerId))
+        .filter((v) =>
+          v.sellerId ? eligible.has(v.sellerId) : eligibleNonStore.has(v.id),
+        )
         .map((v) => ({
           id: 'V' + v.id,
-          sellerId: v.sellerId,
+          ownerKey: ownerKey(v),
           live: false,
-          score: score(
-            v.sellerId,
+          ...score(
+            ownerKey(v),
             v.publishedAt,
             v.viewCount,
             v.likesCount,
             v.sharesCount,
-            [v.product?.subcategory.categoryId, v.seller.storeCategoryId],
+            [v.product?.subcategory.categoryId, v.seller?.storeCategoryId],
             [v.caption, v.product?.title].join(' '),
             seen.has(v.id),
           ),
         })),
-    ]).map((x) => x.id);
+    ];
+    return (tab === 'foryou' ? mixForYou(rows) : mix(rows)).map((x) => x.id);
   }
-  async page(tab: Tab, userId?: string, cursor?: string, limit = 15) {
+  async page(
+    tab: Tab,
+    userId?: string,
+    cursor?: string,
+    limit = 15,
+    authors?: 'all',
+  ) {
     if (tab === 'following' && !userId)
       throw new UnauthorizedException(
         'Inicia sesión para ver las tiendas que sigues',
       );
     const seller = await visibleSeller(this.db, userId);
+    const allAuthors = tab !== 'lives' && authors === 'all';
     const [key, offset = '0', prev = '', penultimate = ''] = cursor?.split(
       ':',
     ) ?? [randomUUID()];
@@ -288,6 +382,7 @@ export class FeedService {
       if (
         !snapshot ||
         snapshot.tab !== tab ||
+        snapshot.authors !== authors ||
         snapshot.userId !== (userId ?? '')
       )
         throw new BadRequestException('Actualiza el feed');
@@ -295,7 +390,8 @@ export class FeedService {
       snapshot = {
         userId: userId ?? '',
         tab,
-        ids: await this.order(tab, userId, seller),
+        authors,
+        ids: await this.order(tab, userId, seller, allAuthors),
       };
     const ids = snapshot.ids.slice(+offset, +offset + limit * 3);
     const byType = (type: string) =>
@@ -304,7 +400,11 @@ export class FeedService {
       liveIds = byType('L');
     const [videos, lives, likes, follows, reminders] = await Promise.all([
       this.db.storeVideo.findMany({
-        where: { id: { in: videoIds }, ...ready(), seller },
+        where: {
+          id: { in: videoIds },
+          ...ready(),
+          ...visibleVideos(seller, userId, allAuthors),
+        },
         include: videoInclude,
       }),
       this.db.live.findMany({
@@ -333,24 +433,31 @@ export class FeedService {
       following: new Set(follows.map((f) => f.sellerId)),
       reminded: new Set(reminders.map((r) => r.liveId)),
     };
+    const people = await followedPeople(
+      this.db,
+      userId,
+      videos.flatMap((v) => v.authorType === 'BUYER' && v.authorId ? [v.authorId] : []),
+    );
     const liked = new Set(likes.map((x) => x.videoId));
     type Item =
       | { type: 'VIDEO'; video: ReturnType<typeof videoDto> }
       | { type: 'LIVE'; live: ReturnType<LivesService['listView']> };
-    const rows = new Map<string, { sellerId: string; item: Item }>([
+    const rows = new Map<string, { ownerKey: string; item: Item }>([
       ...videos.map(
         (v) =>
           [
             'V' + v.id,
             {
-              sellerId: v.sellerId,
+              ownerKey: ownerKey(v),
               item: {
                 type: 'VIDEO' as const,
                 video: videoDto(
                   v,
                   userId,
                   liked.has(v.id),
-                  flags.following.has(v.sellerId),
+                  v.authorType === 'BUYER'
+                    ? !!v.authorId && people.has(v.authorId)
+                    : !!v.sellerId && flags.following.has(v.sellerId),
                 ),
               },
             },
@@ -361,7 +468,7 @@ export class FeedService {
           [
             'L' + l.id,
             {
-              sellerId: l.sellerId,
+              ownerKey: l.sellerId,
               item: {
                 type: 'LIVE' as const,
                 live: this.lives.listView(l, userId ? flags : undefined),
@@ -379,13 +486,16 @@ export class FeedService {
       const row = rows.get(id);
       if (
         !row ||
-        (tab === 'following' && !flags.following.has(row.sellerId)) ||
-        (tab !== 'lives' && last === before && last === row.sellerId)
+        (tab === 'following' &&
+          (!(row.item.type === 'VIDEO'
+            ? row.item.video.author.isFollowing
+            : flags.following.has(row.ownerKey)) ||
+            (last === before && last === row.ownerKey)))
       )
         continue;
       items.push(row.item);
       before = last;
-      last = row.sellerId;
+      last = row.ownerKey;
       if (items.length === limit) break;
     }
     const nextCursor =

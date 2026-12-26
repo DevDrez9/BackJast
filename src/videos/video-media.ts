@@ -5,7 +5,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { Prisma } from '@prisma/client';
+import { Prisma, VideoAuthorType } from '@prisma/client';
 import { createHmac, randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -15,6 +15,17 @@ import {
 } from '../lives/lives-security.util';
 
 export const hour = 3600000;
+export const videoDays = 7;
+export const videoLifetime = videoDays * 24 * hour;
+export const videoLimits = {
+  SELLER: { maxActive: 10, maxDurationSec: 180, maxBytes: 600 * 1024 ** 2 },
+  BUYER: { maxActive: 3, maxDurationSec: 60, maxBytes: 300 * 1024 ** 2 },
+  ADMIN: { maxActive: 20, maxDurationSec: 180, maxBytes: 600 * 1024 ** 2 },
+} satisfies Record<
+  VideoAuthorType,
+  { maxActive: number; maxDurationSec: number; maxBytes: number }
+>;
+const chatLimits = { maxDurationSec: 15, maxBytes: 80 * 1024 ** 2 };
 export const pending = {
   deletedAt: null,
   status: { in: ['UPLOADING', 'PROCESSING'] },
@@ -39,15 +50,19 @@ function origin() {
   return new URL(raw).origin;
 }
 
-export function uploadTicket(sub: string, purpose: VideoEvent['purpose']) {
+export function uploadTicket(
+  sub: string,
+  purpose: VideoEvent['purpose'],
+  authorType: VideoAuthorType = 'SELLER',
+) {
   const secret = process.env.LIVES_TOKEN_SECRET;
   if (!secret || !process.env.LIVES_SERVICE_SECRET)
     throw new ServiceUnavailableException('Videos no disponibles');
   const videoId = randomUUID(),
     iat = Math.floor(Date.now() / 1000),
     exp = iat + 1800;
-  const maxBytes = (purpose === 'STORE' ? 300 : 80) * 1024 ** 2,
-    maxDurationSec = purpose === 'STORE' ? 30 : 15;
+  const { maxBytes, maxDurationSec } =
+    purpose === 'STORE' ? videoLimits[authorType] : chatLimits;
   const payload = {
     sub,
     videoId,
@@ -74,9 +89,10 @@ export function uploadTicket(sub: string, purpose: VideoEvent['purpose']) {
   };
 }
 
-export function readyMedia(e: VideoEvent) {
+export function readyMedia(e: VideoEvent, authorType?: VideoAuthorType) {
   const path = origin() + '/media/v/' + e.videoId;
   const { width, height, durationMs, sizeBytes, videoUrl, posterUrl } = e;
+  const { maxDurationSec } = authorType ? videoLimits[authorType] : chatLimits;
   if (
     videoUrl !== path + '.mp4' ||
     posterUrl !== path + '.jpg' ||
@@ -84,7 +100,7 @@ export function readyMedia(e: VideoEvent) {
       (x) => Number.isSafeInteger(x) && x! > 0 && x! <= 2147483647,
     ) ||
     Math.min(width!, height!) > (e.purpose === 'STORE' ? 1080 : 720) ||
-    durationMs! > (e.purpose === 'STORE' ? 30500 : 15500)
+    durationMs! > maxDurationSec * 1000 + 500
   )
     throw new BadRequestException('Datos de video inválidos');
   return {
@@ -137,9 +153,10 @@ export class VideoCleanup {
     return true;
   }
   async account(userId: string) {
+    const authored = { OR: [{ seller: { userId } }, { authorId: userId }] };
     const [store, chat] = await Promise.all([
       this.db.storeVideo.findMany({
-        where: { seller: { userId } },
+        where: authored,
         select: { id: true },
       }),
       this.db.chatVideo.findMany({
@@ -175,6 +192,7 @@ export class VideoCleanup {
           ...stale,
           { expiresAt: { lte: new Date(now) } },
           { seller: { deletedAt: { not: null } } },
+          { author: { deletedAt: { not: null } } },
         ],
       },
       data: { deletedAt: new Date(now) },

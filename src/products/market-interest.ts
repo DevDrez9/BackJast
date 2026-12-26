@@ -43,7 +43,7 @@ export function interestProfile(signals: { signal: Signal; weight: number }[]): 
   return { categories: best('categoryId', 3), subcategories: best('subcategoryId', 5), audiences: best('audience', 1) };
 }
 
-export async function marketInterest(db: PrismaService, redis: RedisService | undefined, userId: string, q?: string) {
+async function loadMarketInterest(db: PrismaService, redis: RedisService | undefined, userId: string, q?: string) {
   const key = 'market:signals:' + userId;
   let profile = await redis?.getJson<Interests>(key);
   const catalog = q || !profile ? await db.category.findMany({
@@ -79,7 +79,16 @@ export async function marketInterest(db: PrismaService, redis: RedisService | un
     profile = interestProfile(signals);
     await redis?.setJson(key, profile, 300);
   }
-  return priorities(profile, q ? infer(q, catalog) : undefined);
+  return { profile, hint: q ? infer(q, catalog) : undefined };
+}
+
+export async function marketInterestProfile(db: PrismaService, redis: RedisService | undefined, userId: string) {
+  return (await loadMarketInterest(db, redis, userId)).profile;
+}
+
+export async function marketInterest(db: PrismaService, redis: RedisService | undefined, userId: string, q?: string) {
+  const { profile, hint } = await loadMarketInterest(db, redis, userId, q);
+  return priorities(profile, hint);
 }
 
 // Cada bloque excluye los anteriores. Los productos sin público permanecen en el catálogo.

@@ -6,59 +6,79 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, VideoAuthorType } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { isUUID } from 'class-validator';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../common/redis/redis.service';
 import { RealtimeHub } from '../common/realtime/realtime-hub.service';
 import {
-  isTextFlagged,
+  captionProblem,
   sanitizeText,
 } from '../common/utils/content-filter.util';
 import { ChatService, VideoAlreadyHandled } from '../chat/chat.service';
 import { ChatGateway } from '../chat/chat.gateway';
-import {
-  assertStoreActive,
-  queryPausedStores,
-} from '../plans/store-availability';
+import { assertStoreActive } from '../plans/store-availability';
 import { isSellerIdentityRequired } from '../config/app-settings';
+import { resolveDisplayName } from '../users/display-name.util';
+import { followedPeople } from '../users/user-follow.util';
+import { viewerAvatar } from '../lives/live-avatar';
+import {
+  officialVideoName,
+  ready,
+  videoAuthorSelect,
+  visibleSeller,
+  visibleVideos,
+} from './video-visibility';
 import {
   hour,
   pending,
   readyMedia,
   uploadTicket,
   VideoCleanup,
+  videoDays,
   VideoEvent,
+  videoLifetime,
+  videoLimits,
 } from './video-media';
 
-export async function visibleSeller(db: PrismaService, userId?: string) {
-  const [paused, kyc] = await Promise.all([
-    queryPausedStores(db),
-    isSellerIdentityRequired(db),
-  ]);
-  return {
+const active = () =>
+  ({
     deletedAt: null,
-    id: { notIn: paused.map((x) => x.id) },
-    ...(kyc ? { kycStatus: 'APPROVED' as const } : {}),
-    user: {
-      deletedAt: null,
-      status: 'ACTIVE' as const,
-      ...(userId
-        ? {
-            blocksSent: { none: { blockedId: userId } },
-            blocksReceived: { none: { blockerId: userId } },
-          }
-        : {}),
-    },
+    OR: [
+      { status: 'UPLOADING', createdAt: { gt: new Date(Date.now() - hour) } },
+      { status: 'PROCESSING' },
+      ready(),
+    ],
+  }) satisfies Prisma.StoreVideoWhereInput;
+
+function uploadScope(
+  authorType: VideoAuthorType,
+  userId: string,
+  sellerId?: string,
+) {
+  return {
+    authorType,
+    ...(authorType === 'SELLER' ? { sellerId } : {}),
+    ...(authorType === 'BUYER' ? { authorId: userId } : {}),
   };
 }
-export const ready = () => ({
-  deletedAt: null,
-  status: 'READY' as const,
-  expiresAt: { gt: new Date() },
-});
+
+function ownedVideos(userId: string, activeStore = false) {
+  return {
+    OR: [
+      {
+        authorType: 'SELLER',
+        seller: { userId, ...(activeStore ? { deletedAt: null } : {}) },
+      },
+      { authorType: 'BUYER', authorId: userId },
+    ],
+  } satisfies Prisma.StoreVideoWhereInput;
+}
+
 export const videoInclude = {
+  _count: { select: { comments: true } },
+  author: { select: videoAuthorSelect },
   seller: {
     select: {
       id: true,
@@ -114,7 +134,20 @@ export function videoDto(
     product: p,
     business: b,
   } = v;
-  const { kycStatus, ...seller } = v.seller;
+  const { kycStatus, ...seller } = v.seller ?? {};
+  const author = v.seller
+    ? {
+        userId: v.seller.userId,
+        name: v.seller.storeName,
+        avatarUrl: v.seller.logoUrl,
+      }
+    : v.authorType === 'ADMIN'
+      ? { userId: null, name: officialVideoName, avatarUrl: null }
+      : {
+          userId: v.authorId,
+          name: resolveDisplayName(v.author),
+          avatarUrl: viewerAvatar(v.author),
+        };
   return {
     id,
     caption,
@@ -129,10 +162,15 @@ export function videoDto(
     likesCount,
     sharesCount,
     liked,
-    isOwner: userId === seller.userId,
+    commentsCount: v._count.comments,
+    isOwner: !!userId && userId === (v.seller?.userId ?? v.authorId),
+    authorType: v.authorType,
+    author: { ...author, isFollowing: v.authorType !== 'ADMIN' && isFollowing },
     status,
     ...(privateView ? { failReason: v.failReason } : {}),
-    seller: { ...seller, isVerified: kycStatus === 'APPROVED', isFollowing },
+    seller: v.seller
+      ? { ...seller, isVerified: kycStatus === 'APPROVED', isFollowing }
+      : null,
     business:
       b && !b.deletedAt
         ? {
@@ -165,51 +203,78 @@ export class VideosService {
     private hub: RealtimeHub,
     private cleanup: VideoCleanup,
   ) {}
+  async limits(userId: string) {
+    const seller = await this.db.sellerProfile.findFirst({
+      where: { userId, deletedAt: null },
+      select: { id: true },
+    });
+    const authorType = seller ? 'SELLER' : 'BUYER';
+    const activeCount = await this.db.storeVideo.count({
+      where: { ...uploadScope(authorType, userId, seller?.id), ...active() },
+    });
+    return {
+      authorType,
+      ...videoLimits[authorType],
+      activeCount,
+      days: videoDays,
+    };
+  }
   async upload(
     userId: string,
     dto: { caption?: string; productId?: string; businessId?: string },
+    official = false,
   ) {
     const caption = dto.caption ? sanitizeText(dto.caption) : null;
-    if (caption && isTextFlagged(caption))
-      throw new BadRequestException('Revisa el texto de tu video');
-    const ticket = uploadTicket(userId, 'STORE');
+    const problem = caption && captionProblem(caption);
+    if (problem) {
+      const messages = {
+        PHONE:
+          'Quita el número de celular del texto. Te pueden escribir por el chat de Jast.',
+        LINK: 'Quita el enlace del texto del video.',
+        WORD: 'Quita las malas palabras del texto del video.',
+      };
+      throw new BadRequestException(messages[problem]);
+    }
     const { businessId, productId } = dto;
-    const needsIdentity = await isSellerIdentityRequired(this.db);
-    await this.db.$transaction(async (tx) => {
-      const [seller] = await tx.$queryRaw<
-        { id: string }[]
-      >`SELECT id FROM "SellerProfile" WHERE "userId" = ${userId} AND "deletedAt" IS NULL FOR UPDATE`;
-      if (!seller) throw new ForbiddenException('Necesitas una tienda');
-      const sellerId = seller.id;
-      if (
-        needsIdentity &&
-        !(await tx.sellerProfile.findFirst({
-          where: { id: sellerId, kycStatus: 'APPROVED' },
-          select: { id: true },
-        }))
-      )
-        throw new ForbiddenException(
-          'Verifica tu identidad para publicar videos',
-        );
-      await assertStoreActive(tx, sellerId);
+    const needsIdentity =
+      !official && (await isSellerIdentityRequired(this.db));
+    return this.db.$transaction(async (tx) => {
+      const [seller] = official
+        ? []
+        : await tx.$queryRaw<
+            { id: string; kycStatus: string }[]
+          >`SELECT id, "kycStatus" FROM "SellerProfile" WHERE "userId" = ${userId} AND "deletedAt" IS NULL FOR UPDATE`;
+      const sellerId = seller?.id;
+      const authorType = official ? 'ADMIN' : seller ? 'SELLER' : 'BUYER';
+      if (seller) {
+        if (needsIdentity && seller.kycStatus !== 'APPROVED')
+          throw new ForbiddenException(
+            'Verifica tu identidad para publicar videos',
+          );
+        await assertStoreActive(tx, seller.id);
+      } else {
+        if (businessId != null || productId != null)
+          throw new BadRequestException(
+            'Solo las tiendas pueden etiquetar productos o negocios',
+          );
+        const [user] = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM "User" WHERE id = ${userId} AND "deletedAt" IS NULL AND status = 'ACTIVE' FOR UPDATE`;
+        if (!user)
+          throw new ForbiddenException(
+            'Tu cuenta no está habilitada para publicar videos',
+          );
+        // El cupo oficial se comparte entre todas las cuentas ADMIN.
+        if (official)
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(172904816, 1)`;
+      }
+      const max = videoLimits[authorType].maxActive;
       const count = await tx.storeVideo.count({
-        where: {
-          sellerId,
-          deletedAt: null,
-          OR: [
-            {
-              status: 'UPLOADING',
-              createdAt: { gt: new Date(Date.now() - hour) },
-            },
-            { status: 'PROCESSING' },
-            ready(),
-          ],
-        },
+        where: { ...uploadScope(authorType, userId, sellerId), ...active() },
       });
-      if (count >= 10)
+      if (count >= max)
         throw new ConflictException({
           code: 'VIDEO_LIMIT',
-          message: 'Ya tienes diez videos activos',
+          message: `Ya tienes ${max} videos activos. Borra uno para subir otro.`,
         });
       if (
         businessId != null &&
@@ -227,11 +292,20 @@ export class VideosService {
         }))
       )
         throw new BadRequestException('Producto inválido');
+      const ticket = uploadTicket(userId, 'STORE', authorType);
       await tx.storeVideo.create({
-        data: { id: ticket.videoId, sellerId, businessId, productId, caption },
+        data: {
+          id: ticket.videoId,
+          authorType,
+          authorId: seller ? null : userId,
+          sellerId,
+          businessId,
+          productId,
+          caption,
+        },
       });
+      return ticket;
     });
-    return ticket;
   }
   async chatUpload(userId: string, sessionId: string) {
     await this.chat.checkMessageAccess(sessionId, userId);
@@ -292,7 +366,10 @@ export class VideosService {
           });
       } else await this.db.storeVideo.updateMany({ where, data });
     } else {
-      const media = readyMedia(e);
+      const media = readyMedia(
+        e,
+        'authorType' in row ? row.authorType : undefined,
+      );
       if ('sessionId' in row) {
         const { videoUrl: url, posterUrl, width, height, durationMs } = media;
         try {
@@ -328,7 +405,7 @@ export class VideosService {
             ...media,
             status: 'READY',
             publishedAt,
-            expiresAt: new Date(+publishedAt + 168 * hour),
+            expiresAt: new Date(+publishedAt + videoLifetime),
           },
         });
       }
@@ -340,19 +417,40 @@ export class VideosService {
     mode: 'mine' | 'admin' | 'store' | 'detail' = 'detail',
     id?: string,
     cursor?: string,
+    author?: VideoAuthorType,
   ) {
     const privateView = mode === 'mine' || mode === 'admin';
     const where: Prisma.StoreVideoWhereInput = privateView
       ? {
           deletedAt: null,
-          ...(mode === 'mine' ? { seller: { userId, deletedAt: null } } : {}),
+          ...(mode === 'mine'
+            ? ownedVideos(userId!, true)
+            : { authorType: author }),
         }
       : {
           ...ready(),
-          seller: await visibleSeller(this.db, userId),
+          ...visibleVideos(
+            await visibleSeller(this.db, userId),
+            userId,
+            mode === 'detail',
+          ),
           ...(mode === 'store' ? { sellerId: id } : { id }),
         };
-    const limit = mode === 'admin' ? 50 : 10;
+    return this.videoPage(
+      where,
+      userId,
+      cursor,
+      mode === 'admin' ? 50 : 10,
+      privateView,
+    );
+  }
+  async videoPage(
+    where: Prisma.StoreVideoWhereInput,
+    userId?: string,
+    cursor?: string,
+    limit = 10,
+    privateView = false,
+  ) {
     const rows = await this.db.storeVideo.findMany({
       where,
       include: videoInclude,
@@ -360,35 +458,49 @@ export class VideosService {
       take: limit + 1,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
-    const [likes, follows] = userId
+    const [likes, follows, people] = userId
       ? await Promise.all([
           this.db.storeVideoLike.findMany({
             where: { userId, videoId: { in: rows.map((v) => v.id) } },
           }),
           this.db.storeFollow.findMany({
-            where: { userId, sellerId: { in: rows.map((v) => v.sellerId) } },
+            where: {
+              userId,
+              sellerId: {
+                in: rows.flatMap((v) => (v.sellerId ? [v.sellerId] : [])),
+              },
+            },
           }),
+          followedPeople(
+            this.db,
+            userId,
+            rows.flatMap((v) => v.authorType === 'BUYER' && v.authorId ? [v.authorId] : []),
+          ),
         ])
-      : [[], []];
+      : [[], [], new Set<string>()];
     const items = rows.slice(0, limit).map((v) =>
       videoDto(
         v,
         userId,
         likes.some((l) => l.videoId === v.id),
-        follows.some((f) => f.sellerId === v.sellerId),
+        v.authorType === 'BUYER'
+          ? !!v.authorId && people.has(v.authorId)
+          : follows.some((f) => f.sellerId === v.sellerId),
         privateView,
       ),
     );
     return { items, nextCursor: rows.length > limit ? items.at(-1)!.id : null };
   }
-  async detail(id: string, userId?: string) {
+  async detail(id: string, userId?: string, allAuthors = false) {
     const [video] = (await this.list(userId, 'detail', id)).items;
     if (!video) throw new NotFoundException('Video no disponible');
+    if (!allAuthors && video.authorType !== 'SELLER')
+      throw new NotFoundException('Actualiza Jast para ver este video');
     return video;
   }
   async remove(id: string, userId?: string) {
     const result = await this.db.storeVideo.updateMany({
-      where: { id, ...(userId ? { seller: { userId } } : {}) },
+      where: { id, ...(userId ? ownedVideos(userId) : {}) },
       data: { deletedAt: new Date() },
     });
     if (!result.count) throw new NotFoundException('Video no encontrado');
@@ -403,8 +515,16 @@ export class VideosService {
     visitor = '',
   ) {
     const video = await this.db.storeVideo.findFirst({
-      where: { id, ...ready(), seller: await visibleSeller(this.db, userId) },
-      select: { seller: { select: { userId: true } }, viewCount: true },
+      where: {
+        id,
+        ...ready(),
+        ...visibleVideos(await visibleSeller(this.db, userId), userId),
+      },
+      select: {
+        seller: { select: { userId: true } },
+        authorId: true,
+        viewCount: true,
+      },
     });
     if (!video) throw new NotFoundException('Video no disponible');
     const where = { id };
@@ -416,14 +536,14 @@ export class VideosService {
       });
     if (
       action === 'view' &&
-      (video.seller.userId === userId ||
+      ((userId && userId === (video.seller?.userId ?? video.authorId)) ||
         (!userId &&
           !(await this.redis.acquire(
             'video:view:' +
               id +
               ':' +
               createHash('sha256').update(visitor).digest('hex'),
-            168 * hour,
+            videoLifetime,
           ))))
     )
       return { viewCount: video.viewCount };

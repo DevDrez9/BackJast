@@ -1,4 +1,6 @@
 import { Prisma } from '@prisma/client';
+import { PATH_METADATA } from '@nestjs/common/constants';
+import { LivesController } from './lives.controller';
 import { LivesService } from './lives.service';
 
 const live = {
@@ -11,6 +13,54 @@ const live = {
     product: { id: 'product', price: new Prisma.Decimal(100), stockAvailable: 0, stockReserved: 1, status: 'ACTIVE' },
   }],
 };
+
+it('devuelve los seguidores y el vínculo del participante sin tienda', async () => {
+  const participant = {
+    displayName: 'Ana',
+    profilePictureUrl: 'ana.webp',
+    createdAt: new Date(1000),
+    _count: { storeFollows: 7, followsReceived: 3 },
+    followsReceived: [{ followerId: 'viewer' }],
+    sellerProfile: null,
+  };
+  const findFirst = jest.fn().mockResolvedValue(participant);
+  const prisma = {
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    live: { findFirst: jest.fn().mockResolvedValue(live) },
+    user: { findFirst },
+  };
+  const service = new LivesService(prisma as never, {} as never);
+  await expect(service.participant('live', 'ana', 'viewer')).resolves.toMatchObject({
+    store: null, userId: 'ana', followingCount: 7, isFollowing: true, followersCount: 3,
+  });
+  expect(findFirst).toHaveBeenCalledTimes(1);
+  expect(findFirst.mock.calls[0][0]).toMatchObject({
+    where: { id: 'ana', liveViewers: { some: { liveId: 'live' } } },
+    select: {
+      followsReceived: { where: { followerId: 'viewer' } },
+      _count: { select: { followsReceived: { where: {
+        follower: { status: 'ACTIVE', deletedAt: null },
+        followed: {
+          blocksSent: { none: { blockedId: 'viewer' } },
+          blocksReceived: { none: { blockerId: 'viewer' } },
+          sellerProfile: { isNot: { deletedAt: null } },
+        },
+      } } } },
+    },
+  });
+  findFirst.mockResolvedValueOnce({
+    ...participant,
+    followsReceived: undefined,
+  });
+  await expect(service.participant('live', 'ana')).resolves.toMatchObject({
+    isFollowing: false, followersCount: 3,
+  });
+});
+
+it('registra la ruta de participantes del contrato y conserva la anterior', () => {
+  expect(Reflect.getMetadata(PATH_METADATA, LivesController.prototype.participant))
+    .toEqual([':id/participants/:userId', ':id/users/:userId']);
+});
 
 it('scope following requiere sesión y devuelve flags, portada y contador', async () => {
   const prisma = {

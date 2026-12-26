@@ -8,7 +8,7 @@ import { ZONE_VIEW_SELECT } from '../delivery/delivery-zones/zone.util';
 import { isPaymentsEnabled } from '../config/payments-enabled';
 import { hasPickupLocation } from '../stores/pickup-location.util';
 import { PLAN_BENEFIT_SELECT, planBenefits } from '../plans/plan-benefits.util';
-import { Injectable, ConflictException, BadRequestException, NotFoundException, Inject, Optional, Logger, OnModuleInit, UnauthorizedException } from '@nestjs/common';
+import { Injectable, ConflictException, BadRequestException, ForbiddenException, NotFoundException, Inject, Optional, Logger, OnModuleInit, UnauthorizedException } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { randomUUID } from 'crypto';
@@ -23,11 +23,20 @@ import { displayNameFromEmail, normalizeDisplayName, resolveDisplayName } from '
 import { resolveSellerTerms } from '../plans/commission.util';
 import { grantLaunchTrial, trialOpen } from '../plans/launch-trial.util';
 import { phoneLookupVariants } from '../common/utils/phone.util';
+import { activeStore, activeUser, visibleUser } from './user-follow.util';
 
 const CONSENT_ORDER: Prisma.UserConsentOrderByWithRelationInput[] = [
   { createdAt: 'desc' },
   { id: 'desc' },
 ];
+
+async function lockUserPair(tx: Prisma.TransactionClient, first: string, second: string) {
+  // Bloquear y seguir adquieren las filas en el mismo orden y esperan si una cuenta se está dando de baja.
+  await tx.$queryRaw`
+    SELECT id FROM "User" WHERE id IN (${first}, ${second})
+    ORDER BY id FOR NO KEY UPDATE
+  `;
+}
 
 @Injectable()
 export class UsersService implements OnModuleInit {
@@ -42,14 +51,47 @@ export class UsersService implements OnModuleInit {
 
   async blockUser(blockerId: string, blockedId: string) {
     if (blockerId === blockedId) throw new BadRequestException('No puedes bloquearte a ti mismo');
-    const user = await this.prisma.user.findUnique({
-      where: { id: blockedId, deletedAt: null }, select: { id: true },
+    await this.prisma.$transaction(async (tx) => {
+      await lockUserPair(tx, blockerId, blockedId);
+      const user = await tx.user.findUnique({
+        where: { id: blockedId, deletedAt: null }, select: { id: true },
+      });
+      if (!user) throw new NotFoundException('Usuario no encontrado');
+      await tx.userBlock.createMany({
+        data: { blockerId, blockedId },
+        skipDuplicates: true,
+      });
+      await tx.userFollow.deleteMany({
+        where: {
+          OR: [
+            { followerId: blockerId, followedId: blockedId },
+            { followerId: blockedId, followedId: blockerId },
+          ],
+        },
+      });
     });
-    if (!user) throw new NotFoundException('Usuario no encontrado');
+  }
 
-    await this.prisma.userBlock.createMany({
-      data: { blockerId, blockedId },
-      skipDuplicates: true,
+  async setFollowing(followerId: string, followedId: string, isFollowing: boolean) {
+    if (followerId === followedId) throw new BadRequestException('No puedes seguirte a ti mismo');
+    return this.prisma.$transaction(async (tx) => {
+      await lockUserPair(tx, followerId, followedId);
+      const [follower, target] = await Promise.all([
+        tx.user.findUnique({ where: { id: followerId, ...activeUser }, select: { id: true } }),
+        tx.user.findFirst({
+          where: { id: followedId, ...visibleUser(followerId) },
+          select: { sellerProfile: { where: activeStore, select: { id: true } } },
+        }),
+      ]);
+      if (!follower) throw new ForbiddenException('Tu cuenta debe estar activa');
+      if (!target) throw new NotFoundException('Usuario no encontrado');
+      if (target.sellerProfile) throw new BadRequestException('Esta cuenta tiene tienda. Sigue a la tienda.');
+
+      const pair = { followerId, followedId };
+      if (isFollowing) await tx.userFollow.createMany({ data: pair, skipDuplicates: true });
+      else await tx.userFollow.deleteMany({ where: pair });
+      const followersCount = await tx.userFollow.count({ where: { followedId, follower: activeUser } });
+      return { isFollowing, followersCount };
     });
   }
 
@@ -687,6 +729,9 @@ export class UsersService implements OnModuleInit {
           twoFactorSecret: null,
         }
       });
+      await tx.storeVideo.updateMany({ where: { authorId: userId, deletedAt: null }, data: { deletedAt: now } });
+      await tx.storeVideoComment.deleteMany({ where: { userId } });
+      await tx.userFollow.deleteMany({ where: { OR: [{ followerId: userId }, { followedId: userId }] } });
       const follows = await tx.storeFollow.findMany({
         where: { userId }, select: { sellerId: true }, orderBy: { sellerId: 'asc' },
       });

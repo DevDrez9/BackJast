@@ -85,6 +85,79 @@ export function isTextFlagged(content: string): boolean {
   return count >= 8;
 }
 
+const captionWord = new RegExp(
+  `(?<![\\p{L}\\p{N}_])(?:${BANNED_WORDS.map((word) =>
+    word.split('').join('[^\\p{L}\\p{N}]*'),
+  ).join('|')})(?:[^\\p{L}\\p{N}]*(?:e[^\\p{L}\\p{N}]*)?s)?(?![\\p{L}\\p{N}_])`,
+  'u',
+);
+
+function isSizeOrPriceList(groups: string[]): boolean {
+  const sizes = groups.every((group) => group.length <= 2);
+  const prices = groups.every((group) => /^[0-9]{2,3}0$/.test(group));
+  if (!sizes && !prices) return false;
+
+  const values = groups.map(Number);
+  const differences = values.slice(1).map((value, index) => value - values[index]);
+  return (
+    differences.every((difference) => (sizes ? difference > 0 : difference >= 0)) ||
+    differences.every((difference) => (sizes ? difference < 0 : difference <= 0))
+  );
+}
+
+function hasCaptionPhone(text: string): boolean {
+  if (
+    /\d{8}|(?<!\d)(?:00591|591)(?:[^\p{L}\p{N}]{0,3}\d){8}(?!\d)/u.test(text)
+  ) {
+    return true;
+  }
+
+  for (const [run] of text.matchAll(/\d+(?:[^\p{L}\p{N}]{1,3}\d+)*/gu)) {
+    const groups = run.split(/\D+/);
+    for (let start = 0; start < groups.length; start++) {
+      if (!/^[567]/.test(groups[start])) continue;
+      let digits = 0;
+      for (let end = start; end < groups.length; end++) {
+        digits += groups[end].length;
+        if (digits < 8) continue;
+        if (digits === 8 && !isSizeOrPriceList(groups.slice(start, end + 1))) {
+          return true;
+        }
+        break;
+      }
+    }
+  }
+
+  let consecutiveDigits = 0;
+  for (const [word] of text.matchAll(/[\p{L}\p{N}_]+/gu)) {
+    consecutiveDigits =
+      Object.hasOwn(NUMBER_WORDS, word) && NUMBER_WORDS[word].length === 1
+        ? consecutiveDigits + 1
+        : 0;
+    if (consecutiveDigits === 8) return true;
+  }
+  return false;
+}
+
+export function captionProblem(text: string): 'PHONE' | 'LINK' | 'WORD' | null {
+  const normalized = text
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/\p{M}/gu, '');
+  if (
+    /https?:\/\/|(?<![\p{L}\p{N}_])www\./u.test(normalized) ||
+    /[\p{L}\p{N}](?:\s*\.\s*|\s+punto\s+)(?:com|net|org|bo|info|biz)(?![\p{L}\p{N}_])/u.test(
+      normalized,
+    ) ||
+    /(?<![\p{L}\p{N}_])wa[^\p{L}\p{N}]+me(?![\p{L}\p{N}_])/u.test(normalized)
+  ) {
+    return 'LINK';
+  }
+  if (hasCaptionPhone(normalized)) return 'PHONE';
+  if (captionWord.test(normalized)) return 'WORD';
+  return null;
+}
+
 /**
  * Defensa en profundidad contra XSS almacenado: quita tags HTML, recorta
  * espacios y aplica un tope de longitud como respaldo del límite ya

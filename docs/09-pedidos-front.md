@@ -4,7 +4,7 @@ Respuesta al documento «Pedidos al back: funciones del front sin endpoint en la
 
 | # | Pedido | Estado | Endpoint |
 |---|---|---|---|
-| 1.1 | Cambiar correo y celular con la sesión iniciada | ✅ Hecho | `POST /users/me/contact-change`, `POST /users/me/contact-change/:changeId/confirm` |
+| 1.1 | Cambiar celular con la sesión iniciada (el correo no se puede cambiar) | ✅ Hecho | `POST /users/me/contact-change`, `POST /users/me/contact-change/:changeId/confirm` |
 | 1.2 | Recuperar la contraseña desde el teléfono | ✅ Opción A (código de 6 dígitos) | `POST /auth/forgot-password`, `POST /auth/reset-password { email, code, password }` |
 | 1.3 | Ticket de soporte sin pedido ni reseña | ✅ Hecho | `POST /support { entityType: "GENERAL", topic, reason }` |
 | 1.4 | La tienda escribe al comprador de una venta | ✅ Hecho | `POST /chat/sessions { orderId }` |
@@ -41,15 +41,15 @@ Variables de entorno nuevas (todas opcionales):
 
 ### 1.1 Cambio de correo / celular
 
-1. `POST /users/me/contact-change { email | phone, currentPassword }` → `201 { changeId, channel, sentTo, expiresAt }`.
-   - **Correo:** el código va al correo **nuevo**.
+1. `POST /users/me/contact-change { phone, currentPassword }` → `201 { changeId, channel, sentTo, expiresAt }`.
+   - **Correo:** no se puede cambiar desde el 2026-12-22. Con `email` responde `400 El correo de la cuenta no se puede cambiar`.
    - **Celular:** no hay proveedor de SMS, así que el código va al **correo de la cuenta** (`channel: "EMAIL"`, `sentTo` enmascarado). Cuando se contrate SMS se cambia en el back sin tocar el front.
-   - Errores: `400` uno a la vez / igual al actual · `401 La contraseña actual no es correcta` · `409 El correo ya está en uso` / `El celular ya está en uso` · `429` más de 3 solicitudes por hora.
+   - Errores: `400` falta el celular / igual al actual · `401 La contraseña actual no es correcta` · `409 El celular ya está en uso` · `429` más de 3 solicitudes por hora.
    - Pedir otro código anula el anterior.
 2. `POST /users/me/contact-change/:changeId/confirm { code }` → `200` el perfil (`GET /users/me`) **+ `accessToken`**.
    - Código de 6 dígitos, 10 minutos, 5 intentos (`Código incorrecto`, `El código venció. Pide uno nuevo.`, `Demasiados intentos. Pide un código nuevo.`).
    - **Revoca todas las sesiones**, incluida la que hizo la llamada: el front debe guardar el `accessToken` nuevo de la respuesta. Las demás sesiones reciben 401 `Tu sesión expiró. Inicia sesión de nuevo.` y los sockets se cierran.
-   - Se avisa por correo al correo anterior.
+   - Se avisa al correo de la cuenta.
 
 ### 1.2 Contraseña con código (opción A)
 

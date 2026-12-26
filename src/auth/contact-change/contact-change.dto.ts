@@ -4,7 +4,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsAccountPhone, NormalizePhone } from '../../common/decorators/phone.decorator';
 
 export class RequestContactChangeDto {
-  @ApiPropertyOptional({ example: 'nuevo@correo.com', description: 'Correo nuevo. Enviar este O `phone`, no los dos' })
+  @ApiPropertyOptional({ example: 'nuevo@correo.com', deprecated: true, description: 'El correo no se puede cambiar: si se envía, responde 400' })
   @IsOptional()
   @NormalizeEmail()
   @IsEmail({}, { message: 'Debe ser un correo electrónico válido' })

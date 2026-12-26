@@ -31,11 +31,10 @@ export const CONTACT_CHANGES_PER_HOUR = 3;
 const SCOPE = 'contact-change';
 
 export const MSG = {
-  oneField: 'Envía el correo o el celular nuevo (uno a la vez)',
+  oneField: 'Envía el celular nuevo',
+  emailLocked: 'El correo de la cuenta no se puede cambiar',
   badPassword: 'La contraseña actual no es correcta',
-  sameEmail: 'El correo nuevo es igual al actual',
   samePhone: 'El celular nuevo es igual al actual',
-  emailTaken: 'El correo ya está en uso',
   phoneTaken: 'El celular ya está en uso',
   tooMany: 'Demasiadas solicitudes de cambio. Intenta de nuevo en una hora.',
   notFound: 'Solicitud no encontrada',
@@ -46,10 +45,10 @@ export const MSG = {
 };
 
 /**
- * Cambio de correo o celular con la sesión iniciada (2 pasos):
+ * Cambio de celular con la sesión iniciada (2 pasos). El correo no se puede cambiar:
+ * `email` se sigue aceptando en el DTO para responder un mensaje claro a las apps ya publicadas.
  * 1. Contraseña actual → se envía un código de 6 dígitos (10 min, 5 intentos).
- *    - Correo nuevo: el código va al correo NUEVO (prueba que es suyo).
- *    - Celular nuevo: no hay proveedor de SMS configurado, así que el código va
+ *    - No hay proveedor de SMS configurado, así que el código va
  *      al correo de la cuenta (prueba que es el dueño). `channel` dice a dónde fue.
  * 2. Código → se aplica el cambio, se revocan las sesiones anteriores
  *    (User.tokensValidAfter) y se devuelve el perfil con un token nuevo.
@@ -68,23 +67,17 @@ export class ContactChangeService {
   ) {}
 
   async request(userId: string, dto: RequestContactChangeDto) {
-    const email = dto.email?.trim().toLowerCase();
+    if (dto.email) throw new BadRequestException(MSG.emailLocked);
     const phone = dto.phone?.trim();
-    if ((!email && !phone) || (email && phone)) throw new BadRequestException(MSG.oneField);
+    if (!phone) throw new BadRequestException(MSG.oneField);
 
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user || user.deletedAt) throw new NotFoundException('Usuario no encontrado');
     if (!(await bcrypt.compare(dto.currentPassword ?? '', user.passwordHash))) throw new UnauthorizedException(MSG.badPassword);
 
-    if (email) {
-      if (email.toLowerCase() === user.email.toLowerCase()) throw new BadRequestException(MSG.sameEmail);
-      const taken = await this.prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' }, id: { not: userId } }, select: { id: true } });
-      if (taken) throw new ConflictException(MSG.emailTaken);
-    } else {
-      if (phone === user.phone) throw new BadRequestException(MSG.samePhone);
-      const taken = await this.prisma.user.findFirst({ where: { phone: { in: phoneLookupVariants(phone!) }, id: { not: userId } }, select: { id: true } });
-      if (taken) throw new ConflictException(MSG.phoneTaken);
-    }
+    if (phone === user.phone) throw new BadRequestException(MSG.samePhone);
+    const taken = await this.prisma.user.findFirst({ where: { phone: { in: phoneLookupVariants(phone) }, id: { not: userId } }, select: { id: true } });
+    if (taken) throw new ConflictException(MSG.phoneTaken);
 
     const recent = await this.prisma.contactChangeRequest.count({
       where: { userId, createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) } },
@@ -95,7 +88,7 @@ export class ContactChangeService {
     const code = generateVerificationCode();
     const expiresAt = new Date(Date.now() + CONTACT_CODE_TTL_MS);
     const channel = ContactChannel.EMAIL;
-    const sendTo = email ?? user.email;
+    const sendTo = user.email;
 
     await this.prisma.$transaction([
       // Una sola solicitud vigente por usuario
@@ -107,8 +100,7 @@ export class ContactChangeService {
         data: {
           id,
           userId,
-          newEmail: email ?? null,
-          newPhone: phone ?? null,
+          newPhone: phone,
           channel,
           codeHash: hashVerificationCode(SCOPE, id, code),
           expiresAt,
@@ -116,10 +108,8 @@ export class ContactChangeService {
       }),
     ]);
 
-    if (email) await this.notifications.enqueueEmail(user.email, 'Solicitud de cambio de correo en Jast',
-      'Se solicitó cambiar tu correo. Si no fuiste tú, cancela la solicitud desde tu cuenta y cambia tu contraseña.');
-    const what = email ? 'tu correo' : 'tu celular';
-    const target = email ? email : phone!;
+    const what = 'tu celular';
+    const target = phone;
     await this.notifications.enqueueEmail(
       sendTo,
       `Tu código para cambiar ${what} - Jast`,
@@ -142,6 +132,7 @@ export class ContactChangeService {
   async confirm(userId: string, changeId: string, code: string) {
     const req = await this.prisma.contactChangeRequest.findUnique({ where: { id: changeId } });
     if (!req || req.userId !== userId) throw new NotFoundException(MSG.notFound);
+    if (req.newEmail) throw new BadRequestException(MSG.emailLocked);
     if (req.confirmedAt || req.cancelledAt) throw new BadRequestException(MSG.notPending);
     if (req.expiresAt.getTime() < Date.now()) throw new BadRequestException(MSG.expired);
     if (req.attempts >= CONTACT_CODE_MAX_ATTEMPTS) throw new BadRequestException(MSG.maxAttempts);
@@ -170,14 +161,13 @@ export class ContactChangeService {
         return tx.user.update({
           where: { id: userId },
           data: {
-            ...(req.newEmail ? { email: req.newEmail } : {}),
             ...(req.newPhone ? { phone: req.newPhone } : {}),
             tokensValidAfter: validAfter,
           },
         });
       });
     } catch (error: any) {
-      if (error?.code === 'P2002') throw new ConflictException(req.newEmail ? MSG.emailTaken : MSG.phoneTaken);
+      if (error?.code === 'P2002') throw new ConflictException(MSG.phoneTaken);
       throw error;
     }
 
@@ -189,8 +179,8 @@ export class ContactChangeService {
     }
     this.realtime?.disconnectUser(userId);
 
-    // Aviso de seguridad al correo anterior (o al de la cuenta si cambió el celular)
-    const changed = req.newEmail ? `tu correo a ${req.newEmail}` : `tu celular a ${req.newPhone}`;
+    // Aviso de seguridad al correo de la cuenta
+    const changed = `tu celular a ${req.newPhone}`;
     this.notifications
       .enqueueEmail(
         before.email,

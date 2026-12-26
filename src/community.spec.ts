@@ -107,7 +107,7 @@ it('limita el relleno a publicaciones recientes y la caché a tres minutos', asy
   const analytics = { topByViews: jest.fn().mockResolvedValue([]) };
   const home = new HomeService(db, analytics as never, { getActiveSponsored: async () => [] } as never, cache as never);
   await home.getFeatured({});
-  expect(analytics.topByViews).toHaveBeenCalledWith('PRODUCT', 7, 48);
+  expect(analytics.topByViews).toHaveBeenCalledWith('PRODUCT', 7, 240);
   expect(db.product.findMany.mock.calls.at(-1)[0].where.publishedAt.gte).toBeInstanceOf(Date);
   expect(cache.set).toHaveBeenCalledWith(expect.any(String), expect.anything(), 180000);
 });

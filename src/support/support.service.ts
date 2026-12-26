@@ -15,6 +15,7 @@ import { EscrowService } from '../escrow/escrow.service';
 import { orderCode, ticketCode } from '../common/utils/display-code.util';
 import { SUPPORT_TOPIC_LABEL, TICKET_ORIGIN_LABEL, TICKET_ORIGIN_REPORTER, ticketOrigin } from './ticket-origin.util';
 import { resolveDisplayName } from '../users/display-name.util';
+import { ready, visibleSeller, visibleVideos } from '../videos/video-visibility';
 
 /** Pantallas de la app a las que llevan las notificaciones de soporte. */
 const HANDOFF_REVIEW_REASON = 'Revisión de entrega coordinada solicitada por la tienda';
@@ -204,6 +205,9 @@ export class SupportService {
       throw new BadRequestException('No puedes reportarte a ti mismo');
     }
 
+    const videoVisibility = entityType === 'VIDEO'
+      ? visibleVideos(await visibleSeller(this.prisma, creatorId), creatorId)
+      : {};
     for (let attempt = 0; ; attempt++) {
       try {
         return await this.prisma.$transaction(async (tx) => {
@@ -215,7 +219,10 @@ export class SupportService {
           if (entityType === 'PRODUCT' && !await tx.product.findUnique({ where, select })) {
             throw new NotFoundException('Producto no encontrado');
           }
-          if (entityType === 'VIDEO' && !await tx.storeVideo.findFirst({ where: { ...where, status: 'READY', expiresAt: { gt: new Date() } }, select })) {
+          if (entityType === 'VIDEO' && !await tx.storeVideo.findFirst({
+            where: { ...where, ...ready(), ...videoVisibility },
+            select,
+          })) {
             throw new NotFoundException('Video no encontrado');
           }
           if (entityType === 'LIVE' && !await tx.live.findUnique({ where: { id: relatedEntityId }, select })) {
@@ -406,7 +413,7 @@ export class SupportService {
         if (r) related = { sellerId: r.seller.id, storeName: r.seller.storeName, amount: r.order?.totalAmount??null, buyerEmail: r.buyer.user.email, title: r.order?.product.title??r.chatSession?.product.title??null };
       } else if (t.entityType === 'VIDEO') {
         const v = [...videos].find((x) => x.id === t.relatedEntityId);
-        if (v) related = { sellerId: v.sellerId, storeName: v.seller.storeName, amount: null, buyerEmail: null, title: v.caption };
+        if (v) related = { sellerId: v.sellerId, storeName: v.seller?.storeName ?? null, amount: null, buyerEmail: null, title: v.caption };
       } else if (t.entityType === 'PRODUCT' || t.entityType === 'LIVE') {
         const entity = (t.entityType === 'PRODUCT' ? products : lives).find((x) => x.id === t.relatedEntityId);
         if (entity) related = { sellerId: null, storeName: null, amount: null, buyerEmail: null, title: entity.title };

@@ -43,6 +43,37 @@ describe('Portada cacheada y límite de ventas del plan (N2)', () => {
     expect(res.items.map((s: any) => s.id)).toEqual(['otra']);
   });
 
+  it('cachea los candidatos, rota los orgánicos y conserva el orden de todos los pagados', async () => {
+    const sponsored = [card('p2', 'otra'), card('p1', 'otra')];
+    const organic = Array.from({ length: 60 }, (_, i) => card(`o${i}`, i % 2 ? 'otra' : `seller${i}`));
+    prisma.product = { findMany: jest.fn(async ({ where: { id } }) =>
+      [...sponsored, ...organic].filter(item => id.in.includes(item.id)).reverse()) };
+    const analytics = { topByViews: jest.fn().mockResolvedValue(organic.map(({ id }) => ({ id }))) };
+    const featured = { getActiveSponsored: jest.fn(async (_target, _department, max) =>
+      sponsored.map(({ id }) => ({ productId: id })).slice(0, max)) };
+    const persisted = new Map();
+    cache.get.mockImplementation(async key => persisted.get(key));
+    cache.set.mockImplementation(async (key, pool) => { persisted.set(key, pool); });
+    service = new HomeService(prisma, analytics as never, featured as never, cache);
+
+    const first = await service.getFeatured({ limit: 6 }, 'seed01');
+    const second = await service.getFeatured({ limit: 6 }, 'seed02');
+    const repeat = await service.getFeatured({ limit: 6 }, 'seed01');
+    expect(repeat.items.map(item => item.id)).toEqual(first.items.map(item => item.id));
+    expect(first.items.map(item => item.id)).not.toEqual(second.items.map(item => item.id));
+    for (const response of [first, second]) {
+      expect(response.items).toHaveLength(6);
+      expect(response.items.slice(0, 2)).toMatchObject([{ id: 'p2', sponsored: true }, { id: 'p1', sponsored: true }]);
+      expect(response.items[2].sellerId).not.toBe('otra');
+    }
+    expect(cache.set.mock.calls[0][0]).toMatch(/^home:featured:v2:/);
+    expect(cache.set.mock.calls[0][1].items).toHaveLength(62);
+    expect(analytics.topByViews).toHaveBeenCalledTimes(1);
+
+    const small = await service.getFeatured({ limit: 1 }, 'seed01');
+    expect(small.items.map(item => item.id)).toEqual(['p2', 'p1']);
+  });
+
   it('usa una clave distinta al pausar una tienda y al restaurar el catálogo', async () => {
     const paused = [{ id: 'fit-sajama', storeName: 'Fit Sajama' }];
     let current: typeof paused = [];

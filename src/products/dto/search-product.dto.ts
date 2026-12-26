@@ -58,20 +58,20 @@ export class SearchProductDto {
   @Max(50)
   limit?: number;
 
-  @ApiProperty({ required: false, description: 'Scroll infinito: mandar el `nextCursor` de la respuesta anterior (es un id de producto, o `m:<n>` si la búsqueda la resolvió MeiliSearch). Si viene, se ignora page' })
+  @ApiProperty({ required: false, description: 'Scroll infinito: mandar el `nextCursor` anterior (id de producto, `m:<n>` en MeiliSearch o `x:<semilla>:<offset>` en mix). Si viene, se ignora page' })
   @IsOptional()
   @IsString()
   cursor?: string;
 
   @ApiProperty({
     required: false,
-    enum: ['recent', 'popular'],
+    enum: ['recent', 'popular', 'mix'],
     default: 'recent',
-    description: '`recent` = fecha de publicación (más recientes primero). `popular` = más vistos. Con `q` y Meilisearch, sin sort ordena por relevancia.',
+    description: '`recent` = más recientes. `popular` = más vistos. `mix` = orden variado sin `q` ni `sellerId`. Con `q` y MeiliSearch, sin sort se ordena por relevancia.',
   })
   @IsOptional()
-  @IsIn(['recent', 'popular'])
-  sort?: 'recent' | 'popular';
+  @IsIn(['recent', 'popular', 'mix'])
+  sort?: 'recent' | 'popular' | 'mix';
 
   @ApiProperty({
     required: false,

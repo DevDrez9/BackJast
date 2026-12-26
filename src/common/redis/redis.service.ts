@@ -96,8 +96,12 @@ export class RedisService implements OnModuleDestroy {
   }
 
   async incrementCounter(key: string, ttlSeconds: number): Promise<boolean> {
+    return (await this.incrementAndGetCounter(key, ttlSeconds)) !== null;
+  }
+
+  async incrementAndGetCounter(key: string, ttlSeconds: number): Promise<number | null> {
     try {
-      await this.redis.eval(
+      const count = await this.redis.eval(
         `local value = redis.call('incr', KEYS[1])
          if value == 1 then redis.call('expire', KEYS[1], ARGV[1]) end
          return value`,
@@ -105,9 +109,9 @@ export class RedisService implements OnModuleDestroy {
         key,
         ttlSeconds,
       );
-      return true;
+      return Number(count);
     } catch {
-      return false;
+      return null;
     }
   }
 

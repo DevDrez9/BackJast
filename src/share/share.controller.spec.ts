@@ -40,6 +40,27 @@ describe('página de live compartido', () => {
     expect(res.send.mock.calls[1][0]).not.toContain(live.coverUrl);
   });
 
+  it.each([['BUYER', 'Ana Lopez'], ['ADMIN', 'Jast']])('sirve videos de %s sin tienda', async (authorType, name) => {
+    const page = new ShareController({ storeVideo: { findFirst } } as unknown as PrismaService);
+    findFirst.mockResolvedValueOnce({
+      authorType, sellerId: null, seller: null, caption: 'Video nuevo', posterUrl: live.coverUrl,
+      author: { email: 'ana.lopez@example.com' },
+    }).mockResolvedValueOnce(null);
+    const viewer = { userId: 'viewer' };
+    await page.videoPage('abc', res as unknown as Response, viewer);
+    expect(res.status).toHaveBeenLastCalledWith(200);
+    expect(res.send.mock.calls[0][0]).toContain(name);
+    expect(res.send.mock.calls[0][0]).toContain(live.coverUrl);
+    expect(assertPublicStoreVisible).not.toHaveBeenCalled();
+    expect(findFirst.mock.calls[0][0].where.OR).toContainEqual({ authorType: 'BUYER', author: {
+      status: 'ACTIVE', deletedAt: null,
+      blocksSent: { none: { blockedId: viewer.userId } },
+      blocksReceived: { none: { blockerId: viewer.userId } },
+    } });
+    await page.videoPage('abc', res as unknown as Response, viewer);
+    expect(res.status).toHaveBeenLastCalledWith(404);
+  });
+
   it.each([
     ['LIVE', 'En vivo ahora'],
     ['SCHEDULED', 'Programado para'],

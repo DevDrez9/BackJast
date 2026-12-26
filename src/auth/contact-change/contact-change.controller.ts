@@ -22,21 +22,20 @@ export class ContactChangeController {
   @Throttle({ default: { limit: 3, ttl: 3600000 } })
   @Post()
   @ApiEndpoint({
-    summary: 'Pedir el cambio de correo o celular (envía un código de 6 dígitos)',
+    summary: 'Pedir el cambio de celular (envía un código de 6 dígitos)',
     description:
-      'Enviar `email` **o** `phone` (uno a la vez) y la contraseña actual. Responde `changeId`, `channel` (a dónde se envió el código), ' +
+      'Enviar `phone` y la contraseña actual. El correo no se puede cambiar: con `email` responde 400. Responde `changeId`, `channel` (a dónde se envió el código), ' +
       '`sentTo` (correo enmascarado) y `expiresAt` (10 minutos).\n\n' +
-      '- **Correo:** el código va al correo nuevo.\n' +
       '- **Celular:** el código va al correo de la cuenta (`channel: EMAIL`). Cuando se configure un proveedor de SMS irá por SMS (`channel: SMS`).\n\n' +
       'Pedir otro código anula el anterior. Máximo 3 solicitudes por hora.',
     auth: true,
     validation: true,
     throttle: '3 solicitudes / hora',
     errors: {
-      400: [MSG.oneField, MSG.sameEmail, MSG.samePhone],
+      400: [MSG.emailLocked, MSG.oneField, MSG.samePhone],
       401: [MSG.badPassword],
       404: 'Usuario no encontrado',
-      409: [MSG.emailTaken, MSG.phoneTaken],
+      409: [MSG.phoneTaken],
       429: [MSG.tooMany],
     },
   })
@@ -49,19 +48,19 @@ export class ContactChangeController {
   @Post(':changeId/confirm')
   @HttpCode(HttpStatus.OK)
   @ApiEndpoint({
-    summary: 'Confirmar el cambio de correo o celular con el código',
+    summary: 'Confirmar el cambio de celular con el código',
     description:
       'Aplica el cambio y **cierra las demás sesiones** (los tokens anteriores, incluido el actual, dejan de valer). ' +
       'Responde el perfil (`GET /users/me`) más `accessToken`: el front debe guardar este token nuevo. ' +
-      'Si cambió el celular, el login pasa a ser con el número nuevo. Se avisa por correo al correo anterior. ' +
+      'Si cambió el celular, el login pasa a ser con el número nuevo. Se avisa al correo de la cuenta. ' +
       '5 intentos por código.',
     auth: true,
     validation: true,
     throttle: '10 solicitudes / minuto',
     errors: {
-      400: [MSG.wrongCode, MSG.expired, MSG.maxAttempts, MSG.notPending],
+      400: [MSG.emailLocked, MSG.wrongCode, MSG.expired, MSG.maxAttempts, MSG.notPending],
       404: [MSG.notFound, 'Usuario no encontrado'],
-      409: [MSG.emailTaken, MSG.phoneTaken],
+      409: [MSG.phoneTaken],
     },
   })
   @ApiOkResponse({ type: ContactChangeConfirmedDto })

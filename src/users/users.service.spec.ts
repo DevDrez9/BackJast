@@ -42,6 +42,7 @@ describe('UsersService', () => {
     prismaService = {
       userConsent: { findFirst: jest.fn() },
       userBlock: { createMany: jest.fn(), deleteMany: jest.fn(), findMany: jest.fn() },
+      userFollow: { createMany: jest.fn(), deleteMany: jest.fn(), count: jest.fn() },
       user: {
         create: jest.fn(),
         findFirst: jest.fn(),
@@ -54,6 +55,8 @@ describe('UsersService', () => {
       offer: { updateMany: jest.fn() },
       storeStaff: { updateMany: jest.fn(), update: jest.fn() },
       deliveryProfile: { update: jest.fn() },
+      storeVideo: { updateMany: jest.fn() },
+      storeVideoComment: { deleteMany: jest.fn() },
       $queryRaw: jest.fn(),
       storeFollow: { findMany: jest.fn().mockResolvedValue([{ sellerId: 'other' }]), deleteMany: jest.fn(), count: jest.fn().mockResolvedValue(3) },
       $transaction: jest.fn(),
@@ -97,12 +100,66 @@ describe('UsersService', () => {
       await expect(service.unblockUser('alice', 'bob')).resolves.toBeUndefined();
     }
     expect(prismaService.userBlock.createMany.mock.calls).toEqual(Array(2).fill([{ data: pair, skipDuplicates: true }]));
+    expect(prismaService.userFollow.deleteMany.mock.calls).toEqual(Array(2).fill([{
+      where: { OR: [
+        { followerId: 'alice', followedId: 'bob' },
+        { followerId: 'bob', followedId: 'alice' },
+      ] },
+    }]));
+    expect(prismaService.$transaction).toHaveBeenCalledTimes(2);
     expect(prismaService.userBlock.deleteMany.mock.calls).toEqual(Array(2).fill([{ where: pair }]));
   });
 
   it('rechaza el autobloqueo', async () => {
     await expect(service.blockUser('alice', 'alice')).rejects.toMatchObject({ status: 400 });
     expect(prismaService.userBlock.createMany).not.toHaveBeenCalled();
+  });
+
+  describe('setFollowing', () => {
+    const pair = { followerId: 'alice', followedId: 'bob' };
+
+    beforeEach(() => {
+      prismaService.user.findUnique.mockResolvedValue({ id: 'alice' });
+      prismaService.user.findFirst.mockResolvedValue({ sellerProfile: null });
+    });
+
+    it('sigue y deja de seguir de forma idempotente y cuenta las cuentas activas', async () => {
+      prismaService.userFollow.createMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+      prismaService.userFollow.deleteMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+      prismaService.userFollow.count.mockResolvedValueOnce(3).mockResolvedValueOnce(3).mockResolvedValue(2);
+      for (const [action, count] of [[true, 3], [true, 3], [false, 2], [false, 2]] as const) {
+        await expect(service.setFollowing('alice', 'bob', action)).resolves.toEqual({
+          isFollowing: action, followersCount: count,
+        });
+      }
+      expect(prismaService.userFollow.createMany).toHaveBeenCalledTimes(2);
+      expect(prismaService.userFollow.createMany).toHaveBeenCalledWith({ data: pair, skipDuplicates: true });
+      expect(prismaService.userFollow.deleteMany).toHaveBeenCalledTimes(2);
+      expect(prismaService.userFollow.deleteMany).toHaveBeenCalledWith({ where: pair });
+      expect(prismaService.userFollow.count).toHaveBeenCalledWith({
+        where: { followedId: 'bob', follower: { deletedAt: null, status: 'ACTIVE' } },
+      });
+    });
+
+    it.each([true, false])('valida al destinatario antes de escribir (%s)', async (action) => {
+      await expect(service.setFollowing('alice', 'alice', action)).rejects.toMatchObject({ status: 400 });
+      prismaService.user.findFirst.mockResolvedValueOnce({ sellerProfile: { id: 'store' } });
+      await expect(service.setFollowing('alice', 'bob', action)).rejects.toMatchObject({
+        status: 400, message: 'Esta cuenta tiene tienda. Sigue a la tienda.',
+      });
+      prismaService.user.findFirst.mockResolvedValueOnce(null);
+      await expect(service.setFollowing('alice', 'bob', action)).rejects.toMatchObject({ status: 404 });
+      expect(prismaService.user.findFirst).toHaveBeenCalledWith({
+        where: {
+          id: 'bob', deletedAt: null, status: 'ACTIVE',
+          blocksSent: { none: { blockedId: 'alice' } },
+          blocksReceived: { none: { blockerId: 'alice' } },
+        },
+        select: { sellerProfile: { where: { deletedAt: null }, select: { id: true } } },
+      });
+      expect(prismaService.userFollow.createMany).not.toHaveBeenCalled();
+      expect(prismaService.userFollow.deleteMany).not.toHaveBeenCalled();
+    });
   });
 
   describe('createUser', () => {
@@ -236,6 +293,13 @@ describe('UsersService', () => {
       expect(prismaService.sellerProfile.updateMany).toHaveBeenCalledWith({ where: { id: 'other', followersCount: { not: 3 } }, data: { followersCount: 3 } });
       expect(res).toEqual({ message: 'Cuenta eliminada' });
       const data = prismaService.user.update.mock.calls[0][0].data;
+      expect(prismaService.storeVideo.updateMany).toHaveBeenCalledWith({
+        where: { authorId: 'u1', deletedAt: null }, data: { deletedAt: data.deletedAt },
+      });
+      expect(prismaService.storeVideoComment.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
+      expect(prismaService.userFollow.deleteMany).toHaveBeenCalledWith({
+        where: { OR: [{ followerId: 'u1' }, { followedId: 'u1' }] },
+      });
       expect(data.email).toMatch(/^deleted_\d+_a@b\.com$/);
       expect(data.phone).toMatch(/^deleted_\d+_\+59170000000$/);
       expect(data.status).toBe('BANNED');

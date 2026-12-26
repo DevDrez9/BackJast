@@ -358,7 +358,7 @@ export class LivesController {
     return this.gifts.liveSummary(user.userId, id);
   }
 
-  @Get(':id/users/:userId')
+  @Get([':id/participants/:userId', ':id/users/:userId'])
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOkResponse({ type: ParticipantDto })
   participant(

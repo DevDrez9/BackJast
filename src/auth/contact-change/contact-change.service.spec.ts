@@ -5,7 +5,7 @@ import { hashVerificationCode } from '../../common/utils/verification-code.util'
 
 jest.mock('bcrypt', () => ({ compare: jest.fn() }));
 
-describe('ContactChangeService (cambio de correo / celular)', () => {
+describe('ContactChangeService (cambio de celular)', () => {
   let prisma: any;
   let users: any;
   let auth: any;
@@ -40,56 +40,53 @@ describe('ContactChangeService (cambio de correo / celular)', () => {
     expect(prisma.contactChangeRequest.updateMany).toHaveBeenCalledWith({where:{userId:'u1',confirmedAt:null,cancelledAt:null},data:{cancelledAt:expect.any(Date)}});
   });
   describe('request', () => {
-    it('exige correo O celular (uno a la vez)', async () => {
+    it('el correo no se puede cambiar', async () => {
+      await expect(service.request('u1', { email: 'nuevo@mail.com', currentPassword: 'x' })).rejects.toThrow(MSG.emailLocked);
+      await expect(service.request('u1', { email: 'a@b.com', phone: '+59171111111', currentPassword: 'x' })).rejects.toThrow(MSG.emailLocked);
+      expect(prisma.contactChangeRequest.create).not.toHaveBeenCalled();
+      expect(notifications.enqueueEmail).not.toHaveBeenCalled();
+    });
+
+    it('exige el celular', async () => {
       await expect(service.request('u1', { currentPassword: 'x' } as any)).rejects.toThrow(MSG.oneField);
-      await expect(service.request('u1', { email: 'a@b.com', phone: '+59171111111', currentPassword: 'x' })).rejects.toThrow(MSG.oneField);
     });
 
     it('401 si la contraseña actual no es correcta', async () => {
       (bcrypt.compare as jest.Mock).mockResolvedValue(false);
-      await expect(service.request('u1', { email: 'nuevo@mail.com', currentPassword: 'mala' })).rejects.toThrow(UnauthorizedException);
+      await expect(service.request('u1', { phone: '+59171111111', currentPassword: 'mala' })).rejects.toThrow(UnauthorizedException);
       expect(prisma.contactChangeRequest.create).not.toHaveBeenCalled();
     });
 
-    it('409 si el correo o el celular ya están en uso', async () => {
+    it('409 si el celular ya está en uso', async () => {
       prisma.user.findFirst.mockResolvedValue({ id: 'otro' });
-      await expect(service.request('u1', { email: 'NUEVO@mail.com', currentPassword: 'x' })).rejects.toThrow(ConflictException);
       await expect(service.request('u1', { phone: '+59171111111', currentPassword: 'x' })).rejects.toThrow(MSG.phoneTaken);
     });
 
     it('400 si es igual al actual', async () => {
-      await expect(service.request('u1', { email: 'VIEJO@mail.com', currentPassword: 'x' })).rejects.toThrow(MSG.sameEmail);
       await expect(service.request('u1', { phone: '+59170000001', currentPassword: 'x' })).rejects.toThrow(MSG.samePhone);
     });
 
     it('429 con 3 solicitudes en la última hora', async () => {
       prisma.contactChangeRequest.count.mockResolvedValue(3);
-      await expect(service.request('u1', { email: 'nuevo@mail.com', currentPassword: 'x' })).rejects.toThrow(HttpException);
+      await expect(service.request('u1', { phone: '+59171111111', currentPassword: 'x' })).rejects.toThrow(HttpException);
     });
 
-    it('correo nuevo: anula la anterior, guarda solo el hash y envía el código al correo NUEVO', async () => {
-      const res = await service.request('u1', { email: 'nuevo@mail.com', currentPassword: 'x' });
+    it('anula la anterior, guarda solo el hash y envía el código al correo de la cuenta', async () => {
+      const res = await service.request('u1', { phone: '+59171111111', currentPassword: 'x' });
       expect(res.channel).toBe('EMAIL');
-      expect(res.sentTo).toBe('nu***@mail.com');
+      expect(res.sentTo).toBe('vi***@mail.com');
       expect(prisma.contactChangeRequest.updateMany).toHaveBeenCalledWith({
         where: { userId: 'u1', confirmedAt: null, cancelledAt: null },
         data: { cancelledAt: expect.any(Date) },
       });
       const data = prisma.contactChangeRequest.create.mock.calls[0][0].data;
-      expect(data).toMatchObject({ id: res.changeId, userId: 'u1', newEmail: 'nuevo@mail.com', newPhone: null });
+      expect(data).toMatchObject({ id: res.changeId, userId: 'u1', newPhone: '+59171111111' });
       expect(data.codeHash).toMatch(/^[0-9a-f]{64}$/);
-      expect(notifications.enqueueEmail.mock.calls[0][0]).toBe('viejo@mail.com');
-      expect(notifications.enqueueEmail.mock.calls[0][2]).not.toMatch(/\d{6}/);
-      const [to, , text] = notifications.enqueueEmail.mock.calls[1];
-      expect(to).toBe('nuevo@mail.com');
-      const code = text.match(/(\d{6})/)[1];
+      const [to, , text] = notifications.enqueueEmail.mock.calls[0];
+      expect(to).toBe('viejo@mail.com');
+      const code = text.match(/es: (\d{6})/)[1];
       expect(data.codeHash).toBe(hashVerificationCode('contact-change', res.changeId, code));
       expect(res.expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(10 * 60 * 1000);
-    });
-
-    it('celular nuevo: el código va al correo de la cuenta', async () => {
-      await service.request('u1', { phone: '+59171111111', currentPassword: 'x' });
-      expect(notifications.enqueueEmail.mock.calls[0][0]).toBe('viejo@mail.com');
     });
   });
 
@@ -97,8 +94,8 @@ describe('ContactChangeService (cambio de correo / celular)', () => {
     const pending = (over: any = {}) => ({
       id: 'r1',
       userId: 'u1',
-      newEmail: 'nuevo@mail.com',
-      newPhone: null,
+      newEmail: null,
+      newPhone: '+59171111111',
       codeHash: hashVerificationCode('contact-change', 'r1', '123456'),
       attempts: 0,
       expiresAt: new Date(Date.now() + 60_000),
@@ -110,6 +107,12 @@ describe('ContactChangeService (cambio de correo / celular)', () => {
     it('404 si la solicitud es de otro usuario', async () => {
       prisma.contactChangeRequest.findUnique.mockResolvedValue(pending({ userId: 'otro' }));
       await expect(service.confirm('u1', 'r1', '123456')).rejects.toThrow(NotFoundException);
+    });
+
+    it('una solicitud de correo pendiente de antes ya no se aplica', async () => {
+      prisma.contactChangeRequest.findUnique.mockResolvedValue(pending({ newEmail: 'nuevo@mail.com', newPhone: null }));
+      await expect(service.confirm('u1', 'r1', '123456')).rejects.toThrow(MSG.emailLocked);
+      expect(prisma.user.update).not.toHaveBeenCalled();
     });
 
     it('código incorrecto suma un intento (atómico) y no cambia nada', async () => {
@@ -131,23 +134,23 @@ describe('ContactChangeService (cambio de correo / celular)', () => {
       await expect(service.confirm('u1', 'r1', '123456')).rejects.toThrow(BadRequestException);
     });
 
-    it('código correcto: cambia el correo, revoca sesiones y devuelve el perfil con token nuevo', async () => {
+    it('código correcto: cambia el celular, revoca sesiones y devuelve el perfil con token nuevo', async () => {
       prisma.contactChangeRequest.findUnique.mockResolvedValue(pending());
-      prisma.user.update.mockResolvedValue({ ...user, email: 'nuevo@mail.com' });
+      prisma.user.update.mockResolvedValue({ ...user, phone: '+59171111111' });
       const res = await service.confirm('u1', 'r1', '123456');
       expect(prisma.user.update).toHaveBeenCalledWith({
         where: { id: 'u1' },
-        data: { email: 'nuevo@mail.com', tokensValidAfter: expect.any(Date) },
+        data: { phone: '+59171111111', tokensValidAfter: expect.any(Date) },
       });
       expect(cache.del).toHaveBeenCalledWith('user_session_u1');
       expect(realtime.disconnectUser).toHaveBeenCalledWith('u1');
       expect(auth.issueSession).toHaveBeenCalled();
       expect(res).toMatchObject({ id: 'u1', accessToken: 'nuevo-token' });
-      // Aviso de seguridad al correo anterior
+      // Aviso de seguridad al correo de la cuenta
       expect(notifications.enqueueEmail.mock.calls[0][0]).toBe('viejo@mail.com');
     });
 
-    it('si otro usuario tomó el correo entre medio: 409', async () => {
+    it('si otro usuario tomó el celular entre medio: 409', async () => {
       prisma.contactChangeRequest.findUnique.mockResolvedValue(pending());
       prisma.user.update.mockRejectedValue({ code: 'P2002' });
       await expect(service.confirm('u1', 'r1', '123456')).rejects.toThrow(ConflictException);

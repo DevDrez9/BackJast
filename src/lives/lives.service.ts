@@ -8,6 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../common/redis/redis.service';
 import { RealtimeHub } from '../common/realtime/realtime-hub.service';
 import { resolveDisplayName } from '../users/display-name.util';
+import { personFollows, personFollowSelect } from '../users/user-follow.util';
 import { LivesClientService } from './lives-client.service';
 import { randomUUID } from 'node:crypto';
 import { LiveProgrammingService, LIVE_TIMEZONE } from './live-programming.service';
@@ -500,7 +501,8 @@ export class LivesService {
         displayName: true,
         profilePictureUrl: true,
         createdAt: true,
-        _count: { select: { storeFollows: true } },
+        followsReceived: personFollowSelect(viewerId),
+        _count: { select: { storeFollows: true, followsReceived: { where: personFollows(viewerId) } } },
         sellerProfile: {
           select: {
             id: true,
@@ -553,6 +555,10 @@ export class LivesService {
       memberSince: user.createdAt,
       followingCount: user._count.storeFollows,
       store,
+      ...(!store ? {
+        isFollowing: !!user.followsReceived?.length,
+        followersCount: user._count.followsReceived,
+      } : {}),
     };
   }
 

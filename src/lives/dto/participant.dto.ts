@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 class ParticipantStoreDto {
   @ApiProperty() sellerId: string;
   @ApiProperty() storeName: string;
@@ -18,4 +18,6 @@ export class ParticipantDto {
   @ApiProperty() memberSince: Date;
   @ApiProperty() followingCount: number;
   @ApiProperty({ type: ParticipantStoreDto, nullable: true }) store: ParticipantStoreDto | null;
+  @ApiPropertyOptional() isFollowing?: boolean;
+  @ApiPropertyOptional() followersCount?: number;
 }

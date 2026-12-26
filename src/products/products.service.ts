@@ -1,4 +1,5 @@
-import { marketInterest, orderedHits, type Blocks } from './market-interest';
+import { marketInterest, marketInterestProfile, orderedHits, type Blocks } from './market-interest';
+import { rotationSeed, spreadBySeller, weightedShuffle } from '../common/weighted-shuffle';
 import { RedisService } from '../common/redis/redis.service';
 import { assertStoreActive, assertPublicStoreVisible, pausedStores } from '../plans/store-availability';
 import { UpdateProductDto } from './dto/update-product.dto';
@@ -91,8 +92,14 @@ export function textSearchWhere(q: string): Prisma.ProductWhereInput[] {
   });
 }
 
-/** Cursor de una búsqueda resuelta por Meili: "m:<offset>". El resto de cursores son ids de producto. */
+/** Cursores por offset de Meili y del catálogo rotativo. */
 const MEILI_CURSOR = /^m:(\d+)$/;
+const MIX_CURSOR = /^x:([a-z0-9]{6,16}):(\d{1,6})$/;
+const MIX_CANDIDATES = {
+  id: true, sellerId: true, publishedAt: true, viewCount: true, subcategoryId: true, audience: true,
+  subcategory: { select: { categoryId: true } },
+} satisfies Prisma.ProductSelect;
+type MixPool = { asOf: number; rows: Prisma.ProductGetPayload<{ select: typeof MIX_CANDIDATES }>[] };
 
 @Injectable()
 export class ProductsService {
@@ -196,13 +203,15 @@ export class ProductsService {
     const limit = query.limit || 20;
     const view = query.view ?? 'card';
     const q = query.q?.trim() || undefined;
+    const mix = query.sort === 'mix' && !q && !query.sellerId;
+    const sort = query.sort === 'mix' ? undefined : query.sort;
     const meiliCursor = query.cursor ? MEILI_CURSOR.exec(query.cursor) : null;
     const cursorOffset = meiliCursor ? Number(meiliCursor[1]) : null;
     const idCursor = query.cursor && !meiliCursor ? query.cursor : undefined;
 
     const where: Prisma.ProductWhereInput = { status: 'ACTIVE', deletedAt: null };
     let blocks: Blocks = [];
-    if (userId && !admin && !query.sort && !query.sellerId) {
+    if (userId && !admin && !mix && !sort && !query.sellerId) {
       try {
         blocks = await marketInterest(this.prisma, this.redis, userId, q);
       } catch (error) {
@@ -227,6 +236,10 @@ export class ProductsService {
     const blockedIds = query.sellerId ? paused.map(({ id }) => id) : [...(await salesBlockedSellers(this.prisma, paused)).keys()];
     if (blockedIds.length) where.sellerId = { notIn: blockedIds, ...(query.sellerId ? { equals: query.sellerId } : {}) };
 
+    if (mix) {
+      return this.searchMixedProducts({ ...where, stockAvailable: { gt: 0 } }, view, page, limit, query.cursor, admin ? undefined : userId);
+    }
+
     // 1) MeiliSearch (el filtro por tienda y el cursor por id van siempre por Postgres)
     let meiliMissed = false;
     // N7 del 19-11: cualquier fallo del camino de MeiliSearch (también al armar las
@@ -238,7 +251,7 @@ export class ProductsService {
           limit: take,
           ...(blocks.length ? { exact: true } : {}),
           offset: skip,
-          sort: query.sort,
+          sort,
           filter: [
             ...extra,
             query.audience ? `audience = ${meiliQuote(query.audience)}` : '',
@@ -283,7 +296,7 @@ export class ProductsService {
       // Prisma exige un array para ordenar por más de un campo. El id
       // desempata para que la paginación por cursor sea estable.
       orderBy:
-        query.sort === 'popular'
+        sort === 'popular'
           ? [{ viewCount: 'desc' }, { id: 'desc' }]
           : [{ publishedAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
       take: limit,
@@ -341,6 +354,54 @@ export class ProductsService {
       page,
       limit,
       nextCursor: list.length === limit ? list[list.length - 1].id : null,
+      searchEngine: 'postgres' as const,
+    };
+  }
+
+  private async searchMixedProducts(
+    where: Prisma.ProductWhereInput, view: 'card' | 'full', page: number, limit: number,
+    cursor?: string, userId?: string,
+  ) {
+    const match = cursor === undefined ? null : MIX_CURSOR.exec(cursor);
+    const parsed = match?.[0] === cursor ? match : null;
+    const seed = parsed?.[1] ?? rotationSeed();
+    const offset = parsed ? Number(parsed[2]) : cursor === undefined ? (page - 1) * limit : 0;
+    const key = `products:mix:v1:${JSON.stringify(where)}`;
+    let pool = await this.cacheManager?.get<MixPool>(key).catch(() => undefined);
+    if (!pool) {
+      pool = { asOf: Date.now(), rows: await this.prisma.product.findMany({ where, select: MIX_CANDIDATES }) };
+      await this.cacheManager?.set(key, pool, 60000).catch(() => undefined);
+    }
+    if (!pool.rows.length) {
+      return { data: [], total: 0, page, limit, nextCursor: null, searchEngine: 'postgres' as const };
+    }
+
+    const { asOf, rows: candidates } = pool;
+    const profile = userId ? await marketInterestProfile(this.prisma, this.redis, userId).catch(() => undefined) : undefined;
+    const ordered = spreadBySeller(weightedShuffle(candidates, seed, row => {
+      const age = row.publishedAt == null ? Infinity : (asOf - new Date(row.publishedAt).getTime()) / 86400000;
+      const freshness = age <= 3 ? 3 : age <= 14 ? 2 : 1;
+      const popularity = 1 + 0.5 * Math.min(1, Math.log1p(Math.max(0, row.viewCount)) / Math.log1p(1000));
+      const interested = profile && (
+        profile.subcategories.includes(row.subcategoryId) ||
+        profile.categories.includes(row.subcategory.categoryId) ||
+        (row.audience != null && profile.audiences.includes(row.audience))
+      );
+      return freshness * popularity * (interested ? 2 : 1);
+    }));
+    const ids = ordered.slice(offset, offset + limit).map(row => row.id);
+    const rows = ids.length ? await this.prisma.product.findMany<Prisma.ProductFindManyArgs>({
+      where: { ...where, id: { in: ids } },
+      ...this.listArgs(view),
+    }) : [];
+    const byId = new Map(rows.map(row => [row.id, row]));
+    const next = offset + limit;
+    return {
+      data: await this.toListItems(ids.map(id => byId.get(id)).filter(Boolean), view),
+      total: candidates.length,
+      page,
+      limit,
+      nextCursor: next < candidates.length && next <= 999999 ? `x:${seed}:${next}` : null,
       searchEngine: 'postgres' as const,
     };
   }

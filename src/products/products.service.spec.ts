@@ -20,7 +20,7 @@ describe('ProductsService', () => {
   let searchIndex: any;
 
   beforeEach(async () => {
-    cacheManager = { del: jest.fn() };
+    cacheManager = { del: jest.fn(), get: jest.fn().mockResolvedValue(undefined), set: jest.fn().mockResolvedValue(undefined) };
     storageService = { deleteFile: jest.fn().mockResolvedValue(true) };
     searchIndex = { enabled: false, search: jest.fn(), reportMiss: jest.fn(), syncProduct: jest.fn(), removeProduct: jest.fn(), updateViewCounts: jest.fn() };
 
@@ -63,6 +63,86 @@ describe('ProductsService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  describe('catálogo rotativo', () => {
+    const rows = Array.from({ length: 18 }, (_, i) => ({
+      id: `product-${i}`, sellerId: `seller-${i % 5}`, stockAvailable: 1,
+      publishedAt: null, viewCount: i, subcategoryId: 'sub', subcategory: { categoryId: 'cat' },
+    }));
+    const ids = (result: { data: { id: string }[] }) => result.data.map(row => row.id);
+    const query = { sort: 'mix', view: 'full', audience: 'WOMEN' } as const;
+    let missing: string | undefined;
+
+    beforeEach(() => {
+      missing = undefined;
+      const cached = new Map();
+      cacheManager.get.mockImplementation(async (key: string) => cached.get(key));
+      cacheManager.set.mockImplementation(async (key: string, pool: unknown) => { cached.set(key, pool); });
+      (prismaService.product.findMany as jest.Mock).mockImplementation(async args => args.where.id
+        ? rows.filter(row => row.id !== missing && args.where.id.in.includes(row.id)).reverse()
+        : rows);
+    });
+
+    it('pagina el mismo orden sin duplicados ni faltantes y reutiliza los candidatos', async () => {
+      const all = await service.searchProducts({ ...query, cursor: 'x:seed01:0', limit: 20 });
+      const other = await service.searchProducts({ ...query, cursor: 'x:seed02:0', limit: 20 });
+      expect(ids(other)).not.toEqual(ids(all));
+
+      const seen: string[] = [];
+      let cursor: string | null = 'x:seed01:0';
+      do {
+        const result = await service.searchProducts({ ...query, page: 99, cursor, limit: 5 });
+        expect(result.total).toBe(rows.length);
+        seen.push(...ids(result));
+        cursor = result.nextCursor;
+      } while (cursor);
+      expect(seen).toEqual(ids(all));
+      expect(new Set(seen)).toEqual(new Set(rows.map(row => row.id)));
+
+      const calls = (prismaService.product.findMany as jest.Mock).mock.calls.map(([arg]) => arg);
+      const candidateCalls = calls.filter(arg => !arg.where.id);
+      expect(candidateCalls).toHaveLength(1);
+      expect(candidateCalls[0].where).toMatchObject({ audience: 'WOMEN', stockAvailable: { gt: 0 } });
+      for (const { where: { id, ...where } } of calls.filter(arg => arg.where.id)) {
+        expect(where).toEqual(candidateCalls[0].where);
+      }
+      expect(cacheManager.set).toHaveBeenCalledWith(expect.any(String), expect.any(Object), 60000);
+    });
+
+    it.each(['x:short:5', 'x:seed01:1000000', 'x:seed01:0\n', 'm:5', 'product-1'])('reinicia con el cursor inválido %j', async cursor => {
+      const first = await service.searchProducts({ ...query, page: 99, cursor, limit: 5 });
+      expect(first.nextCursor).toMatch(/^x:[a-z0-9]{6,16}:5$/);
+      expect(first.data).toHaveLength(5);
+    });
+
+    it('avanza el offset si un producto desaparece entre consultas', async () => {
+      const first = await service.searchProducts({ ...query, cursor: 'x:seed01:0', limit: 5 });
+      missing = first.data[0].id;
+      const result = await service.searchProducts({ ...query, cursor: 'x:seed01:0', limit: 5 });
+      expect(ids(result)).toEqual(ids(first).slice(1));
+      expect(result.nextCursor).toBe('x:seed01:5');
+    });
+
+    it('delega la búsqueda por texto sin enviar mix a MeiliSearch', async () => {
+      searchIndex.enabled = true;
+      searchIndex.search.mockResolvedValue({ ids: [rows[0].id], total: 1 });
+      const result = await service.searchProducts({ ...query, q: 'producto' });
+      expect(result.searchEngine).toBe('meilisearch');
+      expect(searchIndex.search).toHaveBeenCalledWith('producto', expect.objectContaining({ sort: undefined }));
+      expect(cacheManager.get).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['recent', { publishedAt: { sort: 'desc', nulls: 'last' } }],
+      ['popular', { viewCount: 'desc' }],
+    ] as const)('conserva el orden %s de Postgres', async (sort, order) => {
+      await service.searchProducts({ sort, view: 'full', cursor: 'product-0' });
+      expect(prismaService.product.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        orderBy: [order, { id: 'desc' }], cursor: { id: 'product-0' }, skip: 1,
+      }));
+      expect(cacheManager.get).not.toHaveBeenCalled();
+    });
   });
 
   it('rejects base product and variant prices above 30.000 Bs', async () => {

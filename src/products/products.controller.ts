@@ -37,7 +37,8 @@ export class ProductsController {
   @ApiEndpoint({
     summary: 'Buscar / listar productos del catálogo',
     description:
-      'Solo productos ACTIVE y no eliminados. Orden: `sort=recent` (por defecto, fecha de publicación desc) o `sort=popular` (más vistos). Con `sellerId` = catálogo de la tienda, más recientes primero.\n\n' +
+      'Solo productos ACTIVE y no eliminados. `sort=recent` ordena por fecha de publicación y `sort=popular` por vistas. ' +
+      '`sort=mix` varía el orden de los productos con stock si no se envía `q` ni `sellerId`.\n\n' +
       '**Respuesta liviana (tarjetas):** cada ítem trae `id, title, price, imageUrl` (primera foto), `city, department, publishedAt, viewCount, stockAvailable, hasSizes`, ' +
       '`offer` (`discountPrice` ya calculado, o null), `seller` (`id, storeName, logoUrl, averageRating, totalReviews, isVerified`), `categoryId, subcategoryId`. ' +
       'Descripción, medidas y todas las fotos: `GET /products/:id`. `view=full` devuelve el formato anterior (temporal).\n\n' +

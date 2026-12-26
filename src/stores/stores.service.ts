@@ -3,6 +3,7 @@ import { storeCategories, withCategories } from './store-categories';
 import { ProductCacheService } from '../products/product-cache.service';
 import { LivesClientService } from '../lives/lives-client.service';
 import { Logger } from '@nestjs/common';
+import { rotationSeed, weightedShuffle } from '../common/weighted-shuffle';
 
 import { invalidateStore } from '../plans/invalidate-store';
 import { SearchStoresQueryDto } from './dto/search-stores.dto';
@@ -210,7 +211,11 @@ export class StoresService {
       rows = await load();
       await this.cacheManager.set(key, rows, 300000);
     }
-    return { items: rows.slice(cursor, cursor + limit), nextCursor: cursor + limit < rows.length ? cursor + limit : null };
+    // Solo rota la vitrina del inicio (la app pide 10). El resto pagina por puntaje.
+    const items = cursor === 0 && limit === 10
+      ? weightedShuffle(rows.slice(0, 60), rotationSeed(), row => (1 + Math.log1p(row.score)) * (row.isLive ? 2 : 1)).slice(0, limit)
+      : rows.slice(cursor, cursor + limit);
+    return { items, nextCursor: cursor + limit < rows.length ? cursor + limit : null };
   }
 
   async liveWords(userId: string, words?: string[]) {

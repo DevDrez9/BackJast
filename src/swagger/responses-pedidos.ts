@@ -17,7 +17,7 @@ const DATE = '2026-10-15T18:00:00.000Z';
 export class ContactChangeRequestedDto {
   @ApiProperty({ example: UUID, description: 'Usar en POST /users/me/contact-change/:changeId/confirm' }) changeId: string;
   @ApiProperty({ enum: ['EMAIL', 'SMS'], example: 'EMAIL', description: 'Por dónde se envió el código (hoy siempre EMAIL: no hay proveedor de SMS)' }) channel: 'EMAIL' | 'SMS';
-  @ApiProperty({ example: 'nu***@correo.com', description: 'Correo (enmascarado) al que se envió el código: el nuevo si cambia el correo, el de la cuenta si cambia el celular' }) sentTo: string;
+  @ApiProperty({ example: 'nu***@correo.com', description: 'Correo (enmascarado) de la cuenta al que se envió el código' }) sentTo: string;
   @ApiProperty({ example: DATE, description: '10 minutos' }) expiresAt: string;
 }
 

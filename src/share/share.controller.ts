@@ -1,10 +1,14 @@
 import { isSellerIdentityRequired } from '../config/app-settings';
 import { assertPublicStoreVisible } from '../plans/store-availability';
-import { Controller, Get, Headers, Param, Res } from '@nestjs/common';
+import { Controller, Get, Headers, Param, Res, UseGuards } from '@nestjs/common';
 import { ApiExcludeEndpoint, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PrismaService } from '../prisma/prisma.service';
 import { Public } from '../common/decorators/public.decorator';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { OptionalJwtAuthGuard } from '../lives/optional-jwt.guard';
+import { resolveDisplayName } from '../users/display-name.util';
+import { officialVideoName, ready, videoAuthorSelect, visibleVideos } from '../videos/video-visibility';
 import { ApiEndpoint } from '../swagger';
 import { ShareConfigDto } from '../swagger/responses-pedidos';
 import { appleAppSiteAssociation, assetLinks, OPEN_APP_SCRIPT_HASH, renderDownloadPage, renderSharePage, shareConfig } from './share-links.util';
@@ -152,15 +156,26 @@ export class ShareController {
 
   @Public()
   @Get('v/:id')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiExcludeEndpoint()
-  async videoPage(@Param('id') id: string, @Res() res: Response) {
+  async videoPage(@Param('id') id: string, @Res() res: Response, @CurrentUser() viewer?: { userId: string }) {
     const config = shareConfig();
+    const userId = viewer?.userId;
     const video = await this.prisma.storeVideo.findFirst({
-      where: { id, status: 'READY', deletedAt: null, expiresAt: { gt: new Date() }, seller: { deletedAt: null, user: { status: 'ACTIVE' }, ...((await isSellerIdentityRequired(this.prisma)) ? { kycStatus: 'APPROVED' as const } : {}) } },
-      select: { sellerId: true, caption: true, posterUrl: true, seller: { select: { storeName: true } } },
+      where: { id, ...ready(), ...visibleVideos({
+        deletedAt: null,
+        user: { status: 'ACTIVE' },
+        ...((await isSellerIdentityRequired(this.prisma)) ? { kycStatus: 'APPROVED' as const } : {}),
+      }, userId) },
+      select: {
+        authorType: true, author: { select: videoAuthorSelect }, sellerId: true,
+        caption: true, posterUrl: true, seller: { select: { storeName: true } },
+      },
     });
-    const available = video && await assertPublicStoreVisible(this.prisma, video.sellerId).then(() => true, () => false);
-    const title = available ? video.seller.storeName : 'Video no disponible';
+    const available = video && (!video.sellerId || await assertPublicStoreVisible(this.prisma, video.sellerId).then(() => true, () => false));
+    const title = available
+      ? video.seller?.storeName ?? (video.authorType === 'ADMIN' ? officialVideoName : resolveDisplayName(video.author))
+      : 'Video no disponible';
     const description = available ? video.caption || 'Mira este video en Jast' : 'Este video ya no está disponible.';
     return this.sendPage(res, renderSharePage({
       route: 'v', id, config, canonicalUrl: config.baseUrl ? config.baseUrl + '/v/' + encodeURIComponent(id) : null,

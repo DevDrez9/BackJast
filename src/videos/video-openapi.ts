@@ -1,4 +1,11 @@
-import { ApiCreatedResponse, ApiOkResponse } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiServiceUnavailableResponse,
+  ApiTooManyRequestsResponse,
+} from '@nestjs/swagger';
+import { applyDecorators } from '@nestjs/common';
 import type { SchemaObject } from '@nestjs/swagger';
 
 const string: SchemaObject = { type: 'string' },
@@ -26,20 +33,30 @@ const video = object({
   viewCount: integer,
   likesCount: integer,
   sharesCount: integer,
+  commentsCount: integer,
   liked: boolean,
   isOwner: boolean,
   status: {
     type: 'string',
     enum: ['UPLOADING', 'PROCESSING', 'READY', 'FAILED'],
   },
-  seller: object({
-    id: string,
-    userId: string,
-    storeName: string,
-    logoUrl: nullable(string),
-    isVerified: boolean,
+  authorType: { type: 'string', enum: ['SELLER', 'BUYER', 'ADMIN'] },
+  author: object({
+    userId: nullable(string),
+    name: string,
+    avatarUrl: nullable(string),
     isFollowing: boolean,
   }),
+  seller: nullable(
+    object({
+      id: string,
+      userId: string,
+      storeName: string,
+      logoUrl: nullable(string),
+      isVerified: boolean,
+      isFollowing: boolean,
+    }),
+  ),
   business: nullable(
     object({
       id: string,
@@ -83,6 +100,36 @@ const live = object({
     city: nullable(string),
   }),
 });
+const publicAuthor = {
+  userId: string,
+  name: string,
+  avatarUrl: nullable(string),
+  sellerId: nullable(string),
+  isFollowing: boolean,
+};
+const comment = object({
+  id: string,
+  text: { ...string, minLength: 1, maxLength: 200 },
+  createdAt: date,
+  author: object(publicAuthor),
+  isMine: boolean,
+  isCreator: boolean,
+  canDelete: boolean,
+});
+export const commentCreatedResponse = () =>
+  applyDecorators(
+    ApiCreatedResponse({ schema: comment }),
+    ApiBadRequestResponse({
+      description: 'Comentario vacío, demasiado largo o con contenido filtrado',
+    }),
+    ApiTooManyRequestsResponse({
+      description: 'Máximo 10 comentarios por minuto',
+    }),
+    ApiServiceUnavailableResponse({
+      description:
+        'Servicio de límite de comentarios temporalmente indisponible',
+    }),
+  );
 live.properties!.isFollowing = boolean;
 live.properties!.isReminded = boolean;
 export const uploadResponse = () =>
@@ -97,8 +144,19 @@ export const uploadResponse = () =>
     }),
   });
 const schemas = {
+  limits: object({
+    authorType: { type: 'string', enum: ['SELLER', 'BUYER'] },
+    maxActive: integer,
+    activeCount: integer,
+    maxDurationSec: integer,
+    maxBytes: integer,
+    days: { ...integer, enum: [7] },
+  }),
   detail: video,
   store: page(video),
+  authorVideos: page(video),
+  authorProfile: object({ ...publicAuthor, videosCount: integer, followersCount: integer }),
+  comments: page(comment),
   private: page(object({ ...video.properties, failReason: nullable(string) })),
   remove: object({ deleted: boolean }),
   like: object({ liked: boolean, likesCount: integer }),

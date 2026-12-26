@@ -21,11 +21,31 @@ describe('SupportService', () => {
     prisma.storeVideo = { findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValue({ id: 'v' }) };
     const report = () => service.createTicket({ entityType: 'VIDEO', relatedEntityId: 'v', reason: 'SPAM' }, 'u');
     await expect(report()).rejects.toThrow(NotFoundException);
+    expect(prisma.storeVideo.findFirst.mock.calls[0][0].where.OR).toContainEqual({ authorType: 'BUYER', author: {
+      status: 'ACTIVE', deletedAt: null,
+      blocksSent: { none: { blockedId: 'u' } },
+      blocksReceived: { none: { blockerId: 'u' } },
+    } });
     prisma.supportTicket.create.mockResolvedValue({ id: 'ticket' });
     await expect(report()).resolves.toEqual({ id: 'ticket' });
     prisma.supportTicket.findFirst.mockResolvedValue({ id: 'ticket' });
     await expect(report()).rejects.toThrow(BadRequestException);
     expect(prisma.supportTicket.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('lista el reporte de un video sin tienda con el título del video', async () => {
+    prisma.supportTicket.findMany.mockResolvedValue([
+      { id: 'ticket', entityType: 'VIDEO', relatedEntityId: 'v', reason: 'SPAM', creatorId: 'u' },
+    ]);
+    prisma.user.findMany = jest.fn().mockResolvedValue([]);
+    prisma.orderTicket.findMany = jest.fn().mockResolvedValue([]);
+    prisma.paymentIntent = { findMany: jest.fn().mockResolvedValue([]) };
+    prisma.review.findMany = jest.fn().mockResolvedValue([]);
+    prisma.storeVideo = { findMany: jest.fn().mockResolvedValue([
+      { id: 'v', sellerId: null, seller: null, caption: 'Video reportado' },
+    ]) };
+    const { data } = await service.getTickets({ entityType: 'VIDEO' }, undefined, true);
+    expect(data[0]).toMatchObject({ related: { sellerId: null, storeName: null, title: 'Video reportado' } });
   });
 
   beforeEach(async () => {
@@ -55,6 +75,7 @@ describe('SupportService', () => {
       sellerProfile: { count: jest.fn().mockResolvedValue(0) },
       identityVerification: { count: jest.fn().mockResolvedValue(0) },
       riderApplication: { count: jest.fn().mockResolvedValue(0) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
       // Prisma $transaction en forma de array: los queries ya se invocaron
       // (eagerly) al construir el array, así que basta con esperarlos todos.
       $transaction: jest.fn((ops: any[]) => Promise.all(ops)),

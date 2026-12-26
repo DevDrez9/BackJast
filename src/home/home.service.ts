@@ -13,6 +13,7 @@ import { FeaturedService } from '../featured/featured.service';
 import { normalizeCity } from '../delivery/shipment-state';
 import { HomeFeaturedQueryDto } from './home.dto';
 import { availabilityOf, salesBlockedSellers } from '../plans/sales-limit.util';
+import { rotationSeed, spreadBySeller, weightedShuffle } from '../common/weighted-shuffle';
 
 const TRENDING_DAYS = 7;
 const CACHE_TTL_MS = 3 * 60 * 1000;
@@ -52,7 +53,7 @@ const STORE_CARD = {
 
 /**
  * Portada: primero los destacados PAGADOS vigentes (marcados sponsored=true),
- * luego los más vistos de los últimos 7 días, sin duplicados.
+ * luego una selección rotativa de candidatos orgánicos.
  */
 @Injectable()
 export class HomeService {
@@ -63,20 +64,17 @@ export class HomeService {
     @Optional() @Inject(CACHE_MANAGER) private readonly cache?: Cache,
   ) {}
 
-  async getFeatured(query: HomeFeaturedQueryDto) {
+  async getFeatured(query: HomeFeaturedQueryDto, seed = rotationSeed()) {
     const type = query.type ?? 'products';
     const limit = query.limit ?? 12;
     const pausedIds = (await pausedStores(this.prisma)).map(({ id }) => id).sort();
     const availabilityKey = createHash('sha256').update(JSON.stringify(pausedIds)).digest('hex');
     const version = await this.cache?.get<string>(HOME_CATALOG_VERSION).catch(() => undefined);
-    const key = `home:featured:${type}:${query.department ?? ''}:${normalizeCity(query.city)}:${limit}:${availabilityKey}:${version ?? ''}`;
+    const key = `home:featured:v2:${type}:${query.department ?? ''}:${normalizeCity(query.city)}:${limit}:${availabilityKey}:${version ?? ''}`;
     try {
       const cached = (await this.cache?.get(key)) as { type: string; items: any[] } | undefined;
-      // N2 del 19-11: la portada se cachea 3 min; una tienda que llegó a su
-      // límite de ventas en ese rato salía «disponible». Se vuelve a aplicar el
-      // bloqueo actual (caché de 60 s) sobre la respuesta cacheada.
       if (cached?.items) {
-        const result = await this.applySalesLimit(cached);
+        const result = await this.selectFeatured(cached, limit, seed);
         const ids = result.items.map(item => type === 'stores' ? item.id : item.sellerId);
         const stores = await this.prisma.sellerProfile.findMany({
           where: { id: { in: [...new Set(ids)] } }, select: { id: true, followersCount: true },
@@ -102,10 +100,28 @@ export class HomeService {
     } catch {
       /* cache opcional */
     }
-    return result;
+    return this.selectFeatured(result, limit, seed);
   }
 
-  /** Quita de la portada cacheada lo de tiendas bloqueadas por su plan y refresca `purchasable`. */
+  private async selectFeatured(pool: { type: string; items: any[] }, limit: number, seed: string) {
+    const { type, items } = await this.applySalesLimit(pool);
+    const sponsored = items.filter(item => item.sponsored);
+    const organic = items.filter(item => !item.sponsored);
+    const remaining = limit - sponsored.length;
+    if (remaining <= 0) return { type, items: sponsored };
+
+    const weights = new Map(organic.map((item, index) => [item.id, 1 + (organic.length - index) / organic.length]));
+    const shuffled = weightedShuffle(organic, seed, item => weights.get(item.id)!);
+    if (type === 'stores') return { type, items: [...sponsored, ...shuffled.slice(0, remaining)] };
+
+    // La racha orgánica cuenta desde la última tienda pagada.
+    const lastSeller = sponsored.at(-1)?.sellerId;
+    const tail = sponsored.slice(-2).filter(item => item.sellerId === lastSeller);
+    const spread = spreadBySeller([...tail, ...shuffled]);
+    return { type, items: [...sponsored, ...spread.slice(tail.length, tail.length + remaining)] };
+  }
+
+  /** Aplica el bloqueo de ventas antes de elegir los destacados. */
   private async applySalesLimit<T extends { type: string; items: any[] }>(result: T): Promise<T> {
     const blocked = await salesBlockedSellers(this.prisma);
     if (result.type === 'stores') {
@@ -145,7 +161,7 @@ export class HomeService {
       ...this.productWhere(department, city),
       ...(blockedIds.length ? { sellerId: { notIn: blockedIds } } : {}),
     };
-    const sponsoredRefs = await this.featured.getActiveSponsored(FeaturedTarget.PRODUCT, department, limit);
+    const sponsoredRefs = await this.featured.getActiveSponsored(FeaturedTarget.PRODUCT, department, Infinity);
     const sponsored = sponsoredRefs.length
       ? await this.prisma.product.findMany({
           where: { ...baseWhere, id: { in: sponsoredRefs.map((p) => p.productId!).filter(Boolean) } },
@@ -153,12 +169,13 @@ export class HomeService {
         })
       : [];
     // respetar el orden de rotación
+    const sponsoredById = new Map(sponsored.map(p => [p.id, p]));
+    const taken = new Set<string>();
     const sponsoredOrdered = sponsoredRefs
-      .map((r) => sponsored.find((p) => p.id === r.productId))
-      .filter((p): p is (typeof sponsored)[number] => !!p);
+      .map(r => sponsoredById.get(r.productId!))
+      .filter((p): p is (typeof sponsored)[number] => !!p && !taken.has(p.id) && !!taken.add(p.id));
 
-    const remaining = limit - sponsoredOrdered.length;
-    const taken = new Set(sponsoredOrdered.map((p) => p.id));
+    const remaining = Math.max(60, limit * 3);
     let organic: typeof sponsored = [];
     if (remaining > 0) {
       const top = await this.analytics.topByViews(ViewTarget.PRODUCT, TRENDING_DAYS, remaining * 4 + taken.size);
@@ -190,7 +207,7 @@ export class HomeService {
       ...this.storeWhere(department, city),
       ...(blockedIds.length ? { AND: [{ id: { notIn: blockedIds } }] } : {}),
     };
-    const sponsoredRefs = await this.featured.getActiveSponsored(FeaturedTarget.STORE, department, limit);
+    const sponsoredRefs = await this.featured.getActiveSponsored(FeaturedTarget.STORE, department, Infinity);
     const sponsored = sponsoredRefs.length
       ? await this.prisma.sellerProfile.findMany({
           where: { ...baseWhere, id: { in: sponsoredRefs.map((s) => s.sellerId) } },
@@ -202,7 +219,7 @@ export class HomeService {
       .map((r) => sponsored.find((s) => s.id === r.sellerId))
       .filter((s): s is (typeof sponsored)[number] => !!s && !seen.has(s.id) && !!seen.add(s.id));
 
-    const remaining = limit - sponsoredOrdered.length;
+    const remaining = Math.max(60, limit * 3);
     let organic: typeof sponsored = [];
     if (remaining > 0) {
       const top = await this.analytics.topByViews(ViewTarget.STORE, TRENDING_DAYS, remaining * 4 + seen.size);
