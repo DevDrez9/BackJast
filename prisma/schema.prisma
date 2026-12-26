@@ -60,6 +60,7 @@ model User {
   videoComments StoreVideoComment[]
   chatVideos ChatVideo[]
   consents UserConsent[]
+  accessDays UserAccessDaily[]
   id                String        @id @default(uuid())
   email             String        @unique
   passwordHash      String
@@ -213,6 +214,22 @@ model UserBlock {
 
   @@unique([blockerId, blockedId])
   @@index([blockedId])
+}
+
+model UserAccessDaily {
+  day    DateTime @db.Date
+  userId String
+  user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([day, userId])
+  @@index([userId])
+}
+
+model GuestAccessDaily {
+  day         DateTime @db.Date
+  visitorHash String   @db.VarChar(32)
+
+  @@id([day, visitorHash])
 }
 
 model UserFollow {

@@ -1,5 +1,7 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Query, Req } from '@nestjs/common';
 import { ApiTags, ApiOkResponse } from '@nestjs/swagger';
+import type { Request } from 'express';
+import { AccessStatsService } from '../analytics/access-stats.service';
 import { ApiEndpoint, HomeFeaturedResponseDto } from '../swagger';
 import { HomeService } from './home.service';
 import { HomeFeaturedQueryDto } from './home.dto';
@@ -7,7 +9,10 @@ import { HomeFeaturedQueryDto } from './home.dto';
 @ApiTags('Home')
 @Controller('home')
 export class HomeController {
-  constructor(private readonly home: HomeService) {}
+  constructor(
+    private readonly home: HomeService,
+    private readonly accessStats: AccessStatsService,
+  ) {}
 
   @Get('featured')
   @ApiEndpoint({
@@ -18,7 +23,10 @@ export class HomeController {
     validation: true,
   })
   @ApiOkResponse({ type: HomeFeaturedResponseDto })
-  featured(@Query() query: HomeFeaturedQueryDto) {
+  featured(@Query() query: HomeFeaturedQueryDto, @Req() req: Request) {
+    if (req.headers.authorization === undefined) {
+      void this.accessStats.recordGuest(req.ip, req.headers['user-agent']);
+    }
     return this.home.getFeatured(query);
   }
 }

@@ -38,6 +38,8 @@ services:
       PORT: "4000"
       TRUST_PROXY: "true"
       TRUST_PROXY_HOPS: "1"
+      # Duración de la sesión en los celulares (no hay renovación).
+      JWT_EXPIRATION: "90d"
       # Dato público: lo devuelve GET /config.
       SUPPORT_WHATSAPP: "59157022888"
       MEILISEARCH_API_KEY: ${MEILISEARCH_API_KEY:?Define MEILISEARCH_API_KEY}

@@ -1,18 +1,21 @@
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PassportStrategy } from '@nestjs/passport';
-import { Injectable, UnauthorizedException, ForbiddenException, Inject } from '@nestjs/common';
+import { Injectable, UnauthorizedException, ForbiddenException, Inject, Optional } from '@nestjs/common';
+import { Role } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { isTokenRevoked } from './token-revocation.util';
+import { AccessStatsService } from '../analytics/access-stats.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
     private configService: ConfigService, 
     private prisma: PrismaService,
-    @Inject(CACHE_MANAGER) private cacheManager: Cache
+    @Inject(CACHE_MANAGER) private cacheManager: Cache,
+    @Optional() private readonly accessStats?: AccessStatsService,
   ) {
     const secret = configService.get<string>('JWT_SECRET');
     if (!secret) {
@@ -64,6 +67,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     // Sesión revocada (cambio de correo/celular o contraseña restablecida)
     if (isTokenRevoked(payload.iat, user.tokensValidAfter)) {
       throw new UnauthorizedException('Tu sesión expiró. Inicia sesión de nuevo.');
+    }
+    if (user.status === 'ACTIVE' && !user.roles?.includes(Role.ADMIN)) {
+      void this.accessStats?.recordUser(user.id);
     }
     // Retornamos el usuario extraído de la base de datos (más seguro para roles)
     return { userId: user.id, email: user.email, roles: user.roles };

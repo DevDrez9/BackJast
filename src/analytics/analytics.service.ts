@@ -7,17 +7,13 @@ import { default as Redis } from 'ioredis';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProductsService } from '../products/products.service';
 import { findStoreForUser } from '../common/utils/store-access.util';
+import { viewDay } from './view-day.util';
+
+export { viewDay } from './view-day.util';
 
 /** Ventana de deduplicación: el mismo visitante cuenta 1 vista cada 30 min. */
 export const VIEW_DEDUPE_SECONDS = 30 * 60;
 export const PENDING_KEY = 'views:pending';
-
-const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz', year: 'numeric', month: '2-digit', day: '2-digit' });
-
-/** Día (en hora de Bolivia) como Date a medianoche UTC, para la columna @db.Date. */
-export function viewDay(date = new Date()): Date {
-  return new Date(`${dayFormatter.format(date)}T00:00:00.000Z`);
-}
 
 export interface Viewer {
   userId?: string;

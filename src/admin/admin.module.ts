@@ -9,10 +9,12 @@ import { ProductsModule } from '../products/products.module';
 import { EscrowModule } from '../escrow/escrow.module';
 import { AdminOrdersController } from './admin-orders.controller';
 import { AdminOrdersService } from './admin-orders.service';
+import { AccessStatsModule } from '../analytics/access-stats.module';
+import { AdminStatsController } from './admin-stats.controller';
 
 @Module({
-  imports: [PaymentsModule, SupportModule, NotificationsModule, ProductsModule, EscrowModule],
-  controllers: [AdminController, AdminOrdersController],
+  imports: [PaymentsModule, SupportModule, NotificationsModule, ProductsModule, EscrowModule, AccessStatsModule],
+  controllers: [AdminController, AdminOrdersController, AdminStatsController],
   providers: [AdminService, AdminOrdersService]
 })
 export class AdminModule {}

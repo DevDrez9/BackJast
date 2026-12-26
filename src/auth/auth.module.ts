@@ -10,10 +10,12 @@ import { KycProcessor } from './kyc.processor';
 import { BullModule } from '@nestjs/bull';
 import { ContactChangeController } from './contact-change/contact-change.controller';
 import { ContactChangeService } from './contact-change/contact-change.service';
+import { AccessStatsModule } from '../analytics/access-stats.module';
 
 @Module({
   imports: [
     UsersModule,
+    AccessStatsModule,
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
