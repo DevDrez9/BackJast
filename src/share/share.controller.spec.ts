@@ -4,7 +4,10 @@ import type { PrismaService } from '../prisma/prisma.service';
 import { ShareController } from './share.controller';
 import { assertPublicStoreVisible } from '../plans/store-availability';
 
-jest.mock('../plans/store-availability', () => ({ assertPublicStoreVisible: jest.fn() }));
+jest.mock('../plans/store-availability', () => ({
+  assertPublicStoreVisible: jest.fn(),
+  queryPausedStores: jest.fn().mockResolvedValue([]),
+}));
 
 describe('página de live compartido', () => {
   const findFirst = jest.fn();
@@ -93,6 +96,119 @@ describe('página de live compartido', () => {
     expect(html).toContain('Este live ya no está disponible');
     expect(html).toContain('Descargar en Google Play');
     expect(html).not.toContain('Ofertas');
+  });
+});
+
+describe('página de perfil de videos compartido', () => {
+  const findFirst = jest.fn();
+  const controller = new ShareController({ user: { findFirst } } as unknown as PrismaService);
+  const res = {
+    status: jest.fn().mockReturnThis(), type: jest.fn().mockReturnThis(),
+    setHeader: jest.fn(), send: jest.fn(),
+  };
+  const buyer = {
+    id: 'u1', status: 'ACTIVE', deletedAt: null as Date | null, roles: ['BUYER'],
+    displayName: null, email: 'ana.lopez@example.com', phone: '+59171234567',
+    profilePictureUrl: 'https://jota.bo/avatar.jpg', sellerProfile: null,
+  };
+  const store = {
+    id: 's1', storeName: 'Moda', description: 'Ropa local', logoUrl: 'https://jota.bo/logo.jpg',
+    bannerUrl: null, city: 'La Paz',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.replaceProperty(process, 'env', { PUBLIC_WEB_URL: 'https://jota.bo' });
+    jest.mocked(assertPublicStoreVisible).mockResolvedValue(undefined);
+    findFirst.mockResolvedValue(buyer);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('muestra nombre y avatar públicos del comprador y omite sus datos de contacto', async () => {
+    await controller.userPage(buyer.id, res as unknown as Response, { userId: 'viewer' });
+
+    const { where, select } = findFirst.mock.calls[0][0];
+    expect(where).toMatchObject({
+      blocksSent: { none: { blockedId: 'viewer' } },
+      blocksReceived: { none: { blockerId: 'viewer' } },
+    });
+    expect(select).not.toHaveProperty('phone');
+    expect(res.status).toHaveBeenCalledWith(200);
+    const html = res.send.mock.calls[0][0];
+    expect(html).toContain('<h1>Ana Lopez</h1>');
+    expect(html).toContain('Mira los videos de Ana Lopez en Jast.');
+    expect(html).toContain('Perfil de videos');
+    expect(html).toContain(buyer.profilePictureUrl);
+    expect(html).toContain('<link rel="canonical" href="https://jota.bo/u/u1">');
+    expect(html).toContain('jast://open/u/u1');
+    expect(html).not.toContain(buyer.email);
+    expect(html).not.toContain('71234567');
+  });
+
+  it('muestra la misma página que el enlace de una tienda visible', async () => {
+    findFirst.mockResolvedValueOnce({ ...buyer, sellerProfile: store });
+    await controller.userPage(buyer.id, res as unknown as Response);
+
+    expect(findFirst.mock.calls[0][0].select.sellerProfile.where).toMatchObject({ deletedAt: null });
+    expect(assertPublicStoreVisible).toHaveBeenCalledWith(expect.anything(), store.id);
+    expect(res.status).toHaveBeenCalledWith(200);
+    const html = res.send.mock.calls[0][0];
+    expect(html).toContain('jast://open/t/s1');
+    expect(html).toContain('https://jota.bo/t/s1');
+    expect(html).toContain(store.logoUrl);
+    expect(html).not.toContain(buyer.email);
+    expect(html).not.toContain('71234567');
+
+    const storeController = new ShareController({ sellerProfile: { findFirst } } as unknown as PrismaService);
+    findFirst.mockResolvedValueOnce(store);
+    await storeController.storePage(store.id, res as unknown as Response);
+    expect(res.send.mock.calls[1][0]).toBe(html);
+  });
+
+  it('muestra el perfil personal si su tienda deja de estar visible', async () => {
+    findFirst.mockResolvedValueOnce({ ...buyer, sellerProfile: store });
+    jest.mocked(assertPublicStoreVisible).mockRejectedValueOnce(new Error());
+    await controller.userPage(buyer.id, res as unknown as Response);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.send.mock.calls[0][0]).toContain('jast://open/u/u1');
+    expect(res.send.mock.calls[0][0]).not.toContain(store.storeName);
+  });
+
+  it.each([
+    ['suspendida', { ...buyer, status: 'SUSPENDED' }],
+    ['borrada', { ...buyer, deletedAt: new Date() }],
+    ['ADMIN', { ...buyer, roles: ['BUYER', 'ADMIN'] }],
+    ['inexistente', null],
+  ] as const)('devuelve HTML 404 para una cuenta %s', async (_label, account) => {
+    findFirst.mockImplementationOnce(async ({ where }) => {
+      if (account && account.id === where.id && account.status === where.status &&
+          account.deletedAt === where.deletedAt && !account.roles.includes(where.NOT.roles.has)) {
+        return account;
+      }
+      return null;
+    });
+    await controller.userPage(buyer.id, res as unknown as Response);
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(assertPublicStoreVisible).not.toHaveBeenCalled();
+    const html = res.send.mock.calls[0][0];
+    expect(html).toContain('Perfil no disponible');
+    expect(html).toContain('Este perfil ya no está disponible');
+    expect(html).toContain('Descarga Jast para ver otros videos.');
+    expect(html).not.toContain(buyer.profilePictureUrl);
+    expect(html).not.toContain(buyer.email);
+    expect(html).not.toContain('71234567');
+  });
+
+  it('devuelve HTML 404 si la consulta rechaza un identificador inválido', async () => {
+    findFirst.mockRejectedValueOnce(new Error());
+    await controller.userPage('id-invalido', res as unknown as Response);
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.send.mock.calls[0][0]).toContain('Perfil no disponible');
   });
 });
 

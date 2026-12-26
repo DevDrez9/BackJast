@@ -289,7 +289,37 @@ export class ProductsService {
     }
 
     // 2) Postgres
-    if (q) where.AND = textSearchWhere(q);
+    if (admin && q) {
+      const fields = [
+        Prisma.sql`p.title`,
+        Prisma.sql`p.description`,
+        Prisma.sql`b.name`,
+        Prisma.sql`k.name`,
+        Prisma.sql`s."storeName"`,
+      ];
+      const terms = searchTerms(q).map((term) => {
+        const escaped = term.toLowerCase()
+          .replace(/[áéíóúüñ]/g, (letter) => 'aeiouun'['áéíóúüñ'.indexOf(letter)])
+          .replace(/[\\%_]/g, '\\$&');
+        const pattern = '%' + escaped + '%';
+        const matches = fields.map(
+          (field) => Prisma.sql`translate(lower(${field}), 'áéíóúüñ', 'aeiouun') LIKE ${pattern}`,
+        );
+        return Prisma.sql`(${Prisma.join(matches, ' OR ')})`;
+      });
+      const matches = await this.prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT p.id
+        FROM "Product" p
+        JOIN "Subcategory" b ON b.id = p."subcategoryId"
+        JOIN "Category" k ON k.id = b."categoryId"
+        JOIN "SellerProfile" s ON s.id = p."sellerId"
+        WHERE p.status = 'ACTIVE' AND p."deletedAt" IS NULL
+          AND ${Prisma.join(terms, ' AND ')}
+      `);
+      where.id = { in: matches.map(({ id }) => id) };
+    } else if (q) {
+      where.AND = textSearchWhere(q);
+    }
     const prismaArgs: any = {
       where,
       ...this.listArgs(view),

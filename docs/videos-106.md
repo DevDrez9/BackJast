@@ -128,6 +128,11 @@ type Report = {
 }
 ```
 
+### Enlace público para compartir el perfil
+
+`GET /u/:userId` sirve una página HTML con el perfil de videos. Si la persona tiene una tienda visible, muestra la página de la tienda y abre su enlace en Jast.
+Con `enabled: true`, `GET /config/share` devuelve `userUrlTemplate` como `${baseUrl}/u/{userId}`. Sustituye `{userId}` por el identificador de la persona. Con `enabled: false`, la plantilla es `null`.
+
 ## Feed
 
 GET /feed?tab=foryou|following|lives&cursor=&limit=&authors=all devuelve 200. Por defecto usa foryou y 15, con límite de 1 a 50. Sin `authors=all` los videos son de tienda. `foryou` con `authors=all` mezcla videos de tienda, compradores y Jast. `following` requiere sesión (401) y muestra tiendas seguidas. Con `authors=all` también incluye videos de compradores seguidos que todavía no tienen tienda. Reenvía nextCursor codificado como parámetro de URL con la misma pestaña, cuenta y modalidad de `authors`. Un cursor vencido o incompatible da 400. Termina al recibir null, incluso si alguna página intermedia vino corta por bajas.

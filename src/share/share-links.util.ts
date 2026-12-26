@@ -20,6 +20,7 @@ export interface ShareConfig {
   productUrlTemplate: string | null;
   videoUrlTemplate: string | null;
   storeUrlTemplate: string | null;
+  userUrlTemplate: string | null;
   androidPackage: string;
   androidStoreUrl: string;
   iosAppIds: string[];
@@ -42,6 +43,7 @@ export function shareConfig(env: NodeJS.ProcessEnv = process.env): ShareConfig {
     productUrlTemplate: enabled ? `${base}/p/{productId}` : null,
     videoUrlTemplate: enabled ? base + '/v/{videoId}' : null,
     storeUrlTemplate: enabled ? `${base}/t/{sellerId}` : null,
+    userUrlTemplate: enabled ? `${base}/u/{userId}` : null,
     androidPackage,
     androidStoreUrl: env.ANDROID_STORE_URL?.trim() ||
       `https://play.google.com/store/apps/details?id=${encodeURIComponent(androidPackage)}`,
@@ -63,13 +65,13 @@ export function assetLinks(env: NodeJS.ProcessEnv = process.env) {
   ];
 }
 
-/** /.well-known/apple-app-site-association (Universal Links) para productos, tiendas y lives. */
+/** /.well-known/apple-app-site-association (Universal Links). */
 export function appleAppSiteAssociation(env: NodeJS.ProcessEnv = process.env) {
   const ids = list(env.IOS_APP_IDS);
   return {
     applinks: {
       apps: [],
-      details: ids.map((appID) => ({ appID, appIDs: [appID], paths: ['/p/*', '/t/*', '/l/*', '/v/*'], components: [{ '/': '/p/*' }, { '/': '/t/*' }, { '/': '/l/*' }, { '/': '/v/*' }] })),
+      details: ids.map((appID) => ({ appID, appIDs: [appID], paths: ['/p/*', '/t/*', '/l/*', '/v/*', '/u/*'], components: [{ '/': '/p/*' }, { '/': '/t/*' }, { '/': '/l/*' }, { '/': '/v/*' }, { '/': '/u/*' }] })),
     },
   };
 }
@@ -103,7 +105,7 @@ ${enabled ? `<div class="botones-tienda">
 }
 
 export interface SharePageInput {
-  route: 'p' | 't' | 'l' | 'v';
+  route: 'p' | 't' | 'l' | 'v' | 'u';
   id: string;
   title: string;
   description: string;

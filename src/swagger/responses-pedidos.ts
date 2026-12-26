@@ -139,6 +139,7 @@ export class ShareConfigDto {
   @ApiProperty({ type: String, nullable: true, example: 'https://jota.bo' }) baseUrl: string | null;
   @ApiProperty({ type: String, nullable: true, example: 'https://jota.bo/p/{productId}' }) productUrlTemplate: string | null;
   @ApiProperty({ type: String, nullable: true, example: 'https://jota.bo/t/{sellerId}' }) storeUrlTemplate: string | null;
+  @ApiProperty({ type: String, nullable: true, example: 'https://jota.bo/u/{userId}' }) userUrlTemplate: string | null;
   @ApiProperty({ type: String, nullable: true, example: 'bo.jota.store' }) androidPackage: string | null;
   @ApiProperty({ type: String, nullable: true, example: 'https://play.google.com/store/apps/details?id=bo.jota.store' }) androidStoreUrl: string | null;
   @ApiProperty({ type: [String], example: ['ABCDE12345.bo.jota.store'] }) iosAppIds: string[];

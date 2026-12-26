@@ -458,6 +458,85 @@ describe('ProductsService', () => {
     });
   });
 
+  describe('searchProducts: búsqueda del administrador sin tildes', () => {
+    const productQueries = () => jest.mocked(prismaService.$queryRaw).mock.calls
+      .map(([query]) => query)
+      .filter((query): query is Prisma.Sql => 'text' in query);
+
+    beforeEach(() => {
+      jest.mocked(prismaService.product.count).mockResolvedValue(0);
+      jest.mocked(prismaService.product.findMany).mockResolvedValue([]);
+    });
+
+    it.each(['Lámpara', 'lampara'])('normaliza %s y busca en Postgres aunque Meili esté habilitado', async (q) => {
+      searchIndex.enabled = true;
+
+      await service.searchProducts({ q }, true);
+
+      expect(productQueries().map(({ values }) => values)).toEqual([Array(5).fill('%lampara%')]);
+      expect(searchIndex.search).not.toHaveBeenCalled();
+    });
+
+    it('combina términos con AND y campos con OR', async () => {
+      await service.searchProducts({ q: 'Lámparas pequeñas' }, true);
+
+      const [query] = productQueries();
+      expect(query.values).toEqual([...Array(5).fill('%lampara%'), ...Array(5).fill('%pequena%')]);
+      expect(query.text).toMatch(/\)\s+AND\s+\(translate/);
+      expect(query.text.match(/ OR /g)).toHaveLength(8);
+      for (const field of ['p.title', 'p.description', 'b.name', 'k.name', 's."storeName"']) {
+        expect(query.text).toContain('translate(lower(' + field + "), 'áéíóúüñ', 'aeiouun')");
+      }
+    });
+
+    it('escapa %, _ y la barra invertida en los parámetros de LIKE', async () => {
+      await service.searchProducts({ q: '%_\\' }, true);
+
+      const [query] = productQueries();
+      expect(query.values).toEqual(Array(5).fill('%\\%\\_\\\\%'));
+    });
+
+    it('devuelve una lista vacía y total cero cuando no hay IDs', async () => {
+      const result = await service.searchProducts({ q: 'sin coincidencias' }, true);
+
+      expect(prismaService.product.count).toHaveBeenCalledWith({
+        where: { status: 'ACTIVE', deletedAt: null, id: { in: [] } },
+      });
+      expect(result).toEqual({ data: [], total: 0, page: 1, limit: 20, nextCursor: null, searchEngine: 'postgres' });
+    });
+
+    it('omite la consulta SQL de productos para el administrador sin q y el usuario normal', async () => {
+      await service.searchProducts({}, true);
+      expect(prismaService.$queryRaw).not.toHaveBeenCalled();
+
+      await service.searchProducts({ q: 'Lámpara' });
+      expect(productQueries()).toEqual([]);
+      expect(prismaService.product.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ AND: expect.any(Array) }),
+      }));
+    });
+
+    it('conserva los filtros de departamento y ciudad y la paginación por cursor', async () => {
+      jest.mocked(prismaService.$queryRaw).mockResolvedValueOnce([{ id: 'p2' }]);
+      jest.mocked(prismaService.product.count).mockResolvedValue(1);
+      jest.mocked(prismaService.product.findMany).mockResolvedValue([row({ id: 'p2' })] as any);
+
+      const result = await service.searchProducts({ q: 'lampara', ...baseLocation, cursor: 'p1', limit: 1 }, true);
+
+      const where = {
+        status: 'ACTIVE', deletedAt: null, id: { in: ['p2'] }, department: 'LA_PAZ',
+        city: { contains: 'La Paz', mode: 'insensitive' },
+      };
+      expect(prismaService.product.count).toHaveBeenCalledWith({ where });
+      expect(prismaService.product.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where, cursor: { id: 'p1' }, skip: 1, take: 1,
+      }));
+      expect(result.data.map(({ id }) => id)).toEqual(['p2']);
+      expect(result.total).toBe(1);
+      expect(result.nextCursor).toBe('p2');
+    });
+  });
+
   describe('updateProductStatus', () => {
     const seller = { id: 'seller-id', kycStatus: 'APPROVED', accountNumber: 'enc', plan: { activeProductsLimit: 2, options: [{ billingPeriod: 'NONE', isActive: true, commissionPercentage: 5 }] } };
 

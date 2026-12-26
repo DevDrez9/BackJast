@@ -6,6 +6,7 @@ describe('enlaces para compartir', () => {
     expect(shareConfig({})).toMatchObject({
       enabled: false,
       productUrlTemplate: null,
+      userUrlTemplate: null,
       androidPackage: 'devdrez.jota_store',
       androidStoreUrl: 'https://play.google.com/store/apps/details?id=devdrez.jota_store',
       iosStoreUrl: 'https://apps.apple.com/app/id6844052607',
@@ -17,6 +18,7 @@ describe('enlaces para compartir', () => {
   it('con PUBLIC_WEB_URL arma las plantillas', () => {
     const c = shareConfig({ PUBLIC_WEB_URL: 'https://jota.bo/', IOS_APP_IDS: 'T1.bo.jota, T2.bo.jota' } as any);
     expect(c).toMatchObject({ enabled: true, baseUrl: 'https://jota.bo', productUrlTemplate: 'https://jota.bo/p/{productId}', storeUrlTemplate: 'https://jota.bo/t/{sellerId}', iosAppIds: ['T1.bo.jota', 'T2.bo.jota'] });
+    expect(c.userUrlTemplate).toBe('https://jota.bo/u/{userId}');
   });
 
   it('assetlinks.json solo con paquete y huella', () => {
@@ -26,12 +28,12 @@ describe('enlaces para compartir', () => {
     expect(a[0].target).toEqual({ namespace: 'android_app', package_name: 'bo.jota', sha256_cert_fingerprints: ['AA:BB', 'CC:DD'] });
   });
 
-  it('apple-app-site-association cubre productos, tiendas y lives', () => {
+  it('apple-app-site-association incluye perfiles de videos', () => {
     const a = appleAppSiteAssociation({ IOS_APP_IDS: 'T1.bo.jota' } as any);
     expect(a.applinks.details[0]).toMatchObject({
       appID: 'T1.bo.jota',
-      paths: ['/p/*', '/t/*', '/l/*', '/v/*'],
-      components: [{ '/': '/p/*' }, { '/': '/t/*' }, { '/': '/l/*' }, { '/': '/v/*' }],
+      paths: ['/p/*', '/t/*', '/l/*', '/v/*', '/u/*'],
+      components: [{ '/': '/p/*' }, { '/': '/t/*' }, { '/': '/l/*' }, { '/': '/v/*' }, { '/': '/u/*' }],
     });
   });
 
@@ -55,7 +57,7 @@ describe('enlaces para compartir', () => {
     expect(escapeHtml(`a&b'`)).toBe('a&amp;b&#39;');
   });
 
-  it.each(['t', 'p', 'l', 'v'] as const)('abre la ruta /%s según la plataforma', (route) => {
+  it.each(['t', 'p', 'l', 'v', 'u'] as const)('abre la ruta /%s según la plataforma', (route) => {
     const html = renderSharePage({
       route,
       id: 'a/b?#',
