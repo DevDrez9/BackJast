@@ -30,6 +30,8 @@ import {
 } from './product-card';
 import { productSizes } from './sizes.util';
 import { marginPercent, netOf, profitOf } from '../common/utils/earnings.util';
+import { storeWhatsappPhone, whatsappSettingsSelect } from '../stores/store-whatsapp';
+import { sanitizeText } from '../common/utils/content-filter.util';
 
 /** El dueño pide el valor de compra (oculto por defecto con el omit global de PrismaService). */
 const WITH_COST = { costPrice: false } as const;
@@ -468,7 +470,7 @@ export class ProductsService {
       include: {
         business: businessSelect,
         seller: {
-          select: { id: true, storeName: true, logoUrl: true, department: true, city: true, kycStatus: true, followersCount: true },
+          select: { id: true, storeName: true, logoUrl: true, department: true, city: true, kycStatus: true, followersCount: true, ...whatsappSettingsSelect },
         },
         subcategory: {
           select: { ...PUBLIC_SUBCATEGORY_SELECT, category: { select: PUBLIC_CATEGORY_SELECT } },
@@ -487,7 +489,7 @@ export class ProductsService {
 
     const [ratings, blocked] = await Promise.all([loadSellerRatings(this.prisma, [product.sellerId]), salesBlockedSellers(this.prisma)]);
     const rating = ratings.get(product.sellerId);
-    const { kycStatus, ...seller } = product.seller;
+    const { kycStatus, user, showWhatsapp, ...seller } = product.seller;
     return {
       ...stripInternalProductFields(product),
       stockReserved: product.stockReserved,
@@ -498,6 +500,7 @@ export class ProductsService {
       sizes: productSizes(product),
       seller: {
         ...seller,
+        hasWhatsapp: !!storeWhatsappPhone({ user, showWhatsapp }),
         averageRating: rating?.averageRating ?? 0,
         totalReviews: rating?.totalReviews ?? 0,
         isVerified: kycStatus === 'APPROVED',
@@ -672,7 +675,7 @@ export class ProductsService {
       include: { seller: { include: { plan: true } } },
     });
     if (!product || product.deletedAt) throw new NotFoundException('Producto no encontrado');
-    const cleanReason = reason.replace(/<[^>]*>/g, '').trim().slice(0, 500);
+    const cleanReason = sanitizeText(reason, 500);
 
     let updated;
     let restoredAs: 'ACTIVE' | 'PAUSED' | null = null;
@@ -712,12 +715,33 @@ export class ProductsService {
         : restoredAs === 'ACTIVE'
           ? `Tu producto "${product.title}" volvió a estar publicado. ${cleanReason}`
           : `Tu producto "${product.title}" fue restituido y quedó pausado: actívalo desde «Mis productos» cuando cumplas las condiciones para publicar. ${cleanReason}`;
+    await this.notifyModeration(productId, product.seller.userId, title, message, `/products/${productId}`);
+    return { ...updated, moderationReason: cleanReason };
+  }
+
+  async adminDeleteProduct(productId: string, reason: string) {
+    const product = await this.prisma.product.findUnique({
+      where: { id: productId },
+      include: { seller: { select: { userId: true } } },
+    });
+    if (!product || product.deletedAt) throw new NotFoundException('Producto no encontrado');
+    const deleted = await this.removeProduct(product);
+    const moderationReason = sanitizeText(reason, 500);
+    await this.notifyModeration(
+      productId,
+      product.seller.userId,
+      'Publicación eliminada',
+      `Tu producto "${product.title}" fue eliminado por la plataforma. Motivo: ${moderationReason}`,
+    );
+    return { ...deleted, moderationReason };
+  }
+
+  private async notifyModeration(productId: string, userId: string, title: string, message: string, link?: string) {
     try {
-      await this.notifications?.createNotification(product.seller.userId, title, message, 'SYSTEM', `/products/${productId}`);
+      await this.notifications?.createNotification(userId, title, message, 'SYSTEM', link);
     } catch (err) {
       this.logger.error(`No se pudo notificar la moderación del producto ${productId}`, err as any);
     }
-    return { ...updated, moderationReason: cleanReason };
   }
 
   /**
@@ -727,26 +751,35 @@ export class ProductsService {
    */
   async deleteProduct(userId: string, productId: string) {
     const { product } = await this.findOwnProduct(userId, productId);
+    return this.removeProduct(product);
+  }
 
+  private async removeProduct({ id: productId, imageUrls }: { id: string; imageUrls: string[] }) {
     const deleted = await this.prisma.$transaction(async (tx) => {
+      const product = await tx.product.update({
+        where: { id: productId, deletedAt: null },
+        data: { status: 'PAUSED', deletedAt: new Date() },
+        include: { subcategory: true },
+      });
       await tx.offer.updateMany({ where: { productId, status: 'ACTIVE' }, data: { status: 'CANCELLED' } });
       await tx.cartItem.deleteMany({ where: { productId } });
-      return tx.product.update({
-        where: { id: productId },
-        data: { status: 'PAUSED', deletedAt: new Date() },
-        include: { subcategory: true }
-      });
+      return product;
+    }).catch((error) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+        throw new NotFoundException('Producto no encontrado');
+      }
+      throw error;
     });
 
     // Borrar imágenes para no dejar huérfanos (auditoría)
-    if (product.imageUrls && Array.isArray(product.imageUrls)) {
-      await Promise.all(
-        product.imageUrls.map((url: string) => this.storageService.deleteFile(url))
-      );
-    }
-
     this.removeFromMeiliSearch(productId);
-    await this.cacheManager.del(`/products/${productId}`);
+    const cleanup = await Promise.allSettled([
+      this.cacheManager.del(`/products/${productId}`),
+      ...(imageUrls ?? []).map((url) => this.storageService.deleteFile(url)),
+    ]);
+    for (const result of cleanup) {
+      if (result.status === 'rejected') this.logger.warn(`Falló la limpieza del producto ${productId}`, result.reason);
+    }
     return deleted;
   }
 

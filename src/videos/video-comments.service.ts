@@ -197,8 +197,7 @@ export class VideoCommentsService {
     const problem = captionProblem(text);
     if (problem) {
       const messages = {
-        PHONE: 'Quita el número de celular del comentario.',
-        LINK: 'Quita el enlace del comentario.',
+        LINK: 'Quita el correo o el enlace ajeno a WhatsApp del comentario.',
         WORD: 'Quita las malas palabras del comentario.',
       };
       throw new BadRequestException(messages[problem]);

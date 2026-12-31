@@ -783,7 +783,7 @@ describe('ProductsService', () => {
 
       expect(res).not.toHaveProperty('deletedAt');
       expect(res.sizes).toEqual(['S', 'M']);
-      expect(res.seller).toEqual({ id: 's1', storeName: 'Pet Andina', logoUrl: null, followersCount: 18, department: 'LA_PAZ', city: 'La Paz', averageRating: 4.56, totalReviews: 9, isVerified: true });
+      expect(res.seller).toEqual({ id: 's1', storeName: 'Pet Andina', logoUrl: null, followersCount: 18, department: 'LA_PAZ', city: 'La Paz', averageRating: 4.56, totalReviews: 9, isVerified: true, hasWhatsapp: false });
     });
   });
 });

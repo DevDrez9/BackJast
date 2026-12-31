@@ -171,6 +171,7 @@ export class ProductSearchResponseDto {
 }
 
 class ProductDetailSellerDto extends SellerRatingFieldsDto {
+  @ApiProperty() hasWhatsapp: boolean;
   @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ example: UUID }) id: string;
   @ApiProperty({ example: 'Tienda Don Pepe' }) storeName: string;
@@ -690,6 +691,7 @@ export class StorePrivateSettingsDto {
   @ApiProperty({ type: String, nullable: true, example: '¡Hola! Gracias por escribir a {tienda}.' }) autoReplyTemplate: string | null;
 }
 class MeSellerProfileDto extends StorePrivateSettingsDto {
+  @ApiProperty({ default: true }) showWhatsapp: boolean;
   @ApiProperty({ example: 123 }) followersCount: number;
   @ApiProperty({ example: UUID, description: 'sellerId' }) id: string;
   @ApiProperty({ example: 'Tienda Don Pepe' }) storeName: string;
@@ -756,6 +758,7 @@ class StoreBaseDto {
 
 /** Perfil propio de la tienda (PATCH /stores/profile): incluye recojo y respuesta automática. */
 export class StoreProfileDto extends StoreBaseDto {
+  @ApiProperty({ default: true }) showWhatsapp: boolean;
   @ApiProperty({type:Number,nullable:true}) publicLat:number|null;
   @ApiProperty({type:Number,nullable:true}) publicLng:number|null;
   @ApiProperty({type:String,nullable:true}) publicAddress:string|null;
@@ -781,6 +784,7 @@ export class StoreFollowStatusDto {
 }
 
 export class PublicStoreDto extends StoreBaseDto {
+  @ApiProperty() hasWhatsapp: boolean;
   @ApiProperty() showOnMap: boolean;
   @ApiProperty({ type: Number, nullable: true }) publicLat: number | null;
   @ApiProperty({ type: Number, nullable: true }) publicLng: number | null;
@@ -795,6 +799,11 @@ export class PublicStoreDto extends StoreBaseDto {
   @ApiProperty({ example: 25 }) totalReviews: number;
   @ApiProperty({ example: 14 }) activeProducts: number;
   @ApiProperty({ example: 340, description: 'Vistas acumuladas de la tienda' }) viewCount: number;
+}
+
+export class StoreWhatsappDto {
+  @ApiProperty({ example: '59177777777', pattern: '^\\d+$' }) phone: string;
+  @ApiProperty({ example: 'https://wa.me/59177777777' }) url: string;
 }
 
 // ───────────────────────────── Mis productos ─────────────────────────────

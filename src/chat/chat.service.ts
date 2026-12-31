@@ -38,10 +38,9 @@ function currentPaymentQr(store: { paymentQrUrl: string | null; paymentQrExpires
   return { imageUrl: store.paymentQrUrl, expiresAt: store.paymentQrExpiresAt.toISOString() };
 }
 
-const CHAT_AMOUNT = /\b(?:(?:Bs|BOB)\.?\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:Bs|BOB|bolivianos?)\b)/;
-const CHAT_DATE = /(?<![\d./+-])(?:(?:0?[1-9]|[12]\d|3[01])[-/.](?:0?[1-9]|1[0-2])[-/.](?:19|20)\d{2}|(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01]))(?![\d/-]|\.\d)/;
-const CHAT_CONTACT = /\b(?:https?:\/\/)?(?:w\s*a\s*\.\s*m\s*e|t\.me)\b(?:\/[^\s]*)?|\b[\w.+%-]+@[\w.-]+\.[a-z]{2,}\b|\b(?:escr[ií]beme|ll[aá]mame|cont[aá]ctame)\s+al\b|\bmi\s+(?:n[uú]mero|celular|tel[eé]fono)\b|(?:\+591[ .-]*)?\d(?:[ .-]*\d){6,}/;
-const CHAT_REDACTION = new RegExp('(' + CHAT_AMOUNT.source + '|' + CHAT_DATE.source + ')|' + CHAT_CONTACT.source, 'gi');
+
+// Teléfonos y WhatsApp están permitidos: solo se tapan correos y Telegram.
+const CHAT_CONTACT = /\b(?:https?:\/\/)?t\.me\b(?:\/[^\s]*)?|\b[\w.+%-]+@[\w.-]+\.[a-z]{2,}\b/gi;
 
 export const MSG_NOT_ORDER_STORE = 'Solo la tienda de la orden (dueño o encargado) puede iniciar este chat';
 export const MSG_ORDER_NOT_PAID = 'La orden todavía no fue pagada';
@@ -92,8 +91,7 @@ export class ChatService {
   }
 
   filterContent(content: string): string {
-    // Se reconocen primero los montos y fechas completos para separar números adyacentes.
-    return content.replace(CHAT_REDACTION, (match, amountOrDate: string | undefined) => amountOrDate ? match : '•••');
+    return content.replace(CHAT_CONTACT, '•••');
   }
 
   isMessageFlagged(content: string): boolean {
@@ -484,7 +482,7 @@ export class ChatService {
     if (sanction) {
       const duration = sanction.suspendedUntil ? ' hasta ' + sanction.suspendedUntil.toISOString() : ' de forma permanente';
       await this.cache?.del(`user_session_${senderId}`).catch((error) => this.logger.warn('No se pudo invalidar la sesión sancionada', error));
-      await this.notifications?.createNotification(senderId, 'Cuenta restringida', 'Tu cuenta fue restringida' + duration + ' por compartir datos de contacto en el chat.', 'CHAT')
+      await this.notifications?.createNotification(senderId, 'Cuenta restringida', 'Tu cuenta fue restringida' + duration + ' por compartir contenido no permitido en el chat.', 'CHAT')
         .catch((error) => this.logger.warn('No se pudo notificar la sanción del chat', error));
     }
     return {

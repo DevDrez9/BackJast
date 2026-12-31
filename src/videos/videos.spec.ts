@@ -97,11 +97,7 @@ it.each([
   },
 );
 it.each([
-  [
-    '7000-0002',
-    'Quita el número de celular del texto. Te pueden escribir por el chat de Jast.',
-  ],
-  ['https://example.com', 'Quita el enlace del texto del video.'],
+  ['https://wa.me/59170000002 y https://example.com', 'Quita el correo o el enlace ajeno a WhatsApp del texto del video.'],
   ['p.u.t.a', 'Quita las malas palabras del texto del video.'],
 ])(
   'rechaza el caption %s con su mensaje específico',
@@ -142,7 +138,8 @@ it.each([
     db.storeVideo.count
       .mockResolvedValueOnce(max)
       .mockResolvedValueOnce(max - 1);
-    const upload = () => service.upload('u', { caption: 'Hola' }, official);
+    const caption = 'Llámame al 7000-0002 o https://wa.me/59170000002';
+    const upload = () => service.upload('u', { caption }, official);
     await expect(upload()).rejects.toMatchObject({
       status: 409,
       response: {
@@ -167,7 +164,7 @@ it.each([
         id: ticket.videoId,
         authorType,
         authorId: 'u',
-        caption: 'Hola',
+        caption,
       }),
     });
     expect(db.sellerProfile.findUnique).not.toHaveBeenCalled();

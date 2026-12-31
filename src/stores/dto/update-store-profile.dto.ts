@@ -12,6 +12,10 @@ export class UpdateStoreProfileDto {
   @ApiPropertyOptional({ type: String, nullable: true }) @IsOptional() @IsString() @MaxLength(120) publicAddress?:
     string | null;
   @ApiPropertyOptional() @ValidateIf((_, v) => v !== undefined) @IsBoolean() showOnMap?: boolean;
+  @ApiPropertyOptional({ default: true, description: 'Permitir que usuarios autenticados consulten el WhatsApp de la tienda' })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  showWhatsapp?: boolean;
   @ApiPropertyOptional({
     example: 'Tienda Don Pepe',
     minLength: 3,

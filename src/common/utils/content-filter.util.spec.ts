@@ -26,10 +26,10 @@ describe('captionProblem', () => {
     'tienda.biz',
     'tienda punto com',
     'tienda . com',
-    'wa.me',
-    'wa.me/70000002',
-    'wa me',
-    'wa . me',
+    't.me/tienda',
+    'hola@example.com',
+    'wa.me.evil.com/59170000002',
+    'evilwhatsapp.com',
   ])('detecta un enlace en %s', (text) => {
     expect(captionProblem(text)).toBe('LINK');
   });
@@ -51,15 +51,25 @@ describe('captionProblem', () => {
     '7 0 0 0 0 0 0 2',
     '7️⃣0️⃣0️⃣0️⃣0️⃣0️⃣0️⃣2️⃣',
     'siete cero cero cero cero cero cero dos',
-  ])('detecta un teléfono en %s', (text) => {
-    expect(captionProblem(text)).toBe('PHONE');
+    'mi número es 70000002',
+    'llámame al siete cero cero cero cero cero cero dos',
+    'wa.me/59170000002',
+    'https://wa.me/59170000002',
+    'whatsapp.com',
+    'https://api.whatsapp.com/send?phone=59170000002',
+    'chat.whatsapp.com/ABC123',
+  ])('acepta el contacto %s', (text) => {
+    expect(captionProblem(text)).toBeNull();
+    expect(isTextFlagged(text)).toBe(false);
   });
 
   it.each([
     'computadora',
     'disputa',
     'reputación',
-    'Hola.Bonito vestido',
+    'Hola. Bonito vestido',
+    'Hola.cuanto cuesta',
+    'Zapatos nuevos. Info al 70000002',
     'Equipos de internet',
     'nueva mercadería',
     'Escríbeme por WhatsApp',
@@ -80,6 +90,12 @@ describe('captionProblem', () => {
 });
 
 describe('isTextFlagged', () => {
+  it.each(['t.me/tienda', 'ejemplo.xyz', 'wa.me.evil.com', 'evilwhatsapp.com', 'wa.me@evil.com', 'hola@example.com', 'imbécil'])('rechaza %s aunque también haya un enlace permitido', (text) => {
+    const mixed = `https://wa.me/59170000002 y ${text}`;
+    expect(isTextFlagged(mixed)).toBe(true);
+    expect(captionProblem(mixed)).not.toBeNull();
+  });
+
   it('conserva el criterio de reseñas para coincidencias parciales', () => {
     expect(isTextFlagged('computadora')).toBe(true);
     expect(isTextFlagged('Equipos de internet')).toBe(true);

@@ -11,7 +11,9 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { FeaturedService } from '../featured/featured.service';
 import { normalizeCity } from '../delivery/shipment-state';
-import { HomeFeaturedQueryDto } from './home.dto';
+import { HomeFeaturedQueryDto, HomeOffersQueryDto } from './home.dto';
+import { visibleUser } from '../users/user-follow.util';
+import { cityKey, METRO_AREAS } from '../delivery/zones';
 import { availabilityOf, salesBlockedSellers } from '../plans/sales-limit.util';
 import { rotationSeed, spreadBySeller, weightedShuffle } from '../common/weighted-shuffle';
 
@@ -101,6 +103,61 @@ export class HomeService {
       /* cache opcional */
     }
     return this.selectFeatured(result, limit, seed);
+  }
+
+  async getOffers({ department, city, limit = 50 }: HomeOffersQueryDto, seed = rotationSeed()) {
+    const paused = await pausedStores(this.prisma);
+    const availabilityKey = createHash('sha256').update(JSON.stringify(paused.map(({ id }) => id).sort())).digest('hex');
+    const version = await this.cache?.get<string>(HOME_CATALOG_VERSION).catch(() => undefined);
+    const key = `home:offers:v2:products:${availabilityKey}:${version ?? ''}`;
+    const active = { status: 'ACTIVE', deletedAt: null } satisfies Prisma.OfferWhereInput;
+    let ids = await this.cache?.get<string[]>(key).catch(() => undefined);
+    if (!ids) {
+      const candidates = await this.prisma.offer.findMany({
+        where: active,
+        distinct: ['productId'],
+        select: { productId: true },
+      });
+      ids = candidates.map(({ productId }) => productId);
+      await this.cache?.set(key, ids, CACHE_TTL_MS).catch(() => undefined);
+    }
+    if (!ids.length) return { type: 'products' as const, items: [] };
+
+    const blocked = await salesBlockedSellers(this.prisma, paused);
+    const products = await this.prisma.product.findMany({
+      where: {
+        ...this.productWhere(),
+        id: { in: ids },
+        sellerId: { notIn: [...blocked.keys()] },
+        seller: { deletedAt: null, user: visibleUser() },
+      },
+      orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }],
+      select: { ...PRODUCT_CARD, offers: { where: active, orderBy: { startsAt: 'desc' } } },
+    });
+    const now = new Date();
+    const requestedCity = cityKey(city);
+    const areas = Object.entries(METRO_AREAS);
+    const cityArea = areas.find(([region, groups]) => (!department || region === department)
+      && groups.some((group) => group.cities.some((name) => cityKey(name) === requestedCity)));
+    const nearby = cityArea?.[1].find((group) => group.cities.some((name) => cityKey(name) === requestedCity));
+    const localCities = new Set((nearby?.cities ?? []).map(cityKey));
+    const groups: (typeof products)[] = [[], [], []];
+    for (const product of products) {
+      const offer = product.offers.find((offer) => offer.startsAt <= now && (!offer.endsAt || offer.endsAt > now)
+        && (offer.salesLimit === null || offer.unitsSold < offer.salesLimit));
+      if (!offer) continue;
+      const productCity = cityKey(product.city);
+      const local = requestedCity && (!department || product.department === department)
+        && (productCity === requestedCity || (product.department === cityArea?.[0] && localCities.has(productCity)));
+      const group = local ? 0 : (department ?? cityArea?.[0]) === product.department ? 1 : 2;
+      groups[group].push({ ...product, offers: [offer] });
+    }
+
+    const items = groups.flatMap((group) => {
+      const weights = new Map(group.map((item, index) => [item.id, 1 + (group.length - index) / group.length]));
+      return spreadBySeller(weightedShuffle(group, seed, (item) => weights.get(item.id)!));
+    }).slice(0, limit).map((product) => ({ ...product, ...availabilityOf(product, blocked), sponsored: false as const }));
+    return { type: 'products' as const, items };
   }
 
   private async selectFeatured(pool: { type: string; items: any[] }, limit: number, seed: string) {

@@ -60,6 +60,16 @@ describe('Auditoría (BN5, 30-10)', () => {
     expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'CLAIM', changedBy: 'r1', entity: 'DELIVERY', entityId: 'sh1' }) });
   });
 
+  it('registra la eliminación administrativa con el motivo y el ID del producto', async () => {
+    const create = await run(
+      { method: 'DELETE', url: '/admin/products/p1', route: { path: '/admin/products/:id' }, user: { userId: 'admin' }, body: { reason: 'Infracción comprobada' }, params: { id: 'p1' } },
+      of({ id: 'p1', deletedAt: new Date() }),
+    );
+    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      action: 'DELETE', changedBy: 'admin', entity: 'PRODUCTS', entityId: 'p1', newData: { reason: 'Infracción comprobada' },
+    }) });
+  });
+
   it('no audita el GPS del repartidor ni «marcar como leído» (BN5, 04-11)', () => {
     expect(isAuditNoise('/delivery/location')).toBe(true);
     expect(isAuditNoise('/notifications/read-all')).toBe(true);

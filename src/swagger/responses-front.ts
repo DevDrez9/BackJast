@@ -562,6 +562,11 @@ export class HomeFeaturedResponseDto {
   @ApiProperty({ type: () => [HomeFeaturedItemDto], description: 'Primero los destacados pagados, luego los más vistos de 7 días' }) items: HomeFeaturedItemDto[];
 }
 
+export class HomeOffersResponseDto {
+  @ApiProperty({ enum: ['products'], example: 'products' }) type: 'products';
+  @ApiProperty({ type: () => [HomeFeaturedItemDto], description: 'Productos con una oferta vigente. Todos tienen sponsored: false.' }) items: HomeFeaturedItemDto[];
+}
+
 // ───────────────────────────── Favoritos ─────────────────────────────
 
 export class FavoriteDto {

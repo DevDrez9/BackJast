@@ -1,7 +1,8 @@
 import { VideosModule } from './videos/videos.module';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { GlobalThrottlerGuard } from './common/guards/global-throttler.guard';
 import { APP_GUARD, DiscoveryModule } from '@nestjs/core';
 import { PublicConfigModule } from './config/public-config.module';
 import { DeliveryCronRegistrar } from './config/delivery-cron';
@@ -152,7 +153,7 @@ import { LivesModule } from './lives/lives.module';
     // Activa el Throttler (Rate Limiting) en toda la aplicación
     {
       provide: APP_GUARD,
-      useClass: ThrottlerGuard,
+      useClass: GlobalThrottlerGuard,
     },
     // Interceptor de Auditoría global
     {

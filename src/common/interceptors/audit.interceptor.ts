@@ -134,7 +134,7 @@ export class AuditInterceptor implements NestInterceptor {
     // Sanitize sensitive data
     const sanitizedBody = body ? { ...body } : {};
     const SENSITIVE_KEYS = [
-      'password', 'passwordHash', 'token', 'accessToken', 'ci',
+      'password', 'passwordHash', 'token', 'accessToken', 'ci', 'phone',
       'bankAccount', 'bankCode', 'accountNumber', 'bankName',
       'twoFactorSecret', 'currentPassword', 'newPassword',
     ];

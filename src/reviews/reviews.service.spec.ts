@@ -39,7 +39,7 @@ describe('ReviewsService', () => {
   });
 
   describe('createReview', () => {
-    const dto = { rating: 5, comment: 'Excelente producto y atención' };
+    const dto = { rating: 5, comment: 'Excelente atención. Mi número es 7000-0002 o https://wa.me/59170000002' };
 
     it('rechaza si el usuario no tiene perfil de comprador', async () => {
       prisma.buyerProfile.findUnique.mockResolvedValue(null);
@@ -92,7 +92,7 @@ describe('ReviewsService', () => {
       expect(prisma.review.create).not.toHaveBeenCalled();
     });
 
-    it('rechaza un comentario con contenido no permitido (lenguaje ofensivo / enlaces / teléfono)', async () => {
+    it('rechaza un comentario con contenido no permitido (lenguaje ofensivo / enlaces / correo)', async () => {
       prisma.buyerProfile.findUnique.mockResolvedValue({ id: 'buyer1' });
       prisma.orderTicket.findUnique.mockResolvedValue({
         id: 'order1',
@@ -103,7 +103,7 @@ describe('ReviewsService', () => {
       prisma.review.findUnique.mockResolvedValue(null);
 
       await expect(
-        service.createReview('order1', 'user1', { rating: 5, comment: 'escríbeme al wa.me/59171234567' }),
+        service.createReview('order1', 'user1', { rating: 5, comment: 'escríbeme al wa.me/59171234567 o t.me/tienda' }),
       ).rejects.toThrow(BadRequestException);
       expect(prisma.review.create).not.toHaveBeenCalled();
     });
@@ -328,7 +328,7 @@ describe('ReviewsService', () => {
       prisma.review.findUnique.mockResolvedValue({ id: 'review1', deletedAt: null, buyer: { userId: 'user1' } });
 
       await expect(
-        service.updateReview('review1', 'user1', { comment: 'escríbeme al wa.me/59171234567' }),
+        service.updateReview('review1', 'user1', { comment: 'escríbeme al wa.me/59171234567 o t.me/tienda' }),
       ).rejects.toThrow(BadRequestException);
       expect(prisma.review.update).not.toHaveBeenCalled();
     });
@@ -416,7 +416,7 @@ describe('ReviewsService', () => {
       prisma.review.findUnique.mockResolvedValue({ id: 'review1', deletedAt: null, seller: { userId: 'sellerUser1' }, sellerReply: null });
 
       await expect(
-        service.replyToReview('review1', 'sellerUser1', { reply: 'escríbeme al wa.me/59171234567' }),
+        service.replyToReview('review1', 'sellerUser1', { reply: 'escríbeme al wa.me/59171234567 o t.me/tienda' }),
       ).rejects.toThrow(BadRequestException);
       expect(prisma.review.update).not.toHaveBeenCalled();
     });

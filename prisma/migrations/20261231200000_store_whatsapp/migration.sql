@@ -1,0 +1,1 @@
+ALTER TABLE "SellerProfile" ADD COLUMN "showWhatsapp" BOOLEAN NOT NULL DEFAULT true;

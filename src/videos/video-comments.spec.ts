@@ -71,11 +71,13 @@ function setup() {
 
 it('publica texto saneado con identidad pública y permisos del creador', async () => {
   const { service, db, redis } = setup();
+  const text = 'Hola, mi número es 7000-0002 o wa.me/59170000002';
+  db.storeVideoComment.create.mockResolvedValueOnce({ ...comment, text });
   await expect(
-    service.create('video', ' <b>Hola</b> ', viewer),
+    service.create('video', ` <b>${text}</b> `, viewer),
   ).resolves.toEqual({
     id: 'one',
-    text: 'Hola',
+    text,
     createdAt,
     author: {
       userId: buyer.id,
@@ -90,7 +92,7 @@ it('publica texto saneado con identidad pública y permisos del creador', async 
   });
   expect(db.storeVideoComment.create).toHaveBeenCalledWith(
     expect.objectContaining({
-      data: { videoId: 'video', userId: buyer.id, text: 'Hola' },
+      data: { videoId: 'video', userId: buyer.id, text },
     }),
   );
   expect(redis.incrementAndGetCounter).toHaveBeenCalledWith(
@@ -102,7 +104,7 @@ it('publica texto saneado con identidad pública y permisos del creador', async 
 it.each([
   [' <b></b> ', 'entre 1 y 200'],
   ['a'.repeat(201), 'entre 1 y 200'],
-  ['7000-0002', 'número de celular'],
+  ['wa.me/59170000002 y hola@example.com', 'correo'],
   ['https://example.com', 'enlace'],
   ['p.u.t.a', 'malas palabras'],
 ])('rechaza comentarios inválidos antes de escribir', async (text, reason) => {

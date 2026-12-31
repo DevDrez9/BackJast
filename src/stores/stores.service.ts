@@ -31,6 +31,8 @@ import { PaymentsService } from '../payments/payments.service';
 import { StorageService } from '../storage/storage.service';
 import { RedisService } from '../common/redis/redis.service';
 import { productCardSelect, toProductCards } from '../products/product-card';
+import { visibleUser } from '../users/user-follow.util';
+import { storeWhatsappPhone, whatsappSettingsSelect } from './store-whatsapp';
 
 const paymentQrSelect = { paymentQrUrl: true, paymentQrExpiresAt: true } as const;
 
@@ -63,6 +65,7 @@ const PUBLIC_STORE_SELECT = {
 const OWNER_STORE_SELECT = {
   ...PUBLIC_STORE_SELECT,
   publicLat:true, publicLng:true, publicAddress:true, showOnMap:true,
+  showWhatsapp: true,
   pickupZoneId: true,
   pickupZone: { select: ZONE_VIEW_SELECT },
   pickupReference: true,
@@ -717,11 +720,29 @@ export class StoresService {
   }
 
   /** Perfil público de una tienda con su resumen de reseñas y cantidad de productos activos. */
+  async getWhatsapp(sellerId: string, viewer: string) {
+    const unavailable = () => new NotFoundException('Esta tienda no muestra su WhatsApp');
+    const store = await this.prisma.sellerProfile.findFirst({
+      where: { id: sellerId, deletedAt: null, user: visibleUser(viewer) },
+      select: whatsappSettingsSelect,
+    });
+    const phone = store && storeWhatsappPhone(store);
+    if (!phone) throw unavailable();
+    try {
+      await assertStoreVisible(this.prisma, sellerId);
+    } catch (error) {
+      if (error instanceof NotFoundException) throw unavailable();
+      throw error;
+    }
+    return { phone, url: `https://wa.me/${phone}` };
+  }
+
   async getPublicStore(sellerId: string, admin = false, viewer?: string) {
     const store = await this.prisma.sellerProfile.findFirst({
       where: { id: sellerId, deletedAt: null },
       select: {
         ...PUBLIC_STORE_SELECT,
+        ...whatsappSettingsSelect,
         userId: true,
         publicLat: true, publicLng: true, publicAddress: true, showOnMap: true,
         _count: { select: { videos: { where: { deletedAt: null, status: 'READY', expiresAt: { gt: new Date() },
@@ -749,10 +770,11 @@ export class StoresService {
       this.prisma.review.aggregate({ where: { sellerId, deletedAt: null }, _avg: { rating: true }, _count: true }),
       this.prisma.product.count({ where: { sellerId, status: 'ACTIVE', deletedAt: null } }),
     ]);
-    const { kycStatus, _count, publicLat, publicLng, publicAddress, ...rest } = withCategories(store);
+    const { kycStatus, _count, publicLat, publicLng, publicAddress, user, showWhatsapp, ...rest } = withCategories(store);
     const show = store.showOnMap || (!!viewer && viewer === store.userId);
     return {
       ...rest,
+      hasWhatsapp: !!storeWhatsappPhone({ user, showWhatsapp }),
       isVerified: kycStatus === 'APPROVED',
       averageRating: rating._avg.rating ?? 0,
       totalReviews: rating._count,

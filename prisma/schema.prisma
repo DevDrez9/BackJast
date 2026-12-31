@@ -305,6 +305,7 @@ model SellerProfile {
   publicLng Float?
   publicAddress String? @db.VarChar(120)
   showOnMap Boolean @default(false)
+  showWhatsapp Boolean @default(true)
   categoryLinks StoreCategoryLink[]
   liveBlockedWords String[] @default([])
   id     String @id @default(uuid())

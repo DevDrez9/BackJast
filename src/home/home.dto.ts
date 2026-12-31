@@ -1,4 +1,4 @@
-import { ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiPropertyOptional, PickType } from '@nestjs/swagger';
 import { BolivianDepartment } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { IsEnum, IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
@@ -27,5 +27,20 @@ export class HomeFeaturedQueryDto {
   @IsInt()
   @Min(1)
   @Max(30)
+  limit?: number;
+}
+
+export class HomeOffersQueryDto extends PickType(HomeFeaturedQueryDto, ['city'] as const) {
+  @ApiPropertyOptional({ enum: BolivianDepartment, description: 'Prioriza este departamento después de la ciudad' })
+  @IsOptional()
+  @IsEnum(BolivianDepartment)
+  department?: BolivianDepartment;
+
+  @ApiPropertyOptional({ default: 50, minimum: 1, maximum: 100 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
   limit?: number;
 }

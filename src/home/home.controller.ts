@@ -2,9 +2,10 @@ import { Controller, Get, Query, Req } from '@nestjs/common';
 import { ApiTags, ApiOkResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { AccessStatsService } from '../analytics/access-stats.service';
-import { ApiEndpoint, HomeFeaturedResponseDto } from '../swagger';
+import { ApiEndpoint, HomeFeaturedResponseDto, HomeOffersResponseDto } from '../swagger';
+import { Public } from '../common/decorators/public.decorator';
 import { HomeService } from './home.service';
-import { HomeFeaturedQueryDto } from './home.dto';
+import { HomeFeaturedQueryDto, HomeOffersQueryDto } from './home.dto';
 
 @ApiTags('Home')
 @Controller('home')
@@ -28,5 +29,17 @@ export class HomeController {
       void this.accessStats.recordGuest(req.ip, req.headers['user-agent']);
     }
     return this.home.getFeatured(query);
+  }
+
+  @Get('offers')
+  @Public()
+  @ApiEndpoint({
+    summary: 'Ofertas vigentes de la portada',
+    description: 'Prioriza la ciudad y su área metropolitana, luego el departamento y el resto de Bolivia. Los candidatos se cachean 3 minutos.',
+    validation: true,
+  })
+  @ApiOkResponse({ type: HomeOffersResponseDto })
+  offers(@Query() query: HomeOffersQueryDto) {
+    return this.home.getOffers(query);
   }
 }

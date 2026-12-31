@@ -36,7 +36,7 @@ export class ReviewsController {
     summary: 'Reseñar una compra',
     description:
       'Solo el comprador de la orden y solo cuando el pago ya fue liberado (paymentStatus=RELEASED_TO_SELLER). Una reseña por orden ' +
-      '(para siempre, aunque se elimine). El comentario pasa por un filtro: se rechazan insultos, enlaces y teléfonos (8+ dígitos).',
+      '(para siempre, aunque se elimine). El comentario pasa por un filtro: se rechazan insultos, correos y enlaces ajenos a WhatsApp.',
     auth: ['BUYER'],
     validation: true,
     errors: {
@@ -45,7 +45,7 @@ export class ReviewsController {
         'No eres el comprador de esta orden',
         'No puedes reseñar una orden antes de que el pago haya sido liberado al vendedor',
         'Ya dejaste una reseña para esta orden',
-        'El comentario contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)',
+        'El comentario contiene contenido no permitido (lenguaje ofensivo, correos o enlaces ajenos a WhatsApp)',
       ],
       404: 'Orden no encontrada',
     },
@@ -129,7 +129,7 @@ export class ReviewsController {
       400: [
         'No puedes editar una reseña eliminada',
         'No enviaste ningún cambio (rating o comment)',
-        'El comentario contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)',
+        'El comentario contiene contenido no permitido (lenguaje ofensivo, correos o enlaces ajenos a WhatsApp)',
       ],
       403: 'No eres el autor de esta reseña',
       404: 'Reseña no encontrada',
@@ -153,7 +153,7 @@ export class ReviewsController {
         'No puedes responder una reseña eliminada',
         'Ya respondiste esta reseña',
         'La respuesta no puede estar vacía',
-        'La respuesta contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)',
+        'La respuesta contiene contenido no permitido (lenguaje ofensivo, correos o enlaces ajenos a WhatsApp)',
       ],
       403: 'No eres el vendedor de esta reseña',
       404: 'Reseña no encontrada',

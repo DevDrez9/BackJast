@@ -128,7 +128,7 @@ export class AdminOrderDetailDto extends OrderDetailDto {
 // ───────────────────────────── Admin: moderación ─────────────────────────────
 
 export class AdminModeratedProductDto extends ProductEntity {
-  @ApiProperty({ example: 'Las fotos muestran un número de contacto', description: 'Motivo enviado a la tienda' }) moderationReason: string;
+  @ApiProperty({ example: 'Las fotos infringen las reglas de publicación', description: 'Motivo enviado a la tienda' }) moderationReason: string;
 }
 
 // ───────────────────────────── Compartir ─────────────────────────────

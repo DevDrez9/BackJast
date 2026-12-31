@@ -347,7 +347,7 @@ describe('UsersService', () => {
       prismaService.user.findUnique.mockResolvedValue({
         id: 'u1', email: 'a@b.com', roles: ['BUYER', 'SELLER'],
         consents: [{ granted: true }],
-        sellerProfile: { id: 's1', storeName: 'S', followersCount: 23, accountNumber: 'cifrado' },
+        sellerProfile: { id: 's1', storeName: 'S', followersCount: 23, accountNumber: 'cifrado', showWhatsapp: false },
         buyerProfile: { id: 'b1' }, deliveryProfile: null, staffMembership: null,
       });
 
@@ -356,6 +356,8 @@ describe('UsersService', () => {
       expect(me.imageUseConsent).toBe(true);
       expect(me.consents).toBeUndefined();
       expect(me.sellerProfile.followersCount).toBe(23);
+      expect(me.sellerProfile.showWhatsapp).toBe(false);
+      expect(prismaService.user.findUnique.mock.calls[0][0].select.sellerProfile.select.showWhatsapp).toBe(true);
       expect(prismaService.user.findUnique.mock.calls[0][0].select.sellerProfile.select.followersCount).toBe(true);
       expect(me.sellerProfile.hasBankAccount).toBe(true);
       expect(me.sellerProfile.accountNumber).toBeUndefined();

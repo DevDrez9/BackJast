@@ -228,9 +228,7 @@ export class VideosService {
     const problem = caption && captionProblem(caption);
     if (problem) {
       const messages = {
-        PHONE:
-          'Quita el número de celular del texto. Te pueden escribir por el chat de Jast.',
-        LINK: 'Quita el enlace del texto del video.',
+        LINK: 'Quita el correo o el enlace ajeno a WhatsApp del texto del video.',
         WORD: 'Quita las malas palabras del texto del video.',
       };
       throw new BadRequestException(messages[problem]);

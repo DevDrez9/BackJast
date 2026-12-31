@@ -1,7 +1,9 @@
 import {BusinessRecordDto,MapResponseDto,WallResponseDto,BusinessDto,EditBusinessDto,BusinessOrderDto,FollowPreferenceDto,WallDto,BoundsDto} from './community.dto';
 import { LiveWordsDto } from './dto/live-words.dto';
 import { FollowersQueryDto, FollowersResponseDto } from './dto/followers.dto';
-import { Controller, Get, Post, Header, Patch, Put, Delete, Body, Param, UseGuards, UseInterceptors, Query, Optional, ParseUUIDPipe, BadRequestException, HttpCode } from '@nestjs/common';
+import { Controller, Get, Post, Header, Patch, Put, Delete, Body, Param, SetMetadata, UseGuards, UseInterceptors, Query, Optional, ParseUUIDPipe, BadRequestException, HttpCode } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { THROTTLE_AFTER_AUTH } from '../common/guards/global-throttler.guard';
 import { CacheInterceptor, CacheTTL } from '@nestjs/cache-manager';
 import { StoresService } from './stores.service';
 import { UpdateBankDetailsDto } from './dto/update-bank-details.dto';
@@ -21,6 +23,7 @@ import {
   BankDetailsMaskedDto,
   StoreProfileDto,
   PublicStoreDto,
+  StoreWhatsappDto,
   StoreFollowStatusDto,
   PublicSubscriptionPlanDto,
   StoreCatalogResponseDto,
@@ -270,7 +273,7 @@ export class StoresController {
     description:
       'Nombre, logo, banner, descripción («Sobre la tienda»), categoría/subcategoría, departamento y ciudad, ubicación de recojo (zona + pin) ' +
       '(`pickup*`, obligatoria para vender) y respuesta automática del chat. Todos opcionales; mandar solo lo que cambia. ' +
-      'Devuelve el perfil propio completo, incluidos recojo y respuesta automática (también en `GET /users/me` → `sellerProfile`). ' +
+      'Devuelve el perfil propio completo, incluidos recojo, respuesta automática y `showWhatsapp` (también en `GET /users/me` → `sellerProfile`). ' +
       'Las imágenes se suben antes con `POST /storage/upload` (context=profiles); las anteriores se borran del storage. ' +
       'La ciudad es la que usa el ranking `GET /stores/top-rated`.',
     auth: ['SELLER'],
@@ -371,6 +374,23 @@ export class StoresController {
     return this.storesService.setFollowing(user.userId, sellerId, false);
   }
 
+  @Get(':sellerId/whatsapp')
+  @Roles()
+  @SetMetadata(THROTTLE_AFTER_AUTH, true)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 20, ttl: 60000, getTracker: (req) => req.user.userId } })
+  @Header('Cache-Control', 'private, no-store')
+  @ApiEndpoint({
+    summary: 'Consultar el WhatsApp de una tienda',
+    auth: true,
+    throttle: '20 solicitudes por minuto por usuario',
+    errors: { 404: 'Esta tienda no muestra su WhatsApp' },
+  })
+  @ApiOkResponse({ type: StoreWhatsappDto })
+  getWhatsapp(@Param('sellerId') sellerId: string, @CurrentUser() user: { userId: string }) {
+    return this.storesService.getWhatsapp(sellerId, user.userId);
+  }
+
   // Debe ir al final: ':sellerId' capturaría 'staff', 'profile', etc.
   @Get(':sellerId')
   @Header('Cache-Control', 'no-store')
@@ -380,6 +400,7 @@ export class StoresController {
     summary: 'Perfil público de una tienda',
     description:
       '`sellerId` = SellerProfile.id (p. ej. `product.sellerId`). `userId` identifica la cuenta del dueño. Incluye rating promedio, total de reseñas, productos activos y `followersCount`. ' +
+      '`hasWhatsapp` indica si la tienda tiene WhatsApp habilitado. ' +
       'Los productos se listan con `GET /products?sellerId=` y las reseñas con `GET /reviews/seller/:sellerId`.',
     errors: { 404: 'Tienda no encontrada' },
   })

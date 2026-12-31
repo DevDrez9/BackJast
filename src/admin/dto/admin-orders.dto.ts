@@ -67,15 +67,17 @@ export class AdminOrdersQueryDto {
   limit?: number;
 }
 
-export class AdminProductStatusDto {
-  @ApiProperty({ enum: ['BANNED', 'ACTIVE'], example: 'BANNED', description: 'BANNED = bajar la publicación; ACTIVE = restituirla' })
-  @IsIn(['BANNED', 'ACTIVE'])
-  status: 'BANNED' | 'ACTIVE';
-
-  @ApiProperty({ example: 'Las fotos muestran un número de contacto', description: 'Motivo (se envía a la tienda y queda en la auditoría)', minLength: 5, maxLength: 500 })
+export class AdminProductReasonDto {
+  @ApiProperty({ example: 'Las fotos infringen las reglas de publicación', description: 'Motivo (se envía a la tienda y queda en la auditoría)', minLength: 5, maxLength: 500 })
   @IsString()
   @IsNotEmpty()
   @MinLength(5)
   @MaxLength(500)
   reason: string;
+}
+
+export class AdminProductStatusDto extends AdminProductReasonDto {
+  @ApiProperty({ enum: ['BANNED', 'ACTIVE'], example: 'BANNED', description: 'BANNED = bajar la publicación; ACTIVE = restituirla' })
+  @IsIn(['BANNED', 'ACTIVE'])
+  status: 'BANNED' | 'ACTIVE';
 }

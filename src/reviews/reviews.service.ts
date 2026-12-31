@@ -92,14 +92,14 @@ export class ReviewsService {
     if (existing) throw new BadRequestException('Ya dejaste una reseña para esta orden');
 
     // 3. Sanear y filtrar el comentario antes de guardarlo (mismo criterio
-    // que el chat: lenguaje ofensivo, enlaces, datos de contacto). A
+    // que el chat: lenguaje ofensivo, correos y enlaces ajenos a WhatsApp). A
     // diferencia del chat, acá no hay columna `flaggedByFilter` en el
     // modelo `Review` (agregarla sería otro cambio de schema pendiente), así
     // que en vez de censurar-y-guardar simplemente rechazamos el comentario.
     const comment = dto.comment ? sanitizeText(dto.comment, 1000) : undefined;
     if (comment && isTextFlagged(comment)) {
       throw new BadRequestException(
-        'El comentario contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)',
+        'El comentario contiene contenido no permitido (lenguaje ofensivo, correos o enlaces ajenos a WhatsApp)',
       );
     }
 
@@ -279,7 +279,7 @@ export class ReviewsService {
       const comment = sanitizeText(dto.comment, 1000);
       if (comment && isTextFlagged(comment)) {
         throw new BadRequestException(
-          'El comentario contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)',
+          'El comentario contiene contenido no permitido (lenguaje ofensivo, correos o enlaces ajenos a WhatsApp)',
         );
       }
       data.comment = comment || null;
@@ -328,7 +328,7 @@ export class ReviewsService {
     if (!reply) throw new BadRequestException('La respuesta no puede estar vacía');
     if (isTextFlagged(reply)) {
       throw new BadRequestException(
-        'La respuesta contiene contenido no permitido (lenguaje ofensivo, enlaces o datos de contacto)',
+        'La respuesta contiene contenido no permitido (lenguaje ofensivo, correos o enlaces ajenos a WhatsApp)',
       );
     }
 

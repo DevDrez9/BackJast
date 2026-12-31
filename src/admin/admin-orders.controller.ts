@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -10,7 +10,7 @@ import { ProductsService } from '../products/products.service';
 import { EscrowService } from '../escrow/escrow.service';
 import { MessageResponseDto } from '../swagger';
 import { AdminOrdersService } from './admin-orders.service';
-import { AdminOrdersQueryDto, AdminProductStatusDto } from './dto/admin-orders.dto';
+import { AdminOrdersQueryDto, AdminProductReasonDto, AdminProductStatusDto } from './dto/admin-orders.dto';
 
 @ApiTags('Admin Panel')
 @Controller('admin')
@@ -91,5 +91,18 @@ export class AdminOrdersController {
   @ApiOkResponse({ type: AdminModeratedProductDto })
   moderateProduct(@Param('id') id: string, @Body() dto: AdminProductStatusDto) {
     return this.products.adminSetStatus(id, dto.status, dto.reason);
+  }
+
+  @Delete('products/:id')
+  @ApiEndpoint({
+    summary: 'Eliminar una publicación como administrador',
+    description: 'Cancela las ofertas, retira el producto de los carritos y avisa a la tienda con el motivo. El cambio queda en `/admin/audit-logs` (entity PRODUCTS).',
+    auth: ['ADMIN'],
+    validation: true,
+    errors: { 404: 'Producto no encontrado' },
+  })
+  @ApiOkResponse({ type: AdminModeratedProductDto })
+  deleteProduct(@Param('id') id: string, @Body() dto: AdminProductReasonDto) {
+    return this.products.adminDeleteProduct(id, dto.reason);
   }
 }

@@ -236,12 +236,17 @@ describe('ChatService', () => {
   });
 
   describe('filtro de contactos', () => {
-    it.each(['7123456', '7-1-2-3-4-5-6-7', '+591 7123.4567', 'wa.me/71234567', 'https://t.me/tienda', 'hola@example.com', 'escríbeme al', 'mi número'])(
+    it.each(['https://t.me/tienda', 'hola@example.com'])(
       'tapa %s y conserva el resto del mensaje',
       (contact) => expect(service.filterContent('Contacto: ' + contact)).toBe('Contacto: •••'),
     );
 
-    it.each(['Av. 6 de Agosto #1234, zona 16 de Julio', 'Bs 1.200.500', '50 Bs, 2 unidades, talla 42', 'Bs 1.200.500 2 unidades', '21-11-2026 12:30', '21/11/2026', '2026.11.21'])(
+    it.each(['7123456', '7-1-2-3-4-5-6-7', '+591 7123.4567', 'siete uno dos tres cuatro cinco seis siete', 'wa.me/71234567', 'https://api.whatsapp.com/send?phone=59171234567', 'llámame al', 'mi número'])(
+      'conserva %s y filtra otro enlace en el mismo mensaje',
+      (contact) => expect(service.filterContent(contact + ' y https://t.me/tienda')).toBe(contact + ' y •••'),
+    );
+
+    it.each(['Hola.cuanto cuesta', 'Mira https://buyjastsell.app/p/1', 'qué estúpido', 'Av. 6 de Agosto #1234, zona 16 de Julio', 'Bs 1.200.500', '50 Bs, 2 unidades, talla 42', 'Bs 1.200.500 2 unidades', '21-11-2026 12:30', '21/11/2026', '2026.11.21'])(
       'permite %s sin strike',
       (message) => expect(service.isMessageFlagged(message)).toBe(false),
     );
@@ -538,10 +543,10 @@ describe('ChatService', () => {
       prisma.message.create.mockResolvedValue({ id: 'msg1', flaggedByFilter: true });
       prisma.chatSession.update.mockResolvedValue({});
 
-      const result = await service.saveMessage('session1', 'buyer-user', 'Te cuento: 71234567');
+      const result = await service.saveMessage('session1', 'buyer-user', 'Te cuento: 71234567 y hola@example.com');
 
       expect(prisma.message.create).toHaveBeenCalledWith(expect.objectContaining({
-        data: expect.objectContaining({ content: 'Te cuento: •••', flaggedByFilter: true }),
+        data: expect.objectContaining({ content: 'Te cuento: 71234567 y •••', flaggedByFilter: true }),
       }));
       expect(result.message.showDisclaimer).toBe(true);
       expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: 'buyer-user' }, data: { strikes: { increment: 1 } } });
@@ -555,9 +560,18 @@ describe('ChatService', () => {
       prisma.chatSession.findUnique.mockResolvedValue(session);
       prisma.user.update.mockResolvedValueOnce({ strikes, status: 'ACTIVE' });
       prisma.message.create.mockResolvedValue({ id: 'msg1', flaggedByFilter: true });
-      const result = await service.saveMessage('session1', 'buyer-user', 'Escríbeme al wa.me/123');
+      const result = await service.saveMessage('session1', 'buyer-user', 'Escríbeme en t.me/tienda');
       expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: 'buyer-user' }, data: { status, suspendedUntil } });
       expect(result.senderWasBanned).toBe(true);
+    });
+
+    it('guarda el teléfono y WhatsApp sin crear una infracción', async () => {
+      prisma.chatSession.findUnique.mockResolvedValue(session);
+      prisma.message.create.mockImplementation(({ data }) => data);
+      const content = 'Mi número es 71234567 o https://wa.me/59171234567';
+      const { message } = await service.saveMessage('session1', 'buyer-user', content);
+      expect(message).toMatchObject({ content, flaggedByFilter: false, showDisclaimer: false });
+      expect(prisma.user.update).not.toHaveBeenCalled();
     });
 
     it('guarda un pin con coordenadas y genera el mismo mensaje que consume el gateway', async () => {

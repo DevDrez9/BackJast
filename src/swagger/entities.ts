@@ -480,7 +480,7 @@ export class MessageEntity {
   @ApiProperty({ type: MessageParticipantsDto }) chatSession: MessageParticipantsDto;
   @ApiPropertyOptional({ type: SaleOfferDto }) offer?: SaleOfferDto;
   @ApiProperty({ example: UUID }) id: string;
-  @ApiProperty({ example: 'Hola, ¿sigue disponible?', description: 'Los datos de contacto detectados se reemplazan por •••' })
+  @ApiProperty({ example: 'Hola, ¿sigue disponible?', description: 'Los insultos, correos y enlaces ajenos a WhatsApp detectados se reemplazan por •••' })
   content: string;
   @ApiProperty({ example: false }) flaggedByFilter: boolean;
   @ApiPropertyOptional({ example: true }) showDisclaimer?: boolean;

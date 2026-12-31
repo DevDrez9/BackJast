@@ -225,6 +225,7 @@ export class UsersService implements OnModuleInit {
             pickupPhone: true,
             pickupHours: true,
             showOnMap: true, publicLat: true, publicLng: true, publicAddress: true,
+            showWhatsapp: true,
             pickupLat: true,
             pickupLng: true,
             autoReplyEnabled: true,

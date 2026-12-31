@@ -78,7 +78,7 @@ export class ProductsController {
     summary: 'Detalle de un producto',
     description:
       'Producto completo: descripción, todas las fotos, medidas por talla (`measurements`) y `sizes` (tallas elegibles). ' +
-      'Vendedor con ubicación, `averageRating`, `totalReviews`, `isVerified` y `followersCount`; subcategoría con su categoría y la oferta activa (offers[0] si existe). ' +
+      'Vendedor con ubicación, `averageRating`, `totalReviews`, `isVerified`, `followersCount` y `hasWhatsapp`; subcategoría con su categoría y la oferta activa (offers[0] si existe). ' +
       'No expone `deletedAt` ni el valor de compra.',
     errors: { 404: 'Producto no encontrado o no disponible' },
   })
